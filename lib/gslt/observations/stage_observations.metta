@@ -14,6 +14,7 @@
      (case (gslt:run-stage-goal $program $goal $profile)
        ((($witness ($done proved (work $_))) (Ok $witness))
         ((($done absent (work $_2))) absent)
+        ((($done refused (work $_5))) absent)
         ((($done unfinished (work $_3))) (TransportPending observation $goal))
         ((($done undecided (work $_4))) (TransportPending observation (undecided $goal)))
         ($other (TransportPending outcome $other))))))
@@ -233,6 +234,15 @@
        (((Ok $proof) (Hit (cover $frames $reading $origin $points) $proof))
         ($bad $bad)))))
 
+; Check a submitted declaration witness at the receiver's stage with
+; its own relation tables. A recorded Transform path keeps its reader.
+(= (view:reader $probe $program $library $proof)
+   (case $proof
+     (((through-step $_ $_1 $step $_2) (view:reader $probe $program $library $step))
+      ($other (if (gslt:map-section witness $other)
+                  (gslt:proof-reader $probe $program $other $library)
+                  (Ok $program))))))
+
 (: view:replay (-> %Undefined% %Undefined% Atom %Undefined% %Undefined% %Undefined%))
 (= (view:replay $question $probe $certificate $library (ReadingAt $n $profile))
    (case $question
@@ -244,8 +254,11 @@
                (if (and (and (gslt:same ($cframes $cmode $ctype) ($frames $mode $type))
                              (gslt:alpha-eq $ca $a))
                         (gslt:alpha-eq $cb $b))
-                   (case (view:verify $frames $mode $lang $program $profile $type $ca $cb $proof)
-                     (((Ok) (Ok $certificate)) ($bad $bad)))
+                   (case (view:reader $probe $program $library $proof)
+                     (((Ok $reader)
+                       (case (view:verify $frames $mode $lang $reader $profile $type $ca $cb $proof)
+                         (((Ok) (Ok $certificate)) ($bad $bad))))
+                      ($bad $bad)))
                    (gslt:invalid "the evidence changes the position policy, observation or endpoints" $question)))
               ($other (gslt:invalid "the evidence changes the position policy, observation or endpoints" $question)))))
           ($bad $bad))))

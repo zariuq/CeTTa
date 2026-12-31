@@ -130,6 +130,7 @@ static bool local_checks(CeCatalog *c, const CeTree *t, CeError *error) {
 
 void ce_catalog_free(CeCatalog *c) {
     ce_lr_free(&c->syntax_lr);
+    ce_dfa_free(&c->syntax_dfa);
     ce_arena_free(&c->arena); free(c->modules); free(c->origins); memset(c,0,sizeof(*c));
 }
 
@@ -148,10 +149,11 @@ bool ce_module_read(CeCatalog *c, CeText identity, CeText source, CeModule **out
     for (size_t i = 0; i < c->syntax->nsymbols; ++i)
         if (c->syntax->symbols[i].kind == CE_NONTERMINAL && ce_is(c->syntax->symbols[i].name,"Module")) entry = (int)i;
     if (!c->syntax_prepared && entry >= 0) {
+        if (!ce_dfa_prepare(c->syntax,&c->syntax_dfa,error)) return false;
         CeError conflict = {{0},0}; c->syntax_prepared = true;
         c->deterministic_syntax = ce_lr_prepare(c->syntax,entry,&c->syntax_lr,&conflict) && !c->syntax_lr.ambiguities;
     }
-    bool ok = entry >= 0 && ce_lex(c->syntax,m->source,&tokens,error) &&
+    bool ok = entry >= 0 && ce_dfa_lex(c->syntax,&c->syntax_dfa,m->source,&tokens,error) &&
         (c->deterministic_syntax ? ce_lr_parse(c->syntax,&c->syntax_lr,&tokens,&forest,error) :
                                   ce_parse(c->syntax,&tokens,entry,&forest,error)) &&
         ce_tree_from_forest(c->syntax,&forest,&tokens,&c->arena,&m->tree,error);

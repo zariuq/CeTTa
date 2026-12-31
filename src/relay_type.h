@@ -49,20 +49,35 @@ struct TmProgram;
 struct RelayAdmission;
 void relay_admission_release(struct RelayAdmission *admission);
 
+typedef struct RelayCheckCursor RelayCheckCursor;
+typedef struct {
+    struct ContractField *field;
+    RelayCheckCursor *operand;
+} RelayDataCursor;
+
 /* The caller can supply evidence that a ground application has no
  * applicable clause. Omit it for proof-bearing arguments. */
 typedef CettaNikOutcomeV1 (*RelayUnmatched)(void *context, Atom *term);
 CettaNikOutcomeV1 relay_data_contract(struct TmProgram *program, Space *space, Arena *arena,
     CettaEvalEpisode *episode, Atom *value, Atom *expected, RelayUnmatched unmatched, void *context,
-    SpaceTheoryReads *reads);
+    SpaceTheoryReads *reads, RelayDataCursor *cursor);
 
 /* Choose a matching view of an already checked Nat argument. */
 Atom *relay_natural_argument(const struct TmProgram *program, Arena *arena, Atom *call,
                             unsigned position, Atom *number, Atom *witness);
 
-/* Reread already evaluated arguments of a fixed arrow. No expression
- * is evaluated and no answer or substitution is published. */
-Atom *relay_contract_inputs(struct TmProgram *, Space *, Arena *, CettaEvalEpisode *, Atom *);
+/* Reread an already evaluated call. Each completed input and each
+ * inspected numeral pattern stays paid for while the program is pinned. */
+typedef struct {
+    CettaExprIndex position;
+    Atom *normal, *witness;
+    size_t i, end;
+    bool expose;
+    RelayCheckCursor *check;
+} RelayInputCursor;
+
+bool relay_contract_inputs(struct TmProgram *, Space *, Arena *, CettaEvalEpisode *,
+                           const SpaceRuleUse *, RelayInputCursor *);
 
 /* Check syntax without executing it. A NULL expected type requests synthesis.
  * For conversion supply two terms and their common type. For RELAY_USES
@@ -83,5 +98,12 @@ RelayJudgment relay_judge(struct TmProgram *, Arena *, CettaEvalEpisode *,
 RelayJudgment relay_judge_record(struct TmProgram *, Arena *, CettaEvalEpisode *,
                                  Atom *term, Atom *expected, Atom *other, RelayRequest request,
                                  Atom *limit, SpaceTheoryReads *reads);
+
+/* A live, fixed-arrow application or return can keep the unfinished
+ * operand and the remaining dependent result checks in its own arena. */
+RelayJudgment relay_judge_contract(struct TmProgram *, Arena *, CettaEvalEpisode *,
+                                  Atom *term, Atom *expected, SpaceTheoryReads *,
+                                  RelayCheckCursor **);
+bool relay_contract_check_current(const RelayCheckCursor *, const Space *);
 
 #endif

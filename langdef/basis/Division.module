@@ -1,0 +1,405 @@
+import "Registers.module" as R
+
+-- Signed integer quotient and remainder as a composable module over
+-- `Registers.module`.
+--
+-- The processor supplies total signed quotient and remainder rounded toward
+-- zero (`SDiv`, `SRem`), with `x / 0 = -1`, `x % 0 = x`, and
+-- `(-2^63) / (-1) = -2^63`. Language-level division and remainder differ at
+-- three boundaries:
+--
+--   1. Divisor zero hands the turn back to the language (`Other` -> `Elsewhere`).
+--   2. Quotient `(-2^63) / (-1) = +2^63` is no signed 64-bit word and raises
+--      `OVERFLOW` via checked `0 - a`; remainder `(-2^63) % (-1) = 0` fits.
+--   3. Dialects choose between truncated quotient/remainder (toward zero, as
+--      in HE `/` and `%`), floored quotient/remainder (toward -infinity, as in
+--      PeTTa `%`), and exact integer quotient (PeTTa `/`, handing inexact
+--      quotients back to the language for float division).
+--
+-- Lowering eliminates every `Divide` form into plain `FunctionsOf` terms over
+-- `Words` + `ArithmeticOf` + `DivOpsOf`. Compound operands are bound once left
+-- to right before any divisor test, preserving operand overflow before divisor
+-- zero. Known constant divisors omit redundant runtime checks and pass their
+-- literal directly to t-ISA constant-division selection.
+Module Division {
+  -- Total signed quotient and remainder operations and boundary literals.
+  Theory DivOpsOf(w: R.Words) {
+    w
+    Terms {
+      Least . |- "least" : Literal;
+      NegOne . |- "negone" : Literal;
+      Unit . |- "unit" : Literal;
+      SDiv . |- "sdiv" : Operation;
+      SRem . |- "srem" : Operation;
+    }
+  }
+
+  -- Language-level division and remainder lowered to guarded `FunctionsOf`
+  -- bodies before `TurnsOf`, `CallsOf`, and `RoomOf`.
+  --
+  -- Two algebraic laws simplify guarded division in context:
+  --   1. A floored remainder observed only through equality with zero needs no
+  --      sign correction (`a fmod b = 0 <-> a tmod b = 0` for all `b != 0`).
+  --   2. An exact quotient evaluated where the remainder of the same operands
+  --      is already known to be zero needs no second zero/remainder test, while
+  --      retaining the signed-minimum overflow guard for `-2^63 / -1`.
+  Theory DivisionOf(f: R.FunctionsOf, a: R.ArithmeticOf, d: DivOpsOf) {
+    { f \/ a \/ d }
+    Types { DivKind; Divisor; Rems; Known; }
+    Terms {
+      TruncQuot . |- "trunc-quot" : DivKind;
+      ExactQuot . |- "exact-quot" : DivKind;
+      TruncRem . |- "trunc-rem" : DivKind;
+      FloorRem . |- "floor-rem" : DivKind;
+      FloorQuot . |- "floor-quot" : DivKind;
+
+      DivZero . |- "div-zero" : Divisor;
+      DivOne . |- "div-one" : Divisor;
+      DivNegOne . |- "div-neg-one" : Divisor;
+      DivPos . k:Literal |- "div-pos" k : Divisor;
+      DivNeg . k:Literal |- "div-neg" k : Divisor;
+      DivWord . b:Word |- "div-word" b : Divisor;
+
+      Divide . op:DivKind, a:Word, d:Divisor |- "divide" op a d : Body;
+
+      NoRems . |- "no-rems" : Rems;
+      BoundRem . r:Word, a:Word, d:Divisor, more:Rems |- "bound-rem" r a d more : Rems;
+      NoRem . |- "no-rem" : Known;
+      RemZero . a:Word, d:Divisor, more:Known |- "rem-zero" a d more : Known;
+    }
+    Judgments {
+      divided(Function) -> (Function);
+      dividedBody(Body) -> (Body);
+      dividedIn(Rems, Known, Body) -> (Body);
+      dividedOp(DivKind, Word, Divisor) -> (Body);
+      dividedKnownBody(Word, Divisor) -> (Body);
+      dividedKnownOp(Word, Divisor) -> (Body);
+      bindRem(Rems, Known, Word, Divisor, Body, Word -> Body) -> (Body);
+      remKind(DivKind, Word -> Body) -> (DivKind);
+      gatherYes(Rems, Truth, Known) -> (Known);
+      gatherNo(Rems, Truth, Known) -> (Known);
+      lookupRem(Rems, Word) -> (Word, Divisor);
+      remZeroOf(Rems, Truth) -> (Word, Divisor);
+      hasRemZero(Known, Word, Divisor);
+      isKnownExact(Known, DivKind, Word, Divisor);
+      onlyZero(Word -> Body);
+      onlyZeroTruth(Word -> Truth);
+      singleZeroTest(Word -> Truth);
+      inlineableRem(Body, Word -> Body);
+      isRemKind(DivKind);
+      isRemDivide(Body);
+      isYesCompound(Truth);
+      isNoCompound(Truth);
+      isCompound(Word);
+      isCompoundDiv(Divisor);
+    }
+    Inferences {
+      IsCompute . f:Operation, a:Word, b:Word |- isCompound((Compute f a b));
+      IsCompoundDiv . b:Word | isCompound(b) |- isCompoundDiv((DivWord b));
+      IsFloorRem . |- isRemKind((FloorRem));
+      IsTruncRem . |- isRemKind((TruncRem));
+      IsRemDivide . op:DivKind, a:Word, d:Divisor | isRemKind(op) |- isRemDivide((Divide op a d));
+      IsYesBoth . t:Truth, u:Truth |- isYesCompound((Both t u));
+      IsYesNot . t:Truth |- isYesCompound((Not t));
+      IsNoEither . t:Truth, u:Truth |- isNoCompound((Either t u));
+      IsNoNot . t:Truth |- isNoCompound((Not t));
+
+      HasRemHere . a:Word, d:Divisor, more:Known |- hasRemZero((RemZero a d more), a, d);
+      HasRemLater . a:Word, d:Divisor, more:Known, a2:Word, d2:Divisor |
+        hasRemZero(more, a2, d2) |- hasRemZero((RemZero a d more), a2, d2);
+      IsKnownExact . ks:Known, a:Word, d:Divisor |
+        once hasRemZero(ks, a, d) |- isKnownExact(ks, (ExactQuot), a, d);
+
+      LookupRemHere . r:Word, a:Word, d:Divisor, more:Rems |-
+        lookupRem((BoundRem r a d more), r, a, d);
+      LookupRemLater . r:Word, s:Word, a:Word, d:Divisor, more:Rems, a2:Word, d2:Divisor |
+        [Word] r /= s, lookupRem(more, s, a2, d2)
+        |- lookupRem((BoundRem r a d more), s, a2, d2);
+
+      -- Law 1 observation predicate: every use of `r` compares it with zero.
+      ZeroCmpL . |- onlyZeroTruth(^r.(Compare (Eq) r (Number (Zero))));
+      ZeroCmpR . |- onlyZeroTruth(^r.(Compare (Eq) (Number (Zero)) r));
+      ZeroTruthUnread . t:Truth |- onlyZeroTruth(^r.t);
+      ZeroBoth . t:Word -> Truth, u:Word -> Truth |
+        onlyZeroTruth(^r.?t[r]), onlyZeroTruth(^r.?u[r])
+        |- onlyZeroTruth(^r.(Both ?t[r] ?u[r]));
+      ZeroEither . t:Word -> Truth, u:Word -> Truth |
+        onlyZeroTruth(^r.?t[r]), onlyZeroTruth(^r.?u[r])
+        |- onlyZeroTruth(^r.(Either ?t[r] ?u[r]));
+      ZeroNot . t:Word -> Truth |
+        onlyZeroTruth(^r.?t[r]) |- onlyZeroTruth(^r.(Not ?t[r]));
+
+      ZeroUnread . b:Body |- onlyZero(^r.b);
+      ZeroChoose . t:Word -> Truth, a:Word -> Body, b:Word -> Body |
+        onlyZeroTruth(^r.?t[r]), onlyZero(^r.?a[r]), onlyZero(^r.?b[r])
+        |- onlyZero(^r.(Choose ?t[r] ?a[r] ?b[r]));
+      ZeroLet . a:Word -> Body, b:Word -> Word -> Body |
+        onlyZero(^r.?a[r]), fresh y:Word in { onlyZero(^r.?b[r, y]) }
+        |- onlyZero(^r.(Let ?a[r] ^y.?b[r, y]));
+
+      RemKindFloorZero . b:Word -> Body |
+        once onlyZero(^r.?b[r]) |- remKind((FloorRem), ^r.?b[r], (TruncRem));
+      RemKindFloorKeep . b:Word -> Body |
+        not onlyZero(^r.?b[r]) |- remKind((FloorRem), ^r.?b[r], (FloorRem));
+      RemKindTrunc . b:Word -> Body |- remKind((TruncRem), ^r.?b[r], (TruncRem));
+
+      -- Single-use zero test suitable for inlining a pure remainder answer
+      -- directly into `Choose` without keeping an extra register binding.
+      SingleZeroL . |- singleZeroTest(^r.(Compare (Eq) r (Number (Zero))));
+      SingleZeroR . |- singleZeroTest(^r.(Compare (Eq) (Number (Zero)) r));
+      SingleZeroNot . t:Word -> Truth |
+        singleZeroTest(^r.?t[r]) |- singleZeroTest(^r.(Not ?t[r]));
+      InlineableRem . w:Word, t:Word -> Truth, y:Body, z:Body |
+        singleZeroTest(^r.?t[r]) |- inlineableRem((Answer w), ^r.(Choose ?t[r] y z));
+
+      -- Law 2 fact gathering: propagate `rem(a, d) = 0` from branch conditions.
+      RemZeroEqL . rs:Rems, r:Word, a:Word, d:Divisor |
+        once lookupRem(rs, r, a, d)
+        |- remZeroOf(rs, (Compare (Eq) r (Number (Zero))), a, d);
+      RemZeroEqR . rs:Rems, r:Word, a:Word, d:Divisor |
+        once lookupRem(rs, r, a, d)
+        |- remZeroOf(rs, (Compare (Eq) (Number (Zero)) r), a, d);
+
+      GatherYesRem . rs:Rems, t:Truth, ks:Known, a:Word, d:Divisor |
+        once remZeroOf(rs, t, a, d) |- gatherYes(rs, t, ks, (RemZero a d ks));
+      GatherYesBoth . rs:Rems, t:Truth, u:Truth, ks:Known, ks1:Known, ks2:Known |
+        gatherYes(rs, t, ks, ks1), gatherYes(rs, u, ks1, ks2)
+        |- gatherYes(rs, (Both t u), ks, ks2);
+      GatherYesNot . rs:Rems, t:Truth, ks:Known, ks1:Known |
+        gatherNo(rs, t, ks, ks1) |- gatherYes(rs, (Not t), ks, ks1);
+      GatherYesOther . rs:Rems, t:Truth, ks:Known |
+        not isYesCompound(t), not remZeroOf(rs, t) |- gatherYes(rs, t, ks, ks);
+
+      GatherNoNot . rs:Rems, t:Truth, ks:Known, ks1:Known |
+        gatherYes(rs, t, ks, ks1) |- gatherNo(rs, (Not t), ks, ks1);
+      GatherNoEither . rs:Rems, t:Truth, u:Truth, ks:Known, ks1:Known, ks2:Known |
+        gatherNo(rs, t, ks, ks1), gatherNo(rs, u, ks1, ks2)
+        |- gatherNo(rs, (Either t u), ks, ks2);
+      GatherNoOther . rs:Rems, t:Truth, ks:Known |
+        not isNoCompound(t) |- gatherNo(rs, t, ks, ks);
+
+      -- Bind a remainder result, inlining pure single-use zero tests directly
+      -- into `Choose` while preserving exactness facts for its branches.
+      BindRemInline . rs:Rems, ks:Known, a:Word, d:Divisor, w:Word, t:Word -> Truth,
+        y:Body, z:Body, ksYes:Known, ksNo:Known, y2:Body, z2:Body |
+        singleZeroTest(^r.?t[r]),
+        fresh r:Word in {
+          gatherYes((BoundRem r a d rs), ?t[r], ks, ksYes),
+          gatherNo((BoundRem r a d rs), ?t[r], ks, ksNo)
+        },
+        dividedIn(rs, ksYes, y, y2),
+        dividedIn(rs, ksNo, z, z2)
+        |- bindRem(rs, ks, a, d, (Answer w), ^r.(Choose ?t[r] y z), (Choose ?t[w] y2 z2));
+      BindRemKeep . rs:Rems, ks:Known, a:Word, d:Divisor, c:Body, b:Word -> Body, e:Word -> Body |
+        not inlineableRem(c, ^r.?b[r]),
+        fresh r:Word in { dividedIn((BoundRem r a d rs), ks, ?b[r], ?e[r]) }
+        |- bindRem(rs, ks, a, d, c, ^r.?b[r], (Let c ^r.?e[r]));
+
+      -- Structural traversal through `Function` and `Body`.
+      DividedTakes . f:Word -> Function, g:Word -> Function |
+        fresh x:Word in { divided(?f[x], ?g[x]) }
+        |- divided((Takes ^x.?f[x]), (Takes ^x.?g[x]));
+      DividedDoes . b:Body, c:Body |
+        dividedBody(b, c) |- divided((Does b), (Does c));
+      DividedBody . b:Body, c:Body |
+        dividedIn((NoRems), (NoRem), b, c) |- dividedBody(b, c);
+
+      DividedAnswer . rs:Rems, ks:Known, a:Word |- dividedIn(rs, ks, (Answer a), (Answer a));
+      DividedAgain . rs:Rems, ks:Known, as:Words |- dividedIn(rs, ks, (Again as), (Again as));
+      DividedCall . rs:Rems, ks:Known, f:Callee, as:Words |- dividedIn(rs, ks, (Call f as), (Call f as));
+      DividedOther . rs:Rems, ks:Known |- dividedIn(rs, ks, (Other), (Other));
+      DividedChoose . rs:Rems, ks:Known, t:Truth, a:Body, b:Body,
+        ksYes:Known, ksNo:Known, c:Body, d:Body |
+        gatherYes(rs, t, ks, ksYes), gatherNo(rs, t, ks, ksNo),
+        dividedIn(rs, ksYes, a, c), dividedIn(rs, ksNo, b, d)
+        |- dividedIn(rs, ks, (Choose t a b), (Choose t c d));
+      DividedLetRem . rs:Rems, ks:Known, op:DivKind, op2:DivKind, a:Word, d:Divisor,
+        b:Word -> Body, c:Body, out:Body |
+        isRemKind(op),
+        remKind(op, ^r.?b[r], op2),
+        dividedIn(rs, ks, (Divide op2 a d), c),
+        bindRem(rs, ks, a, d, c, ^r.?b[r], out)
+        |- dividedIn(rs, ks, (Let (Divide op a d) ^r.?b[r]), out);
+      DividedLet . rs:Rems, ks:Known, a:Body, b:Word -> Body, c:Body, d:Word -> Body |
+        not isRemDivide(a),
+        dividedIn(rs, ks, a, c), fresh x:Word in { dividedIn(rs, ks, ?b[x], ?d[x]) }
+        |- dividedIn(rs, ks, (Let a ^x.?b[x]), (Let c ^x.?d[x]));
+
+      -- Exact quotient whose remainder is already proved zero in context.
+      DividedExactKnown . rs:Rems, ks:Known, a:Word, d:Divisor, c:Body |
+        once hasRemZero(ks, a, d), dividedKnownBody(a, d, c)
+        |- dividedIn(rs, ks, (Divide (ExactQuot) a d), c);
+
+      KnownLeft . a:Word, d:Divisor, b:Word -> Body |
+        isCompound(a), fresh x:Word in { dividedKnownBody(x, d, ?b[x]) }
+        |- dividedKnownBody(a, d, (Let (Answer a) ^x.?b[x]));
+      KnownRight . a:Word, b:Word, c:Word -> Body |
+        not isCompound(a), isCompound(b),
+        fresh y:Word in { dividedKnownOp(a, (DivWord y), ?c[y]) }
+        |- dividedKnownBody(a, (DivWord b), (Let (Answer b) ^y.?c[y]));
+      KnownSimple . a:Word, d:Divisor, c:Body |
+        not isCompound(a), not isCompoundDiv(d), dividedKnownOp(a, d, c)
+        |- dividedKnownBody(a, d, c);
+
+      KnownQuotZero . a:Word |- dividedKnownOp(a, (DivZero), (Other));
+      KnownQuotOne . a:Word |- dividedKnownOp(a, (DivOne), (Answer a));
+      KnownQuotNegOne . a:Word |-
+        dividedKnownOp(a, (DivNegOne), (Answer (Compute (Minus) (Number (Zero)) a)));
+      KnownQuotPos . a:Word, k:Literal |-
+        dividedKnownOp(a, (DivPos k), (Answer (Compute (SDiv) a (Number k))));
+      KnownQuotNeg . a:Word, k:Literal |-
+        dividedKnownOp(a, (DivNeg k), (Answer (Compute (SDiv) a (Number k))));
+      KnownQuotWord . a:Word, b:Word |-
+        dividedKnownOp(a, (DivWord b),
+          (Choose (Both (Compare (Eq) a (Number (Least))) (Compare (Eq) b (Number (NegOne))))
+            (Answer (Compute (Minus) (Number (Zero)) a))
+            (Answer (Compute (SDiv) a b))));
+
+      -- Evaluate compound dividend then compound divisor once, left to right,
+      -- before any divisor guard or constant-divisor simplification.
+      DividedLeft . rs:Rems, ks:Known, op:DivKind, a:Word, d:Divisor, b:Word -> Body |
+        not isKnownExact(ks, op, a, d), isCompound(a),
+        fresh x:Word in { dividedIn(rs, ks, (Divide op x d), ?b[x]) }
+        |- dividedIn(rs, ks, (Divide op a d), (Let (Answer a) ^x.?b[x]));
+      DividedRight . rs:Rems, ks:Known, op:DivKind, a:Word, b:Word, c:Word -> Body |
+        not isKnownExact(ks, op, a, (DivWord b)), not isCompound(a), isCompound(b),
+        fresh y:Word in { dividedOp(op, a, (DivWord y), ?c[y]) }
+        |- dividedIn(rs, ks, (Divide op a (DivWord b)), (Let (Answer b) ^y.?c[y]));
+      DividedSimple . rs:Rems, ks:Known, op:DivKind, a:Word, d:Divisor, c:Body |
+        not isKnownExact(ks, op, a, d), not isCompound(a), not isCompoundDiv(d),
+        dividedOp(op, a, d, c)
+        |- dividedIn(rs, ks, (Divide op a d), c);
+
+      -- Constant divisor 0: always hand the turn back to the language.
+      OpDivZero . op:DivKind, a:Word |- dividedOp(op, a, (DivZero), (Other));
+
+      -- Constant divisor 1: exact identity for quotients, zero for remainders.
+      TruncQuotOne . a:Word |- dividedOp((TruncQuot), a, (DivOne), (Answer a));
+      ExactQuotOne . a:Word |- dividedOp((ExactQuot), a, (DivOne), (Answer a));
+      FloorQuotOne . a:Word |- dividedOp((FloorQuot), a, (DivOne), (Answer a));
+      TruncRemOne . a:Word |- dividedOp((TruncRem), a, (DivOne), (Answer (Number (Zero))));
+      FloorRemOne . a:Word |- dividedOp((FloorRem), a, (DivOne), (Answer (Number (Zero))));
+
+      -- Constant divisor -1: checked negation catches (-2^63) / (-1);
+      -- remainder is always 0 without overflow.
+      TruncQuotNegOne . a:Word |-
+        dividedOp((TruncQuot), a, (DivNegOne), (Answer (Compute (Minus) (Number (Zero)) a)));
+      ExactQuotNegOne . a:Word |-
+        dividedOp((ExactQuot), a, (DivNegOne), (Answer (Compute (Minus) (Number (Zero)) a)));
+      FloorQuotNegOne . a:Word |-
+        dividedOp((FloorQuot), a, (DivNegOne), (Answer (Compute (Minus) (Number (Zero)) a)));
+      TruncRemNegOne . a:Word |-
+        dividedOp((TruncRem), a, (DivNegOne), (Answer (Number (Zero))));
+      FloorRemNegOne . a:Word |-
+        dividedOp((FloorRem), a, (DivNegOne), (Answer (Number (Zero))));
+
+      -- Constant positive divisor k >= 2: no zero or overflow guard needed.
+      TruncQuotPos . a:Word, k:Literal |-
+        dividedOp((TruncQuot), a, (DivPos k), (Answer (Compute (SDiv) a (Number k))));
+      ExactQuotPos . a:Word, k:Literal |-
+        dividedOp((ExactQuot), a, (DivPos k),
+          (Choose (Compare (Eq) (Compute (SRem) a (Number k)) (Number (Zero)))
+            (Answer (Compute (SDiv) a (Number k)))
+            (Other)));
+      TruncRemPos . a:Word, k:Literal |-
+        dividedOp((TruncRem), a, (DivPos k), (Answer (Compute (SRem) a (Number k))));
+      FloorRemPos . a:Word, k:Literal |-
+        dividedOp((FloorRem), a, (DivPos k),
+          (Let (Answer (Compute (SRem) a (Number k))) ^r.
+            (Choose (Compare (Less) r (Number (Zero)))
+              (Answer (Compute (Plus) r (Number k)))
+              (Answer r))));
+      FloorQuotPos . a:Word, k:Literal |-
+        dividedOp((FloorQuot), a, (DivPos k),
+          (Let (Answer (Compute (SDiv) a (Number k))) ^q.
+            (Choose (Compare (Less) (Compute (SRem) a (Number k)) (Number (Zero)))
+              (Answer (Compute (Minus) q (Number (Unit))))
+              (Answer q))));
+
+      -- Constant negative divisor k <= -2: no zero or overflow guard needed.
+      TruncQuotNeg . a:Word, k:Literal |-
+        dividedOp((TruncQuot), a, (DivNeg k), (Answer (Compute (SDiv) a (Number k))));
+      ExactQuotNeg . a:Word, k:Literal |-
+        dividedOp((ExactQuot), a, (DivNeg k),
+          (Choose (Compare (Eq) (Compute (SRem) a (Number k)) (Number (Zero)))
+            (Answer (Compute (SDiv) a (Number k)))
+            (Other)));
+      TruncRemNeg . a:Word, k:Literal |-
+        dividedOp((TruncRem), a, (DivNeg k), (Answer (Compute (SRem) a (Number k))));
+      FloorRemNeg . a:Word, k:Literal |-
+        dividedOp((FloorRem), a, (DivNeg k),
+          (Let (Answer (Compute (SRem) a (Number k))) ^r.
+            (Choose (Compare (Less) (Number (Zero)) r)
+              (Answer (Compute (Plus) r (Number k)))
+              (Answer r))));
+      FloorQuotNeg . a:Word, k:Literal |-
+        dividedOp((FloorQuot), a, (DivNeg k),
+          (Let (Answer (Compute (SDiv) a (Number k))) ^q.
+            (Choose (Compare (Less) (Number (Zero)) (Compute (SRem) a (Number k)))
+              (Answer (Compute (Minus) q (Number (Unit))))
+              (Answer q))));
+
+      -- Dynamic divisor word b: guard divisor zero, and for quotients guard
+      -- (-2^63) / (-1) via checked `0 - a`.
+      TruncQuotWord . a:Word, b:Word |-
+        dividedOp((TruncQuot), a, (DivWord b),
+          (Choose (Compare (Eq) b (Number (Zero)))
+            (Other)
+            (Choose (Both (Compare (Eq) a (Number (Least))) (Compare (Eq) b (Number (NegOne))))
+              (Answer (Compute (Minus) (Number (Zero)) a))
+              (Answer (Compute (SDiv) a b)))));
+      ExactQuotWord . a:Word, b:Word |-
+        dividedOp((ExactQuot), a, (DivWord b),
+          (Choose (Compare (Eq) b (Number (Zero)))
+            (Other)
+            (Choose (Compare (Eq) (Compute (SRem) a b) (Number (Zero)))
+              (Choose (Both (Compare (Eq) a (Number (Least))) (Compare (Eq) b (Number (NegOne))))
+                (Answer (Compute (Minus) (Number (Zero)) a))
+                (Answer (Compute (SDiv) a b)))
+              (Other))));
+      TruncRemWord . a:Word, b:Word |-
+        dividedOp((TruncRem), a, (DivWord b),
+          (Choose (Compare (Eq) b (Number (Zero)))
+            (Other)
+            (Answer (Compute (SRem) a b))));
+      FloorRemWord . a:Word, b:Word |-
+        dividedOp((FloorRem), a, (DivWord b),
+          (Choose (Compare (Eq) b (Number (Zero)))
+            (Other)
+            (Let (Answer (Compute (SRem) a b)) ^r.
+              (Choose (Either (Both (Compare (Less) r (Number (Zero)))
+                                    (Compare (Less) (Number (Zero)) b))
+                              (Both (Compare (Less) (Number (Zero)) r)
+                                    (Compare (Less) b (Number (Zero)))))
+                (Answer (Compute (Plus) r b))
+                (Answer r)))));
+      FloorQuotWord . a:Word, b:Word |-
+        dividedOp((FloorQuot), a, (DivWord b),
+          (Choose (Compare (Eq) b (Number (Zero)))
+            (Other)
+            (Choose (Both (Compare (Eq) a (Number (Least))) (Compare (Eq) b (Number (NegOne))))
+              (Answer (Compute (Minus) (Number (Zero)) a))
+              (Let (Answer (Compute (SRem) a b)) ^r.
+                (Let (Answer (Compute (SDiv) a b)) ^q.
+                  (Choose (Either (Both (Compare (Less) r (Number (Zero)))
+                                        (Compare (Less) (Number (Zero)) b))
+                                  (Both (Compare (Less) (Number (Zero)) r)
+                                        (Compare (Less) b (Number (Zero)))))
+                    (Answer (Compute (Minus) q (Number (Unit))))
+                    (Answer q)))))));
+    }
+  }
+
+  -- Full register compiler extended with quotient and remainder lowering.
+  Theory RegistersWithDivision() {
+    let w = DivOpsOf(R.Words()) in (
+      let a = R.ArithmeticOf(w) in (
+        let f = R.FunctionsOf(w) in (
+          { DivisionOf(f, a, w) \/ R.RoomOf(R.CallsOf(R.TurnsOf(f, R.CommandsOf(w)), a)) }
+        )
+      )
+    )
+  }
+
+  theory RegistersWithDivision()
+}

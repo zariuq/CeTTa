@@ -57,10 +57,9 @@ static bool indirect(const Atom *a, void *ctx) {
                a->expr.len > PL_MAX_ARITY + 1 || !a->expr.elems[0] ||
                a->expr.elems[0]->kind != ATOM_SYMBOL;
     case ATOM_GROUNDED:
-        if (pl_is_opaque(a) ||
+        if (pl_is_opaque(a) || (ctx && a->ground.gkind == GV_BIGINT) ||
             (ctx && pl_swi(ctx) &&
-             (a->ground.gkind == GV_BIGINT || a->ground.gkind == GV_RATIONAL ||
-              a->ground.gkind == GV_FOREIGN)))
+             (a->ground.gkind == GV_RATIONAL || a->ground.gkind == GV_FOREIGN)))
             return false;
         if (a->ground.gkind == GV_STRING && ctx && pl_swi(ctx))
             return !cetta_scalar_trie_valid_utf8((const uint8_t *)a->ground.sval,
@@ -732,10 +731,6 @@ static Atom *control_tree(Pl *p, Atom *a, bool resolve, bool *guards) {
         if (a->kind != ATOM_VAR) {
             bool cyclic = atom_is_rational_value(a);
             Atom *goal = goal_form(p, a);
-            if (goal && goal->kind == ATOM_EXPR && !pl_procedure_arity(p, goal->expr.len - 1)) {
-                a = NULL;
-                break;
-            }
             Op op = goal ? syntax_opcode(p, goal) : CALL;
             unsigned only = goal ? only_goal(p, goal, op) : 0;
             *guards |= op == DETERMINE_REST;
@@ -1697,7 +1692,7 @@ static void uncallable(Pl *p, Atom *goal, Atom *const *extra, unsigned n) {
     } else if (t && !pl_callable(t))
         pl_type(p, "callable", t);
     else if (t && pl_arity(t) + n > PL_MAX_ARITY)
-        pl_error(p, "representation_error", "max_arity", NULL);
+        pl_too_wide(p);
     else if (t && pl_arity(t) + n == 2 && !strcmp(pl_name(t), ":")) {
         pl_unknown(p, NULL, atom(p, ":"), 2);
         return;
@@ -1756,8 +1751,6 @@ static Atom *callable(Pl *p, Atom *value, Atom *const *extra, unsigned n, bool i
     if (n) {
         bool symbol = value->kind == ATOM_SYMBOL;
         size_t used = symbol ? 1 : value->expr.len;
-        if (!pl_procedure_arity(p, used - 1 + n))
-            return NULL;
         Atom *call = atom_expr_builder_begin(&s->terms, used + n);
         if (!call)
             pl_exhausted();
@@ -1785,7 +1778,7 @@ static Atom *callable(Pl *p, Atom *value, Atom *const *extra, unsigned n, bool i
     return guards && !inside
                ? control_atom(p, ",", value, control_atom(p, PL_REST_END, NULL, NULL)) : value;
 }
-static Atom *meta_head(Pl *, Atom *, uint64_t, Atom *);
+static Atom *meta_head(Pl *, Atom *, const Pred *, Atom *);
 static Goal *enclosed_goal(Pl *, Pred *, const Goal *, Atom *);
 static Goal *checked_goal(Pl *, Pred *, const Goal *, Atom *);
 static bool stop_at_call(const Pl *p, const Pred *pred, const Goal *source) {
@@ -1814,7 +1807,7 @@ static bool surrounded(Pl *p, Pred *pred, Atom *goal, const Goal *source) {
 }
 /* The call VALUE of PRED. What follows it is added when it starts. */
 static Goal *own_call(Pl *p, Pred *pred, Atom *value) {
-    if (pred->meta_arguments && !(value = meta_head(p, value, pred->meta_arguments, NULL)))
+    if (pred->meta_arguments && !(value = meta_head(p, value, pred, NULL)))
         return pl_goal(p, FAIL, NULL, p->run.step_handler, 0);
     if (surrounded(p, pred, value, NULL))
         return enclosed_goal(p, pred, &(Goal){.handler = p->run.step_handler}, value);
@@ -2521,7 +2514,7 @@ static Goal *collection_goal(Pl *p, Goal *g, Name name, unsigned arity, Atom *co
     Goal *ready = pl_collect_shared(p, g, name, arity, args, generator, hidden);
     if (ready)
         return ready;
-    pl_error(p, "representation_error", "max_arity", NULL);
+    pl_too_wide(p);
     return pl_goal(p, FAIL, g->next, g->handler, g->cut);
 }
 
@@ -3632,12 +3625,10 @@ static Goal *checked_goal(Pl *p, Pred *pred, const Goal *g, Atom *call) {
  * retain their aliases and an explicitly qualified closure keeps its
  * own context, even when it came through a variable. Of several names of
  * modules before it, the last one counts. */
-static Atom *meta_head(Pl *p, Atom *goal, uint64_t mask, Atom *module) {
+static Atom *meta_head(Pl *p, Atom *goal, const Pred *pred, Atom *module) {
     Atom *head = NULL;
-    for (unsigned i = 1; mask; ++i, mask >>= 1) {
-        Atom *x = goal->expr.elems[i];
-        if (!(mask & 1))
-            continue;
+    for (unsigned i = 0; (i = pl_next_meta_argument(pred, i)) < pred->arity;) {
+        Atom *x = goal->expr.elems[++i];
         Atom *value = (Atom *)pl_scan_resolve(p, x);
         bool qualified = false;
         if (named_pair(value, ":") || atom_is_rational_value(value)) {
@@ -3744,7 +3735,7 @@ bool pl_own_clauses(Pl *p, const PlCall *call) {
         return true;
     }
     if (pred->meta_arguments &&
-        !(goal = meta_head(p, goal, pred->meta_arguments, module ? pl_symbol_atom(p, module) : NULL)))
+        !(goal = meta_head(p, goal, pred, module ? pl_symbol_atom(p, module) : NULL)))
         return false;
     p->run.asked = pred->tabled || (pred->marks & PL_DET) ? checked_goal(p, pred, g, goal)
                                                           : pl_invoke_clauses(p, pred, goal, g->next);
@@ -3774,8 +3765,6 @@ static Goal *written_goal(Pl *p, Goal *g, Atom *goal) {
         return refuse(p, g, goal, NULL, 0);
     bool symbol = plain->kind == ATOM_SYMBOL;
     unsigned arity = symbol ? 0 : plain->expr.len - 1;
-    if (!pl_procedure_arity(p, arity))
-        return pl_goal(p, FAIL, g->next, g->handler, g->cut);
     Name name = pl_symbol_spelling(p, symbol ? atom_symbol_current_id(plain) : atom_symbol_current_id(plain->expr.elems[0]));
     bool named = !context || context->kind == ATOM_SYMBOL;
     if (!named && !pl_in_place(pl_name_opcode(p, name, arity)))
@@ -3807,7 +3796,7 @@ static Goal *written_goal(Pl *p, Goal *g, Atom *goal) {
             return report;
     }
     if (pred && pred->defined) {
-        if (pred->meta_arguments && !(goal = meta_head(p, goal, pred->meta_arguments, context)))
+        if (pred->meta_arguments && !(goal = meta_head(p, goal, pred, context)))
             return pl_goal(p, FAIL, g->next, g->handler, g->cut);
         if (surrounded(p, pred, goal, g))
             return enclosed_goal(p, pred, g, goal);
@@ -4114,8 +4103,9 @@ typedef struct {
      * those before each of the old slots that stay. */
     PlWaited *versions;
     size_t version_count, residue;
-    uint32_t *states_at, *heads, *later;
-    const uint32_t *slots_kept;
+    uint64_t *states_at;
+    uint32_t *heads, *later;
+    const size_t *slots_kept;
     /* Of the first N records of b_setval/2 HISTORY[N] stay. */
     size_t *history;
     CettaVarMap watched;
@@ -4563,7 +4553,12 @@ static void move_goal(Collection *c, const Goal *g, Goal *m, Handler *entered) {
         root(c, call);
         return;
     }
-    case UNFREEZE: root(c, &m->compiled.syntax); return;
+    case UNFREEZE:
+    case SETTLE: root(c, &m->compiled.syntax); return;
+    case ANNOUNCE:
+        root(c, &m->announced.variable);
+        root(c, &m->announced.unknowns);
+        return;
     case QUERY_NEXT:
         root(c, &m->query.name);
         if (m->query.message)
@@ -5054,15 +5049,18 @@ static void meet_version(Collection *c, PlWaited *w) {
 /* W is read with all variables it waits for. As long as somebody reads a mark
  * of call_residue_vars/2, he can come to see whatever began to wait later. */
 static void read_version(Collection *c, const PlWaited *w) {
-    read_later(c, w->value);
+    if (w->value)
+        read_later(c, w->value);
     for (uint32_t i = 0; i < w->count; ++i)
         read_later(c, w->vars[i]);
     if (!pl_marks_residue(w) || w->slot >= c->residue)
         return;
     c->residue = w->slot;
-    for (size_t i = 0; i < c->version_count; ++i)
-        if (c->versions[i].slot > w->slot)
-            meet_version(c, &c->versions[i]);
+    for (size_t i = 0; i < c->version_count; ++i) {
+        PlWaited *other = &c->versions[i];
+        if (other->slot == SIZE_MAX ? other->serial > w->serial : other->slot > w->slot)
+            meet_version(c, other);
+    }
 }
 /* What a walk learns at a variable, and the value it goes on with. Upward
  * from the first reader, a variable met before its write is hidden there
@@ -5197,7 +5195,8 @@ static void walk_proof_waits(Collection *c) {
         return;
     for (size_t i = 0; i < c->version_count; ++i) {
         PlWaited *w = &c->versions[i];
-        if (w->slot >= c->old->start.wake.count && !pl_marks_residue(w))
+        bool newer = w->slot == SIZE_MAX ? w->mark > c->old->start.wake.events : w->slot >= c->old->start.wake.count;
+        if (newer && !pl_marks_residue(w))
             meet_version(c, w);
     }
     walk_atom(c, NULL);
@@ -5530,7 +5529,8 @@ static void choose_waiting(Collection *c) {
         size_t from = c->rooted;
         if (!w->stays)
             continue;
-        root(c, &w->value);
+        if (w->value)
+            root(c, &w->value);
         for (uint32_t j = 0; j < w->count; ++j)
             root(c, &w->vars[j]);
         if (c->values >= NOWHERE)
@@ -6488,8 +6488,8 @@ static void move_waiting(Collection *c) {
                                       c->version_count, c->destination);
 }
 /* The state of what waits that the reader I sees, who has seen COUNT slots. */
-static WakeMark waited(const Collection *c, size_t i, uint32_t count) {
-    return (WakeMark){(uint32_t)i + 1, c->slots_kept[count]};
+static WakeMark waited(const Collection *c, size_t i, size_t count) {
+    return (WakeMark){i + 1, c->slots_kept[count]};
 }
 /* From here on the query has what waits in this collection. */
 static void install_waiting(Collection *c) {
@@ -6955,6 +6955,9 @@ void pl_renew_clauses(Pl *p) {
  * longer for a failure, which frees what is newer than its alternative at no
  * cost. Neither can defer a collection forever. */
 static inline bool scan_pressure(Pl *p, Scan *s, Goal *rest) {
+    /* What waits is moved when nobody has a turn. */
+    if (!pl_delays_idle(p))
+        return false;
     if (pl_reclaim_due(p))
         pl_renew_clauses(p);
     if (s->due || (p->stacks.active && pl_stack_pressure(p)))

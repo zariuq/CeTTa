@@ -102,8 +102,30 @@ case('6.6', (char_code(a,A), char_code(b,B), char_code('0',Z), char_code('9',N),
 % 7.1 to 7.3 Types, order and unification.
 case('7.1.1', (X = Y, X == Y), x, [x]).
 case('7.1.1', _ == _, x, []).
-case('7.1.2', (current_prolog_flag(max_integer,M), X is M + 1), X, raises(evaluation_error(int_overflow))).
+case('7.1.2', (X is 9223372036854775807 + 1, Y is -9223372036854775808 - 1), X-Y, [9223372036854775808-(-9223372036854775809)]).
 case('7.1.2', (current_prolog_flag(integer_rounding_function,F), X is -7 // 2), F-X, [toward_zero-(-3)]).
+% An integer of 71 bits in the operations that take or give one.
+big(1180591620717411303424).
+:- dynamic(sized/2).
+case('7.1.2', (big(N), N =:= 2 ^ 70, M is -N, shows(f(N, M), [], A)), A, ['f(1180591620717411303424,-1180591620717411303424)']).
+case('7.10.5', (big(N), to(S, write_canonical(S, p(N, 'A b')), Codes), joined(Codes, ". ", Text), reads(Text, T)), T, [p(1180591620717411303424, 'A b')]).
+case('8.3.3', (big(N), integer(N), number(N), atomic(N), \+ float(N), \+ compound(N)), x, [x]).
+case('8.4.1', (big(N), M is N + 1, N @< M, M @> 5, N == N, N \== M), x, [x]).
+case('8.5.1', (big(N), functor(N, F, A)), F-A, [1180591620717411303424-0]).
+case('8.5.1', (big(N), functor(_, f, N)), x, raises(resource_error(_))).
+case('8.5.1', (big(N), M is -N, functor(_, f, M)), x, raises(domain_error(not_less_than_zero, -1180591620717411303424))).
+case('8.5.2', (big(N), \+ arg(N, f(a), _)), x, [x]).
+case('8.5.3', (big(N), N =.. L), L, [[1180591620717411303424]]).
+case('8.9.2', (big(N), assertz(sized(N, large)), assertz(sized(1, small)), sized(N, X)), X, [large]).
+case('8.9.3', (big(N), retract(sized(N, X)), \+ sized(N, _)), X, [large]).
+case('8.10.3', (big(N), setof(X, member_of(X, [N, 1, N, a]), L)), L, [[1,1180591620717411303424,a]]).
+case('8.14.3', (big(N), op(N, xfx, foo)), x, raises(domain_error(operator_priority, 1180591620717411303424))).
+case('8.16.3', (big(N), \+ sub_atom(abc, N, _, _, _)), x, [x]).
+case('8.16.6', (big(N), char_code(_, N)), x, raises(representation_error(character_code))).
+case('8.16.8', (number_codes(N, "1180591620717411303425"), big(M), K is N - M), K, [1]).
+case('8.16.8', (big(N), number_codes(N, L)), L, ["1180591620717411303424"]).
+case('9.1.3', (big(N), X is N // 3, Y is N mod 7, Z is truncate(N * 1.0), W is min(N, 3)), [X,Y,Z,W], [[393530540239137101141,2,1180591620717411303424,3]]).
+case('9.4.1', (big(N), X is N >> 68, Y is 1 >> N, Z is 1 << 70), [X,Y,Z], [[4,0,1180591620717411303424]]).
 case('7.1.3', _ is 1.0e308 * 10.0, x, raises(evaluation_error(float_overflow))).
 case('7.1.4', (atom('A b'), \+ atom("A b"), \+ atom(f(x))), x, [x]).
 case('7.1.5', functor(f(a,b), N, A), N/A, [f/2]).
@@ -240,8 +262,8 @@ case('7.10.5', shows({a,b}, [], A), A, ['{a,b}']).
 case('7.10.5', shows((:- a, b), [], A), A, [':-a,b']).
 
 % 7.11, 7.12 Flags and errors.
-case('7.11.1', (current_prolog_flag(bounded, true), current_prolog_flag(min_integer, M), M < 0), x, [x]).
-case('7.11.1', set_prolog_flag(bounded, false), x, raises(permission_error(modify, flag, bounded))).
+case('7.11.1', (current_prolog_flag(bounded, false), \+ current_prolog_flag(min_integer, _), \+ current_prolog_flag(max_integer, _)), x, [x]).
+case('7.11.1', set_prolog_flag(bounded, true), x, raises(permission_error(modify, flag, bounded))).
 case('7.11.2', (member_of(F, [char_conversion,debug,unknown,double_quotes]), current_prolog_flag(F, V)), F-V,
      [char_conversion-on, debug-off, unknown-error, double_quotes-codes]).
 case('7.11.2', current_prolog_flag(max_arity, _), x, [x]).

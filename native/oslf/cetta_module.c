@@ -50,6 +50,8 @@ static bool options(Arena *a, Atom *list, CettaOslfReading *reading, size_t *wor
         }
         const char **slot=!strcmp(key,"allocate")?&reading->allocate:
                           !strcmp(key,"reflect")?&reading->reflect:
+                          !strcmp(key,"strategy")?&reading->strategy:
+                          !strcmp(key,"notation")?&reading->notation:
                           !strcmp(key,"via")?&reading->via:NULL;
         if (!slot || *slot || !(*slot=text(value)) || !**slot) return false;
     }

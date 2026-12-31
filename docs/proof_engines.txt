@@ -243,9 +243,9 @@ the process exit status describe the outcome.
   (Verified 0)                        0  a valid header alone, with no assumptions
   (Verified 12)                       0  accepted 12 declarations
   (Verified 12 (Assuming (("ax"))))   0  conditional on the extra axiom ax
-  (Refused 3 LINE)                    1  refused the record after 3 declarations
-  (Refused 0 (Unread FILE WHY))       1  FILE could not be read
+  (Invalid 3 LINE)                    1  refused the record after 3 declarations
   (Unproved 3 "thm" ("name"))         2  no accepted proof for this theorem
+  (Failed (Unread FILE WHY))          3  FILE could not be read
   (Failed WHY)                        3  stopped before reaching a verdict
 
 A search that stops can report (Stopped PHASE) before Unproved.
@@ -503,7 +503,7 @@ Arena entry
     --ref BRANCH --rev COMMIT > entry.patch
 
 The default entry, cetta, is the program cetta-lean with eight workers.
-Add --with-transform before ARENA for a second entry, cetta-transform,
+Add --with-derived before ARENA for a second entry, cetta-derived,
 from the same revision. It uses the core build of cetta. There, CeTTa's
 JSON library reads each record, the compact reader tracks row uses,
 MeTTa constructs the questions and the
@@ -522,7 +522,7 @@ policy. Exit codes 0, 1 and 2 mean acceptance, rejection and decline.
 Other failures remain visible to the runner.
 
   ./cetta --no-results --lang petta tools/lean_arena/report.metta \
-    results.json ARENA/_results cetta-transform
+    results.json ARENA/_results cetta-derived
 
 Use the public manifest for the selected Arena revision and a fresh
 results directory for each build. Repeat with cetta for the native
@@ -560,13 +560,17 @@ the folder WRONG. It counts what the checker says, accepted, refused,
 undecided or something else, with the reasons, and names the files where
 this is not what the folder says. COMMAND is any checker that takes the
 file as its last argument. These are the commands for the definitions that
-are compiled to Transform (make proof-checkers):
+are compiled to Transform (make proof-checkers). Of Lean, Megalodon and
+Dedukti there are two programs. NAME.inferences.tcalc has the inferences of
+the definition, for the commands that check files. The transforms in
+NAME.tcalc are for programs that send their own requests, and need far more
+work for a file.
 
   Lean     ./cetta --no-results --lang petta \
-             tools/check_lean_export.metta runtime/checkers/lean.tcalc
+             tools/check_lean_export.metta runtime/checkers/lean.inferences.tcalc
            over the files of the Arena, TESTS/good and TESTS/bad
   Dedukti  ./cetta --no-results --lang petta \
-             tools/check_dedukti.metta runtime/checkers/dedukti.tcalc
+             tools/check_dedukti.metta runtime/checkers/dedukti.inferences.tcalc
            with --suffix .dk over tests/OK and tests/KO of Dedukti. Some
            files of KO are wrong only with the options that its test suite
            gives. docs/dedukti_check.txt says where the two differ

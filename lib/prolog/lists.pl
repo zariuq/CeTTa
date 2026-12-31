@@ -128,9 +128,7 @@ nth1(I, List, X, Rest) :- ( var(I) -> true ; must_be(positive_integer, I) ), ind
 % removed. An ordinary selection can release each prefix as it goes.
 indexed(I, Base, List, X) :-
     ( var(I) -> index_from(List, Base, I, X)
-    ; ( integer(I) -> true ; must_be(integer, I) ), I >= Base, N is I-Base,
-      ( N < 1<<63 -> true ; representation_error(int64_t(N)) ),
-      at_offset(N, List, X) ).
+    ; ( integer(I) -> true ; must_be(integer, I) ), I >= Base, N is I-Base, at_offset(N, List, X) ).
 
 at_offset(0, List, X) :- !, List = [X|_].
 at_offset(N, [_|Ys], X) :- M is N-1, at_offset(M, Ys, X).

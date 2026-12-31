@@ -550,11 +550,12 @@ static Truth verify_fix(Graph *g, Formula *f, Node *n, Env *env, size_t depth, s
 /* Each recursive call here consumes one explicit premise. Structural
  * observations use the guest's own enumeration of constructor positions,
  * set coverings, sequence cuts and multiset partitions. */
-static Truth verify_rule(Graph *g, Formula *f, Node *n, Env *env, size_t depth, size_t stack) {
+static Truth verify_premises(Graph *g, Formula *f, Node *n, Env *env, size_t depth, size_t stack) {
     if (!g->remaining || stack>1024) return OPEN;
     --g->remaining;
     ++g->visits;
     const char *op=f->op;
+    if (needs_presentation(g,f,n)) return OPEN;
     if (f->binder || same(op,"mu") || same(op,"nu")) return verify_fix(g,f,n,env,depth,stack);
     if (same(op,"value")) return read_value(g,f,n,env,depth,stack);
     if (same(op,"top") || same(op,"bot")) return truth(same(op,"top"));
@@ -574,7 +575,9 @@ static Truth verify_rule(Graph *g, Formula *f, Node *n, Env *env, size_t depth, 
         if (depth>1024) depth=1024;
         for (size_t i=0;i<f->n && !g->failed;++i) {
             Node *goal=instance(g,f->targets[i]);
-            Truth arm=verify_reach(g,f,n,goal,NULL,false,depth);
+            Truth arm=!stack && f->n==1 && !g->selected ?
+                verify_reachable(g,n,reach_point(g,f),false,depth) :
+                verify_reach(g,f,n,goal,NULL,false,depth);
             if (arm==OPEN && g->o->guest.inverse_complete)
                 arm=verify_reach(g,f,goal,n,NULL,true,depth);
             value=either(value,arm);
@@ -617,11 +620,29 @@ static Truth verify_rule(Graph *g, Formula *f, Node *n, Env *env, size_t depth, 
     return spatial(g,f,n,env,depth,stack);
 }
 
+static Truth verify_rule(Graph *g, Formula *f, Node *n, Env *env, size_t depth, size_t stack) {
+    Truth result=verify_premises(g,f,n,env,depth,stack);
+    return needs_presentation(g,f,n)?OPEN:result;
+}
+
 static Truth verify_claim(Graph *g, Formula *f, Node *n, Env *env, size_t depth, size_t stack) {
     Premises parent;
     if (!enter_claim(g,f,n,depth,&parent)) return OPEN;
+    FixKey key={0};
+    size_t claim=0;
+    if (fix_candidate(f,env)) {
+        Premises *where=&g->proof->reading->current;
+        claim=(size_t)(where->row-g->proof->rows);
+        Reuse *old=fixed_lookup(g,f,n,env,depth,true,claim,&key);
+        if (old) {
+            where->position=where->row->count;
+            return leave_claim(g,parent,old->truth);
+        }
+    }
     Truth v=verify_rule(g,f,n,env,depth,stack);
-    return leave_claim(g,parent,v);
+    v=leave_claim(g,parent,v);
+    if (key.use) fixed_remember(g,&key,v,claim);
+    return v;
 }
 
 static Truth verify_induction(Graph *g, Node *n, Formula *f, Invariant *proof) {

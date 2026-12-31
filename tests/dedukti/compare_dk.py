@@ -264,11 +264,11 @@ def main():
     parser.add_argument('repository', type=Path)
     parser.add_argument('--dk', default='dk', help='reference executable for this source version')
     parser.add_argument('--cetta', type=Path, default=ROOT / 'cetta')
-    parser.add_argument('--program', type=Path, default=ROOT / 'runtime/checkers/dedukti.tcalc')
+    parser.add_argument('--program', type=Path, default=ROOT / 'runtime/checkers/dedukti.inferences.tcalc')
     parser.add_argument('--pattern-program', type=Path,
-                        help='program for --type-lhs (defaults to dedukti-patterns.tcalc beside --program)')
+                        help='program for --type-lhs (defaults to dedukti-patterns.inferences.tcalc beside --program)')
     parser.add_argument('--eta-program', type=Path,
-                        help='program for --eta (defaults to dedukti-eta.tcalc beside --program)')
+                        help='program for --eta (defaults to dedukti-eta.inferences.tcalc beside --program)')
     parser.add_argument('--reader', choices=('transform', 'parser'), default='transform')
     parser.add_argument('--guards', choices=('checked', 'conditional'),
                         help='bracket policy for a reference profile or suite (default checked)')
@@ -299,8 +299,8 @@ def main():
     if args.reference_suite or args.reference_profile:
         args.guards = args.guards or 'checked'
         args.roots = args.roots or 'first'
-        args.eta_program = (args.eta_program or args.program.with_name('dedukti-eta.tcalc')).resolve()
-        args.pattern_program = (args.pattern_program or args.program.with_name('dedukti-patterns.tcalc')).resolve()
+        args.eta_program = (args.eta_program or args.program.with_name('dedukti-eta.inferences.tcalc')).resolve()
+        args.pattern_program = (args.pattern_program or args.program.with_name('dedukti-patterns.inferences.tcalc')).resolve()
     elif args.eta_program or args.pattern_program or args.guards or args.roots:
         parser.error('the additional programs and policies require --reference-suite or --reference-profile')
     source = args.repository.resolve(strict=True)

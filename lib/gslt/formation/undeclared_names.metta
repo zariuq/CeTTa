@@ -294,7 +294,15 @@
          (if (== $asked LNil) LNil (undeclared:not-there $name $places (place:binder-names (LCons $left (LCons $right LNil))) $asked)))))
 (= (undeclared:without-judgments LNil) LNil)
 (= (undeclared:without-judgments (LCons $premise $premises))
-   (let $rest (undeclared:without-judgments $premises) (case $premise (((query $relation $arguments) $rest) ($step (LCons $step $rest))))))
+   (let $rest (undeclared:without-judgments $premises)
+     (if (undeclared:asks-judgment $premise) $rest (LCons $premise $rest))))
+; A query about every member cannot export a binding through the
+; collection. In particular a test on an empty collection binds none.
+(= (undeclared:asks-judgment $p)
+   (case $p
+     (((query $_ $_2) True)
+      ((allof $_3 $_4 $body) (undeclared:asks-judgment $body))
+      ($_5 False))))
 (= (undeclared:found-by-judgments $inputs LNil) LNil)
 (= (undeclared:found-by-judgments $inputs (LCons $premise $premises))
    (let $rest (undeclared:found-by-judgments $inputs $premises)
@@ -366,9 +374,12 @@
 (= (undeclared:applied-in (item $origin $label $body))
    (case $body (((drewrite $rewrite) (undeclared:applied $rewrite)) ((dequation $equation) (undeclared:applied $equation)) ($other LNil))))
 (= (undeclared:applied ($kind $name $context $premises $left $right $b))
-   (let* (($all (LCons $left (LCons $right (gslt:append (undeclared:kept-from $premises) (place:patterns $premises)))))
+   ; A freshness test can use an application. It cannot change which
+   ; binders the other occurrences of its head may depend on.
+   (let* (($places (LCons $left (LCons $right (place:patterns $premises))))
+          ($all (gslt:append $places (undeclared:kept-from $premises)))
           ($heads (gslt:dedup (gslt:filter-out (undeclared:heads $all) (gslt:context-names $context)))))
-     (if (== $heads LNil) LNil (undeclared:not-alone $heads (below:places-in LNil $all)))))
+     (if (== $heads LNil) LNil (undeclared:not-alone $heads (below:places-in LNil $places)))))
 ; The terms behind #
 (= (undeclared:kept-from LNil) LNil)
 (= (undeclared:kept-from (LCons $premise $premises))
@@ -377,10 +388,7 @@
 (= (undeclared:not-alone (LCons $x $names) $places)
    (let $rest (undeclared:not-alone $names $places) (if (== (place:decisive LNil $x $places) (some LNil)) $rest (LCons $x $rest))))
 (= (undeclared:heads LNil) LNil)
-(= (undeclared:heads (LCons $pattern $patterns)) (gslt:append (undeclared:heads-at (gslt:sites support LNil LNil $pattern)) (undeclared:heads $patterns)))
-(= (undeclared:heads-at LNil) LNil)
-(= (undeclared:heads-at (LCons (site $x $kind $path $labels) $sites))
-   (let $rest (undeclared:heads-at $sites) (if (== (Key $kind) (Key explicit)) (LCons $x $rest) $rest)))
+(= (undeclared:heads (LCons $pattern $patterns)) (gslt:append (gslt:invoked-names $pattern) (undeclared:heads $patterns)))
 
 (= (undeclared:function-in $signature ($kind $name $context $premises $left $right $b))
    (let $names (undeclared:applied ($kind $name $context $premises $left $right $b))

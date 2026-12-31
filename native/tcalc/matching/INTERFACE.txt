@@ -28,6 +28,23 @@ allocation failure and differential disagreement from declared machine
 outcomes. The packaged sources build as ordinary C and assembly; regenerating
 them uses export.py and the MeTTa author.
 
+Build the image writer with `make tisa` at the CeTTa root. For example,
+to regenerate the unify and emit artifacts in separate output directories,
+run the following from the root with a built CeTTa executable.
+
+    python3 -B native/tcalc/matching/export.py --cetta ./cetta --component unify --out runtime/export-unify
+    python3 -B native/tcalc/matching/export.py --cetta ./cetta --component emit --out runtime/export-emit
+
+The default image writer is runtime/tisa. Pass --tisa to choose another
+build of the writer. `make test-tisa-images` compares the recorded images
+against the current compiler without changing the packaged sources.
+
+`make test-tisa-programs` rebuilds all eight components from MeTTa and
+compares the recorded assembly and layouts. It also runs test_unify.py
+and test_emit.py with the in-tree development runner. These tests check
+independently computed answers, fuel boundaries and deliberate changes to
+the MeTTa definitions. The production library omits the interpreter.
+
 native_unify.S contains a four-byte indirect-branch landing pad followed by
 the exact t-ISA image, a read-only byte copy and the reference program text.
 Registration checks the entry and image bytes before native execution.
@@ -310,10 +327,13 @@ scope. A live high-water id and stable table are supplied by the table owner.
 The view has an empty external substitution. Publishing a state still needs
 tcalc's closing operation for unbound locals.
 
-`make check-tcalc CETTA=<checkout>` compares native/reference/compare decisions
-and ground results against the actual, unmodified tcalc C solver. It does not
-install a CeTTa runtime hook or qualify complete transform firings. The
-standalone library has no CeTTa build dependency.
+Run `make test-tcalc-matching` at the CeTTa root, or
+`make check-tcalc CETTA=<checkout>` in this directory. The host builds
+the Transform solver and the matcher supplies its own reference-enabled
+library. The clients compare decisions, ground results, guard order,
+multiset queries and output graphs with the C solver. The checks use a
+planned rule and an actual store. They cover individual operations only.
+The standalone library has no CeTTa build dependency.
 
 Remaining native coverage
 -------------------------

@@ -54,7 +54,7 @@
        (case (strategy:matches $theory $m $blocks)
          (((LCons $b LNil)
            (if (== (gslt:label $b) "NormalWords")
-               (let $entries (gslt:child $b 3)
+               (let $entries (strategy:expand-entries $gs $rs (gslt:child $b 3))
                  (case (strategy:checked-entries ($theory $m) $theory $blocks $gs $entries)
                    (((Ok $deps) (case (word:catalogue $theory $gs $rs $blocks (gslt:append $todo $deps) (LCons $m $seen))
                      (((Ok $tail) (Ok (gslt:formatted "{}\n{}" ((word:plans $m $rs $entries $gs) $tail)))) ($bad $bad))))

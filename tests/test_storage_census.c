@@ -439,7 +439,7 @@ static void delayed_goal_storage(void) {
     CHECK(!c.incomplete && c.retained==retained && c.length==objects);
     CHECK(cetta_delay_watches(service,variable) && !cetta_delay_has_woken(service));
     cetta_storage_census_free(&c);
-    CHECK(cetta_delay_bound(service,2u,variable) && cetta_delay_has_woken(service));
+    CHECK(cetta_delay_bound(service,2u,variable,NULL) && cetta_delay_has_woken(service));
     cetta_delay_service_storage_census(service,&c);cetta_storage_finish(&c);
     CHECK(!c.incomplete && cetta_delay_has_woken(service));
     CettaDelayGoal taken;CHECK(cetta_delay_take_woken(service,3u,&taken));

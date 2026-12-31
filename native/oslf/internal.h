@@ -50,7 +50,7 @@ void oslf_json(FILE *out, const char *text);
 CettaOslfVerdict oslf_ask(Oslf *o, const char *formula, const char *subject,
                            const size_t *rounds, size_t count, size_t work, FILE *out);
 CettaOslfVerdict oslf_replay(Oslf *o, const char *query, const char *subject,
-                              const char *data, size_t bytes, size_t work);
+                              const char *data, size_t bytes, size_t work, const size_t *rounds);
 CettaOslfVerdict oslf_advance(CettaOslfSearch *search, Oslf *o, size_t rounds, size_t work,
                                CettaOslfReuse *reuse, FILE *out);
 #endif

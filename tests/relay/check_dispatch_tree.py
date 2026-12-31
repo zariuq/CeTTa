@@ -205,7 +205,7 @@ def classify_normal(expr):
     raise AssertionError(f"unexpected normal form shape: {expr!r}")
 
 
-def verify_source_contract():
+def verify_source_terms():
     header_text, summary_text = example_parts()
     header_raw = parse_sexprs(header_text, source=f"{EXAMPLE}:header")
     summary_raw = parse_sexprs(summary_text, source=f"{EXAMPLE}:summary")
@@ -489,7 +489,7 @@ def main():
     args = parser.parse_args()
     check(args.runs >= 1, "--runs must be >= 1")
     binary = args.binary.resolve(strict=True)
-    subjects = verify_source_contract()
+    subjects = verify_source_terms()
     verify_example(binary, subjects)
     verify_controls(binary)
     print("PASS: dispatch_tree example, independent Python evaluator (8 subjects), equations, one-step & controls")

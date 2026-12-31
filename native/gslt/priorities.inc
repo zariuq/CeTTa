@@ -91,6 +91,7 @@ static bool check_priorities(GsltReader *o, Theory *t, const ModuleValue *body) 
             if (!priority_line(o,t,row,i,levels,&edges)) return false;
         }
     }
+    t->priorities=levels;
     if (!edges) return true;
     while (edges) {
         Tighter *e=edges;

@@ -139,6 +139,8 @@ static bool replay_rule(run *r, frame *f, replayed_derivation *d, size_t at, con
     if (!pay(r)) return false;
     const tc_call_goal *g = &rule->goals[f->next];
     switch (g->kind) {
+    case TC_CALL_CUTOFF:
+      return false;
     case TC_CALL_PREMISE:
       if (!replay_premise(r, f, d, at, &parent, g, observer)) return false;
       break;

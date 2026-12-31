@@ -31,6 +31,11 @@ static const char *literal_hint(Frame *f, CeTree *literal, CeTree *other) {
     const char *sort=v?v->sort:head?head->sort:NULL;
     if (!sort) return NULL;
     Theory *t=f->theory;
+    if (head && head->telescope && head->telescope->result->form==INDEX_BUILTIN &&
+        !prefix_count(head->telescope) && !head->arity) {
+        Constructor *kind=collection_instance(f->o,t,head->telescope->result,NULL);
+        if (kind && kind->kind==k) return kind->sort;
+    }
     if (literal_at(t,f->block,k,sort)) return sort;
     /* A type can be determined even when the head is not. Preserve
      * the two named operations in that type, without inventing a
@@ -198,7 +203,7 @@ static bool collection_frame(Frame *f, Rule *r, CeTree *right, CeTree *step) {
      * operations at the same sort could own its label. */
     CarrierChoice *choice=o->declared && f->readings?f->readings->root_choice:NULL;
     Constructor *c=choice?f->readings->endpoint:literal_at(t,f->block,a.kind,r->from);
-    if (!c || (!o->declared && (a.kind!=BAG || !same(c->element,c->sort)))) return false;
+    if (!c || (!o->declared && (a.kind==VECTOR || !same(c->element,c->sort)))) return false;
     size_t index=a.members->len-1;
     const char **names=ce_alloc(o->arena,(index+3)*sizeof(*names));
     names[0]=name_of(o,a.rest);
@@ -227,11 +232,22 @@ static bool collection_frame(Frame *f, Rule *r, CeTree *right, CeTree *step) {
         f->readings->emitted=true;
         if (choice->index) ++o->additional_frames;
     }
-    if (o->declared && (!choice || choice->index+1==choice->count)) {
+    if ((o->declared || !t->laws) && (!choice || choice->index+1==choice->count)) {
         bool fixed=fixed_element(f,a) || fixed_element(f,b);
-        for (size_t i=0;i<(fixed?1:t->nsorts);++i) {
-            const char *type=structural_sort(o->arena,t,a.kind,fixed?c->element:t->sorts[i]);
-            r->text=ce_format(o->arena,"%s(context %s %s)\n",r->text,type,place);
+        size_t count=fixed?1:t->nsorts;
+        if (!o->declared) {
+            r->forms=ce_alloc(o->arena,(count+1)*sizeof(*r->forms));
+            r->forms[r->nforms++]=(RuleSorts){c->sort,c->sort,r->name};
+        }
+        for (size_t i=0;i<count;++i) {
+            const char *element=fixed?c->element:t->sorts[i];
+            const char *type=structural_sort(o->arena,t,a.kind,element);
+            if (!o->declared) {
+                Constructor *raw=structural_collection(o,t,a.kind,element,true);
+                raw->each=true;
+                r->forms[r->nforms++]=(RuleSorts){type,type,NULL};
+            }
+            r->text=ce_format(o->arena,"%s(context %s %s)\n",r->text,type,a.kind==VECTOR?place:"each");
             ++o->additional_frames;
         }
     }

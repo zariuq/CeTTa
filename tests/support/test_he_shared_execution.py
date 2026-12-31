@@ -15,6 +15,15 @@ ROOT = Path(__file__).resolve().parents[2]
 # The last field requires the shared machine. Intrinsic demands and closed
 # calls can select their existing qualified realizations.
 CASES = [
+    ('generated-head-inert-until-defined',
+     '''!(import! &self syntax)
+!(import! &self str)
+!(let $h (str:string->symbol "newHead") (let $form (cons-atom $h (1)) (syntax:inert? $form)))
+!(let $h (str:string->symbol "newHead") (let $form (cons-atom $h ((+ 2 3))) (syntax:inert? $form)))
+!(let $h (str:string->symbol "newHead") (let $form (cons-atom $h (1))
+   (let $rule (cons-atom = ($form done)) (let $added (add-atom &self $rule) (syntax:inert? $form)))))
+!(let $h (str:string->symbol "newHead") (let $form (cons-atom $h (1)) $form))
+''', '[()]\n[()]\n[True]\n[False]\n[False]\n[done]\n', False),
     ('tuple-constructed-error', '!(metta (a Error) %Undefined% &self)\n', '[(Error)]\n', False),
     ('tuple-child-error', '!(metta (a (Error)) %Undefined% &self)\n', '[(Error)]\n', False),
     ('tuple-rightmost-error',
@@ -886,7 +895,13 @@ def main():
                     raise AssertionError((name, canonical, enabled, result.returncode,
                                           result.stdout, result.stderr))
                 if enabled != "0" and compiled and "PETTA_MACHINE_STATS" not in result.stderr:
-                    raise AssertionError((name, "compiled route was not exercised"))
+                    # The register machine can answer alone. Without it the search machine does.
+                    searched = subprocess.run([str(binary), "--lang", "he", str(path)], cwd=root,
+                                              env=dict(env, CETTA_PREPARED_PURE_REFERENCE="1"),
+                                              capture_output=True, text=True, timeout=timeout)
+                    if (searched.returncode or "PETTA_MACHINE_STATS" not in searched.stderr or
+                            private_names(searched.stdout, protected) != private_names(expected, protected)):
+                        raise AssertionError((name, "compiled route was not exercised", searched.stdout, searched.stderr[-300:]))
                 if (name in NATIVE_CONSTRUCTOR_BARRIERS and any(
                         int(value) != 0 for value in re.findall(
                             r"goal_host=([0-9]+)", result.stderr))):

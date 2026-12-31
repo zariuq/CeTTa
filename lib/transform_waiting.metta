@@ -231,7 +231,7 @@
       ($other
        (let $next (- $budget 1) (tw-internal:drain $next))))))
 
-; ---- public transform:* waiting surface --------------------------------------
+; ---- the public words of waiting, transform:* --------------------------------
 
 (= (transform:waiting $space)
    (let $existing (collapse (match &tw-internal-index (tw:slot $space $ws) $ws))

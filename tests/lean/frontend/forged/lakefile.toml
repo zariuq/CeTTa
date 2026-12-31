@@ -1,0 +1,6 @@
+name = "forged"
+defaultTargets = ["Forged"]
+
+[[lean_lib]]
+name = "Forged"
+globs = ["Forged.+"]

@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 
-from check_ordinary_programs import eval_program, frontier_answers, nat_sexp, parse_sexps, verify_program_ast
+from ordinary_checks import nat_sexp, parse_sexps
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/tcalc"))
@@ -114,6 +114,19 @@ def policies(binary):
            (Answer (succ (succ zero)) Start))
       (run EmptyTable Start (Plus (Return (succ zero)) (Return (succ zero))) (Answer zero Start))
       (run EmptyTable Start (Plus (Return zero) (Return True)) (Answer True Start))
+      (run EmptyTable Start (Plus (Return zero) (Return True))
+           (Answer (Held (AddValues zero True)) Start))
+      (run EmptyTable Start (Plus (Return (succ zero)) (Return zero))
+           (Answer (Held (AddValues (succ zero) zero)) Start))
+      (run EmptyTable Start (Plus (Return True) Fail) (NoneLeft Start))
+      (run EmptyTable Start (CasesNat (succ True) Fail (fn a (Return a)) (fn u Fail))
+           (Answer True Start))
+      (nonNumber HeadOnly (succ True))
+      (nonNumber WholeNumeral (succ True))
+      (nonNumber WholeNumeral (Fn (fn x (Return x))))
+      (nonNumber HeadOnly (Rec (fn f (fn x (Return x)))))
+      (nonNumber WholeNumeral (Held (Return zero)))
+      (nonNumber WholeNumeral (succ (succ zero)))
       (run EmptyTable Start (Plus (Choose (Return zero) (Return zero)) (Return (succ zero)))
            (Both (Answer (succ zero) Start) (Answer (succ zero) Start)))
       (run EmptyTable Start (Plus (Return (succ zero)) (AskFor zero (fn x (Return x))))
@@ -121,7 +134,8 @@ def policies(binary):
       $q (ask $lang $q))))
 !(decisions "Ordinary")
 !(decisions "ArgumentFirst")
-""", *["(Yes Yes No Yes No Yes Yes Yes Yes Yes Yes Yes No No Yes No No Yes Yes)"] * 2)
+""", *["(Yes Yes No Yes No Yes Yes Yes Yes Yes Yes Yes No No Yes No No Yes No Yes Yes "
+       "No Yes Yes Yes Yes No Yes Yes)"] * 2)
 
 
 def boundaries(binary):
@@ -255,6 +269,8 @@ def projection_cuts(binary):
 
 
 def arithmetic(binary):
+    from ordinary_guest import eval_program, frontier_answers, verify_program_ast
+
     cases = [(f"(+ {i} {j})", [i + j]) for i in range(4) for j in range(4)]
     cases.extend([
         ("(+ (amb 1 1) (amb 2 3))", [3, 3, 4, 4]),
@@ -263,6 +279,12 @@ def arithmetic(binary):
         ("(App (App (fn x (fn y (+ x y))) 3) 2)", [5]),
         ("(+ (empty) 3)", []),
         ("(+ 4 (empty))", []),
+        ("(amb 5 (+ True 0))", [5, ("Held", ("AddValues", True, "zero"))]),
+        ("(+ (amb 1 1) True)", [("Held", ("AddValues", nat_sexp(1), True))] * 2),
+        ("(+ (succ True) False)", [("Held", ("AddValues", ("succ", True), False))]),
+        ("(let $v (+ True 0) 7)", [7]),
+        ("(+ (Pair 0 0) 1)", [("Held", ("AddValues", ("Pair", "zero", "zero"), nat_sexp(1)))]),
+        ("(if True 2 (+ True 0))", [2]),
     ])
     program = """!(import! &self guest)
 !(bind! &book (guest:book (document:text &source)))
@@ -285,7 +307,7 @@ def arithmetic(binary):
         verify_program_ast(p)
         if trial != "Trial" or a != eval_program(p) or b != eval_program(p, arg_first=True):
             raise AssertionError((expr, row))
-        want = Counter(nat_sexp(x) for x in values)
+        want = Counter(nat_sexp(x) if type(x) is int else x for x in values)
         if Counter(frontier_answers(a)) != want or Counter(frontier_answers(b)) != want:
             raise AssertionError((expr, row, want))
     return len(rows)
@@ -621,13 +643,17 @@ def consuming_withdrawal(machine, image, job):
                 after.append([t for t in s if t[0] == "sample"])
         assert after == [[survivor]], after
 
-    job.write_text(prepare("(+ False $x)"))
-    states, meter = observe(machine, image, job, 600000, store=True)
-    assert states and meter["finished"] == "true" and meter["cycle"] == "false"
-    for s in states:
-        assert any(t[0] in ("goal", "under") for t in s) and not any(t[0] in ("done", "seen", "post") for t in s)
-        assert {t for t in s if t[0] == "sample"} == {stored("a", "bay", 1), stored("b", "bay", 2)}
-    return 3
+    # A stuck expression is inspectable in an ordinary run. It cannot
+    # pay for a take, even inside a pair or beside a successful branch.
+    blocked = ["(+ False $x)", "(Pair $x (+ False $y))", "(amb $x (+ False $y))"]
+    for body in blocked:
+        job.write_text(prepare(body))
+        states, meter = observe(machine, image, job, 600000, store=True)
+        assert states and meter["finished"] == "true" and meter["cycle"] == "false"
+        for s in states:
+            assert any(t[0] in ("goal", "under") for t in s) and not any(t[0] in ("done", "seen", "post") for t in s), (body, s)
+            assert {t for t in s if t[0] == "sample"} == {stored("a", "bay", 1), stored("b", "bay", 2)}
+    return 2 + len(blocked)
 
 
 def interruptions(machine, image, job):
@@ -642,6 +668,17 @@ def interruptions(machine, image, job):
         ([first], "$w", "wait"),
         ([first, second], "$r", ('"Answer"', number(3), ('"Read"', number(0), number(2), ('"Start"',)))),
         ([first, second, stale], "$late", None),
+        ([first, f'(resume ("Bind" {zero} ("Yes") ("EmptyTable")) $w $r)'], "$r",
+         ('"Answer"', ('"Held"', ('"AddValues"', number(1), ('"Yes"',))),
+          ('"Read"', number(0), ('"Yes"',), ('"Start"',)))),
+        (['(run ("EmptyTable") ("Start") ("AddValues" ("Succ" ("Yes")) ("No")) $f)'], "$f",
+         ('"Answer"', ('"Held"', ('"AddValues"', ('"Succ"', ('"Yes"',)), ('"No"',))), ('"Start"',))),
+        (['(run ("EmptyTable") ("Start") ("AddValues" ("Zero") $unknown) $f)'], "$f", None),
+        (['(project ("Choose" ("Fail") ("Return" ("Pair" ("Yes") ("Zero")))) $f)'], "$f",
+         ('"Both"', ('"NoneLeft"', ('"Start"',)),
+          ('"Answer"', ('"Pair"', ('"Yes"',), number(0)), ('"Start"',)))),
+        ([f'(project {wait} $f)'], "$f", None),
+        (['(project ("Return" ("Fn" (x. ("Return" x)))) $f)'], "$f", None),
         (['(run ("EmptyTable") ("Start") ("Guard" ("Yes") ("No") ("Return" ("Zero"))) $f)'],
          "$f", ('"NoneLeft"', ('"Start"',))),
         (['(run ("EmptyTable") ("Start") ("Guard" ("Fn" (x. ("Return" x))) '
@@ -682,7 +719,7 @@ def defined_readings(machine, image, module, policy, revised):
 """
     got = relay(machine, code, *args)
     values = "7 10 10" if revised else "6 9 9"
-    expected = ["[(Pending budget)]", f"[(Readings ({values}))]", "[(Rules 121)]"]
+    expected = ["[(Pending budget)]", f"[(Readings ({values}))]", "[(Rules 136)]"]
     if got != expected:
         raise AssertionError((policy, revised, [s[:180] for s in got]))
     if policy == "Ordinary" and not revised:
@@ -705,7 +742,7 @@ def checked_program(image, declarations):
         raise AssertionError("constructor or binder declarations differ between targets")
     rules = program[2 + len(signature):]
     names = [f'"{row[1]}"' for row in reference if row[0] == "infer"]
-    if len(names) != 121 or [row[1] for row in rules if row[1] in names] != names:
+    if len(names) != 136 or [row[1] for row in rules if row[1] in names] != names:
         raise AssertionError("every source inference must be present in declaration order")
     modes = {row[1]: (("in", *row[4][1:len(row[2])]), ("out", *row[4][len(row[2]):]))
              for row in reference if row[0] == "mode"}
@@ -716,7 +753,7 @@ def checked_program(image, declarations):
         if row[2][1][0] == "goal":
             head = row[2][1][1][0]
             if head not in modes or row[3] != ("ports", ("0", "1"), *modes[head]):
-                raise AssertionError(("port contract", row))
+                raise AssertionError(("port directions or sorts", row))
             checked.add(head)
     if set(modes) - checked:
         raise AssertionError(("missing port guards", set(modes) - checked))
@@ -900,9 +937,71 @@ def revised_predictions(binary):
     print("PASS: revised predictions, original proof, changed claim and restoration under revocation")
 
 
+def theory_wake_cuts(binary):
+    """Two notifications and two eligible messages allow one delivery.
+
+    After the cut, edit only the theory. An existing receipt survives.
+    A pending take must wait until the old reading is restored.
+    """
+    late = """!(bind! &box (new-space))
+!(bind! &before (work:source-epoch &box))
+!(count (reify (match &box ready yes)))
+!(add-atom &box ready)
+!(bind! &late (work:source-epoch &box))
+!(bind! &missed (work:live (work:after-change &box &late)))
+!(bind! &prompt (work:live (work:after-change &box &before)))
+!(take &missed 1)
+!(take &prompt 1)
+!(count (reify (match &box ready yes)))
+!(work:cancel &missed)"""
+    if (got := relay(binary, late)) != ["[0]", "[(Page () waiting)]",
+            "[(Page (Work:Changed) complete)]", "[1]", "[cancelled]"]:
+        raise AssertionError(("sampled before and after the arrival", got))
+    setup = PROBE.with_name("watching_a_request.metta").read_text().split("!(take &job 1 8000)")[0]
+    experiment = setup + """
+!(take &job 1 8000)
+!(add-atom &events (quote (ping (scale 4) (stamp))))
+!(add-atom &events (quote (ping (scale 4) later)))
+!(remove-atom &desk (quote (= (scale $x) (* $x 11))))
+!(add-atom &desk (= (scale $x) (* $x 10)))
+!(take &job 1 (Dispatches tree CUT))
+!(count (reify (get-atoms &done)))
+!(bind! &moved (work:transfer &job))
+!(remove-atom &desk (quote (= (scale $x) (* $x 10))))
+!(add-atom &desk (= (scale $x) (* $x 11)))
+!(take &moved 1 8000)
+!(count (reify (get-atoms &done)))
+!(remove-atom &desk (quote (= (scale $x) (* $x 11))))
+!(add-atom &desk (= (scale $x) (* $x 10)))
+!(take &moved 1 8000)
+!(take &moved 1 8000)
+!(get-atoms &events)
+!(get-atoms &done)"""
+    waiting, paused = "[(Page () waiting)]", "[(Page () paused)]"
+    done = "[(Page () complete)]"
+    reply = "[(Page ((Received (scale 4) (stamp))) complete)]"
+    tail = [done, "[(ping (scale 4) later)]", "[(Used (scale 4) (stamp))]"]
+    cuts = [
+        [waiting, waiting, "[0]", waiting, "[0]", reply, *tail],
+        [waiting, paused, "[0]", waiting, "[0]", reply, *tail],
+        [waiting, paused, "[1]", reply, "[1]", done, *tail],
+        [waiting, reply, "[1]", done, "[1]", done, *tail],
+    ]
+    phases = []
+    for stop in range(65):
+        got = relay(binary, experiment.replace("CUT", str(stop)))
+        if got not in cuts:
+            raise AssertionError(("theory change", stop, got))
+        phases.append(cuts.index(got))
+    if set(phases) != set(range(4)) or phases != sorted(phases):
+        raise AssertionError(("missing or reversed delivery boundary", phases))
+    print(f"PASS: {len(phases)} simultaneous inbox and theory changes, transfer and recheck")
+
+
 def waking_probes(binary):
     """Use scheduled pulls after real edits. A change confers no authority."""
     delivery_cuts(binary)
+    theory_wake_cuts(binary)
     for handler, solver in (("(await (take (ping)) (make (pong)))", "mgu-first-order"),
                             ("(await (x. (clauses (take (ping x)) (make (pong x)))))", "scoped-pattern")):
         [answer] = relay(binary, f'!(transform:step (quote ((step one))) "" (quote ({handler})))')

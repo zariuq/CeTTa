@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check versioned translation after new MeTTa and foreign definitions."""
+"""Check translation after new MeTTa and foreign definitions, also in transactions."""
 import argparse
 import os
 from pathlib import Path
@@ -36,6 +36,20 @@ def main():
                 actual = (run.returncode, run.stdout, run.stderr)
                 if actual != (0, stdout, ''):
                     raise AssertionError((options, machine, case, actual, stdout))
+                observations += 1
+    # Code in a transaction calls what the transaction defines: from a module's
+    # function, and at every depth beside another branch.
+    for name in ('transaction_defines_for_a_module', 'transaction_in_a_branch'):
+        program = fixtures.parent / (name + '.metta')
+        stdout = program.with_suffix('.expected').read_text()
+        for machine in ('0', '1'):
+            for steps in ({}, {'CETTA_TRANSACTION_STEPS': '1'}):
+                environment = dict(os.environ, CETTA_PETTA_SEARCH_MACHINE=machine, **steps)
+                run = subprocess.run([str(binary), '--lang', 'petta', str(program)],
+                                     env=environment, capture_output=True, text=True, timeout=30)
+                actual = (run.returncode, run.stdout, run.stderr)
+                if actual != (0, stdout, ''):
+                    raise AssertionError((machine, steps, name, actual, stdout))
                 observations += 1
     print(f'PASS: {observations} translation observations preserve the default '
           'and call late MeTTa definitions and foreign imports once present')

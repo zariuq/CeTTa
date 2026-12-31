@@ -1,0 +1,61 @@
+!(import! &self open)
+!(import! &self effects (AskFor Choose Return Fail))
+
+; Each address can be missing or return either numeral.
+(= (add-reply $q $tail)
+   (amb $tail (amb (cons-atom ($q zero) $tail)
+                    (cons-atom ($q (succ zero)) $tail))))
+(= (world) (add-reply zero (add-reply (succ zero) ())))
+
+; A read before a fork is shared. In a fork of reads both occurrences
+; may independently wait. The last question depends on a previous reply.
+(= (client)
+   (let* (($R (quote (fn n Nat Nat)))
+          ($no (quote (Fail Nat $R Nat)))
+          ($yes (quote (Return Nat $R Nat zero)))
+          ($one (quote (AskFor Nat $R Nat zero (fn x (Return Nat $R Nat x)))))
+          ($two (quote (AskFor Nat $R Nat zero (fn x (Choose Nat $R Nat $no $no)))))
+          ($ask (quote (AskFor Nat $R Nat zero (fn x $no))))
+          ($many (quote (Choose Nat $R Nat $ask $ask)))
+          ($both (quote (Choose Nat $R Nat $yes $one)))
+          ($twins (quote (Choose Nat $R Nat $one $one)))
+          ($next (quote (AskFor Nat $R Nat zero (fn x
+                   (AskFor Nat $R Nat x (fn y (Return Nat $R Nat y)))))))
+          ($branch (quote (Choose Nat $R Nat $next $many))))
+     (superpose ($no $yes $one $two $many $both $twins $next $branch))))
+
+; Keep a used continuation precisely when an old reply is replaced by
+; a different value. Withdrawal alone needs only the key for the bag.
+(= (changes $u $v)
+   (foldl-atom $u () $keys ($q $x)
+     (if (foldl-atom $v False $seen ($r $y)
+           (or $seen (and (== $q $r) (not (== $x $y)))))
+       (cons-atom $q $keys) $keys)))
+(= (project $branch)
+   (case (open:view $branch)
+     (((Answered $x $reads) (Answer $x))
+      ((Waiting $q $type $reads) (Question $q)))))
+
+(= (compare $p $u $v)
+   (let* (((Common $both) (open:common $u $v))
+          ($old (open:save $u $p))
+          ($cut (open:cut $v $old))
+          ($fixed (open:repair $v $old))
+          ($fresh (open:save $v $p))
+          ($back (open:repair $u $fixed))
+          ($keys (changes $u $v))
+          ($small (open:save $u $p $keys))
+          ($seen (reify (open:view $v $small)))
+          ($expected (reify (let $row (open:run $v $p) (project $row)))))
+     (if (and (== $cut (open:save $both $p))
+              (and (== $fixed $fresh)
+                (and (== $fixed (open:repair $v $cut))
+                  (and (== $back $old)
+                    (and (== (reify (open:rows $fixed)) (reify (open:run $v $p)))
+                      (and (== $small (open:retain $keys $old))
+                           (== $seen $expected)))))))
+       Yes (Mismatch $p $u $v $keys (answers:values $seen) (answers:values $expected)))))
+
+!(let* (($all (reify (let* (($p (client)) ($u (world)) ($v (world))) (compare $p $u $v))))
+        ($bad (filter-atom (answers:values $all) $x (not (== $x Yes)))))
+   (Cases (count $all) (Errors $bad)))

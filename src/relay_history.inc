@@ -65,6 +65,24 @@ static int64_t relay_link_event(RelayHistory *h, RelayEvent *event) {
     return ++h->count;
 }
 
+/* Report retained history separately from execution fuel. This does
+ * not traverse events, export payloads or allocate in the world. The
+ * total includes the recorder and its arena's live allocations, not
+ * unused block capacity, the world or its grants. */
+static Atom *relay_history_usage(TmMachine *m, const RelayHistory *h) {
+    size_t bytes = 0;
+    if (h) {
+        size_t live = arena_accounted_live_bytes(&h->arena);
+        if (live > INT64_MAX - sizeof *h) return NULL;
+        bytes = live + sizeof *h;
+    }
+    Arena *a = &m->arena;
+    Atom *fields[] = {atom_symbol(a, "HistoryUsage"), atom_int(a, h ? h->count : 0),
+                      atom_int(a, (int64_t)bytes)};
+    if (!fields[0] || !fields[1] || !fields[2]) return NULL;
+    return atom_expr(a, fields, 3);
+}
+
 static Atom *relay_event_list(TmMachine *m, RelayHistory *h) {
     Arena *a = &m->arena;
     if (!h) return atom_symbol(a, "not-recording");

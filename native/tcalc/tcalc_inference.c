@@ -288,6 +288,7 @@ typedef struct {
   tr_term variable;
   TcTerm domain;
   tr_term alternatives; /* exhaustive finite domain, if known */
+  const TcArgumentCover *cover;
   bool apply_to_context;
   tr_term *tried;
   size_t ntried, tried_cap;
@@ -2332,6 +2333,19 @@ static uint32_t choice_local(const run *r, const frame *f, tr_term variable) {
 static bool candidate(run *r, work_item *choice, size_t hints, tr_term *value) {
   tr_ctx *ctx = tr_state_ctx(r->snapshot);
   size_t index = choice->answer;
+  if (choice->cover) {
+    size_t work = r->work;
+    tr_verdict status = choice->cover->member(choice->cover, ctx, index, &work, value);
+    if (work > r->work || status == TR_BUDGET_EXHAUSTED) {
+      r->cut = true;
+      r->work = 0;
+      return false;
+    }
+    r->work = work;
+    uint32_t names;
+    return status == TR_ADMITTED && *value && *value <= tr_ctx_terms(ctx) &&
+           tr_term_closed_scope(ctx, *value, &names) && !names;
+  }
   if (index < hints) {
     *value = tr_term_arg(ctx, r->candidates.values, (uint32_t)index);
     return true;
@@ -2432,14 +2446,15 @@ static void try_value(run *r, work_item item) {
   /* Different grammar spellings and applications of abstractions
    * can propose the same operand. One choice per value in this
    * stream retains distinct inference and premise occurrences. */
-  if (value && r->candidates.derivations) {
+  if (value && r->candidates.derivations && !item.cover) {
     for (size_t j = 0; j < item.ntried; ++j) {
       if (!pay(r) || item.tried[j] == value) { value = TR_NONE; break; }
     }
     if (value) PUSH(item.tried, item.ntried, item.tried_cap, value);
   }
   frame *branch;
-  if (item.alternatives ? item.answer < tr_term_arity(ctx, item.alternatives) :
+  if (item.cover ? item.answer < item.cover->count :
+      item.alternatives ? item.answer < tr_term_arity(ctx, item.alternatives) :
                           item.answer < hints || enumerating(r)) {
     if (!value) { propose_later(r, item); return; }
     branch = copy_frame(r, item.caller);
@@ -2480,6 +2495,26 @@ static bool supply_operand(run *r, frame *f, tr_term missing) {
   tr_term variable = missing_variable(r, f, missing);
   if (!variable) return false;
   propose_operand(r, f, variable, 0);
+  return true;
+}
+
+/* Resume the same premise for every inhabitant. Do not mix a closed
+ * domain with names introduced by the context, an explicit sequence
+ * of hints, a counted prefix, or first-answer selection. */
+static bool cover_operand(run *r, frame *f, tr_term missing) {
+  const tc_call_rule *rule = &r->rules[f->rule];
+  if (!r->views.cover || !missing || r->cut || rule->admission || !rule->check_parameters ||
+      r->candidates.values || r->candidates.rank || r->views.first || !f->world ||
+      r->requests[f->request].visible || tr_names(f->world) || rule->fresh) return false;
+  tr_term variable = missing_variable(r, f, missing);
+  if (!variable) return false;
+  uint32_t local = tr_term_index(tr_state_ctx(f->world), variable) - tr_vars(r->snapshot);
+  if (local >= rule->parameters || f->locals[local] != variable) return false;
+  const TcArgumentCover *cover = r->views.cover(r->views.data, f->rule, f->world,
+                                                f->locals, local, &r->work);
+  if (!cover) return false;
+  if (!cover->count) drop_frame(r, f);
+  else propose_later(r, (work_item){.kind = TRY_VALUE, .caller = f, .variable = variable, .cover = cover});
   return true;
 }
 
@@ -2606,6 +2641,16 @@ static bool ask(run *r, frame *f, uint32_t judgment, tr_term input_template, tr_
   if (!open_premise(r, f, judgment, input_template, &missing, scopes, nscope, &child,
                     r->own_names && !absent ? &f->reached : NULL, absent ? NULL : &declared, &ndecls)) {
     if (absent) return false;
+    /* Searching an input backwards can generate an unbounded family of
+     * contexts. A supplied-only pass must keep this branch inconclusive.
+     * finish_or_repeat clears views.first and reopens the full search. */
+    if (missing && supplied_first(r)) { r->undecided = true; return false; }
+    if (!nscope && cover_operand(r, f, missing)) {
+      /* No other part of the call was attempted. This open input
+       * now has an exhaustive continuation, including an empty one. */
+      r->undecided = earlier;
+      return true;
+    }
     if (missing && !r->cut && asks_with_unknowns(r, judgment)) {
       /* Opening a recursive premise can generate the entire relation
        * under successively larger hypotheses. For a closed goal with an
@@ -2798,6 +2843,9 @@ static bool forward(run *r, frame *f) {
       if (g->as.empty.nfamilies && !g->as.empty.families) { r->undecided = true; return false; }
       if (!lacks_families(r->contexts, r->requests[f->request].context, g)) return false;
       break;
+    case TC_CALL_CUTOFF:
+      r->requests[f->request].doubt = true;
+      return false;
     default:
       r->undecided = true;
       return false;
@@ -3332,7 +3380,9 @@ static void finish_probe(run *probe, bool found) {
     tc_assumption *context = NULL;
     if (question->nctx) {
       context = resize(NULL, question->nctx, sizeof *context);
-      memcpy(context, question->ctx, question->nctx * sizeof *context);
+      /* Replay reports the context of the absent premise with bindings
+       * first. The numbered assumption list is for positive citations. */
+      memcpy(context, question->context->entries, question->nctx * sizeof *context);
       PUSH(parent->result.contexts, parent->result.ncontexts, parent->context_cap, context);
     }
     tr_term input = question->goal ? open_term(parent, caller, parent->rules[caller->rule].goals[caller->next].as.call.input) :
@@ -3885,7 +3935,7 @@ tc_query_cursor *tc_query_open_views(const tr_state *base, const tc_call_rule *r
 
 static bool attach_stream(tc_query_cursor *cursor, tr_term target, void *data) {
   if (!cursor || cursor->status != TC_QUERY_PAUSED ||
-      cursor->root.turns || enumerating(&cursor->root)) return false;
+      cursor->root.turns || cursor->root.candidate_at || cursor->root.enumerates) return false;
   run *r = &cursor->root;
   uint32_t names;
   tr_ctx *ctx = tr_state_ctx(r->snapshot);

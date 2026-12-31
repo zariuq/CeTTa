@@ -18,9 +18,14 @@ def require(condition, detail):
 GRAMMAR = {"transform": ".reader", "parser": ".parser", "json": None}
 
 
+def grammar_file(program, reader):
+    """What reads the lines stands beside the program and has its name alone."""
+    return program.with_name(program.name.removesuffix(".inferences.tcalc") + GRAMMAR[reader])
+
+
 def prepare(binary, directory, reader="transform"):
-    program = directory / "lean.tcalc"
-    grammar = [program.with_suffix(GRAMMAR[reader])] if GRAMMAR[reader] else []
+    program = directory / "lean.inferences.tcalc"
+    grammar = [grammar_file(program, reader)] if GRAMMAR[reader] else []
     subprocess.run(["make", "-s", "-f", "mk/proof_checkers.mk", f"BIN={binary}",
                     f"PROOF_CHECKER_DIR={directory}", program, *grammar],
                    cwd=ROOT, check=True, stdout=sys.stderr)
@@ -125,6 +130,6 @@ class Reader:
         lines = text.splitlines(keepends=True)
         kept = [line for line in lines if not line.startswith(needle)]
         require(len(kept) < len(lines), f"no line starting with {needle!r}")
-        out = self.work / f"{label}.tcalc"
+        out = self.work / f"{label}.inferences.tcalc"
         out.write_text("".join(kept))
         return out

@@ -1,0 +1,22 @@
+Module Names {
+  Theory Tests {
+    Types { T; }
+    Terms {
+      T ::= "A" | "B" | "C" | "Yes" | "No";
+      Test . x:T |- : T;
+    }
+    Equations { Same . |- "A"() = "C"(); }
+    Judgments { good(T); bad(T); known(T,T); }
+    Inferences {
+      Fact . |- good("C"());
+      Bad . x:T | not good(x) |- bad(x);
+      Pair . |- known(A,C);
+    }
+    Rewrites {
+      Go . |- "B"() ~> "C"();
+      Pass . x:T | good(x) |- "Test"(x) ~> "Yes"();
+      Fail . x:T | not good(x) |- "Test"(x) ~> "No"();
+    }
+  }
+  theory Tests
+}

@@ -13,7 +13,7 @@ static Term *extend(Pl *p, Term *term, Term *in, Term *out) {
     Term *args[] = {in, out};
     Term *result = pl_extend_arguments(p->heap, term, args, 2);
     if (!result)
-        pl_error(p, "representation_error", "max_arity", NULL);
+        pl_too_wide(p);
     return result;
 }
 
@@ -76,76 +76,105 @@ static Term *terminals(Pl *p, Term *t, Term *in, Term *out) {
     }
     return binary(p, "=", in, list);
 }
-static Term *expand(Pl *, Term *, Term *, Term *, Term *, const Term *, unsigned);
-/* The body of anything but a sequence or an alternative. */
-static Term *expand_part(Pl *p, Term *t, Term *module, Term *in, Term *out, const Term *entry,
-                         unsigned depth) {
+/* A part of a body that is still to be translated, and the place of its goal. MODULE qualifies each
+ * goal in it, up to the next qualifier. ENTRY is a list that is read elsewhere, too: by the other
+ * branches of an alternative around the part, or by the caller of phrase/2,3. Only an equation in the
+ * goal can make it one with OUT. */
+typedef struct {
+    Term *body, *module, *in, *out;
+    const Term *entry;
+    Term **goal;
+    PlRound round; /* the way from the whole body to this part */
+    bool test;     /* what is on the list above it belongs to \+ BODY */
+} Part;
+typedef struct {
+    Part *items;
+    size_t count, room;
+} Parts;
+static void put_part(Parts *parts, Part part) {
+    PUSH_TEMP(parts->items, parts->count, parts->room, part);
+}
+/* The goal of a part, which can have places for the goals of its own parts. */
+static Term *expand_part(Pl *p, Parts *parts, Part part) {
+    Term *t = part.body, *in = part.in, *out = part.out, *later = atom(p, "true");
+    Grammar form = construct(p, t);
+    if (form == SEQUENCE || form == ALTERNATIVE || form == QUALIFY) {
+        if (pl_comes_back(&part.round, t)) {
+            pl_error(p, "representation_error", "cyclic_term", NULL);
+            return NULL;
+        }
+        Part left = part, right = part;
+        left.body = arg(t, 0);
+        right.body = arg(t, 1);
+        if (form == QUALIFY) {
+            right.module = left.body;
+            put_part(parts, right);
+            return later;
+        }
+        Term *goal = binary(p, form == SEQUENCE ? pl_name(t) : ";", later, later);
+        left.goal = pl_arg_slot(goal, 0);
+        right.goal = pl_arg_slot(goal, 1);
+        if (form == SEQUENCE) {
+            left.out = right.in = variable(p);
+            left.entry = NULL;
+        } else
+            left.entry = right.entry = in;
+        put_part(parts, right);
+        put_part(parts, left);
+        return goal;
+    }
     if (pl_tag(t) == VARIABLE)
-        return phrase(p, inside(p, module, t), in, out);
+        return phrase(p, inside(p, part.module, t), in, out);
     if (pl_tag(t) == PL_TEXT_STRING)
         t = pl_chars(p, pl_string_spelling(p, t), true);
     if (pl_is_nil(p, t) || pl_is_cell(p, t))
         return terminals(p, t, in, out);
-    Grammar form = construct(p, t);
     if (form == EMPTY_ACTION) {
-        Term *done = atom(p, "true");
-        if (entry && deref(in) == deref((Term *)entry))
-            return binary(p, ",", done, unchanged(p, in, out));
-        return unify(p, out, in) ? done : NULL;
+        if (part.entry && deref(in) == deref((Term *)part.entry))
+            return binary(p, ",", later, unchanged(p, in, out));
+        return unify(p, out, in) ? later : NULL;
     }
     if (form == ACTION)
-        return binary(p, ",", pl_arity(t) ? inside(p, module, arg(t, 0)) : t,
+        return binary(p, ",", pl_arity(t) ? inside(p, part.module, arg(t, 0)) : t,
                       unchanged(p, in, out));
     if (form == LOOKAHEAD) {
-        Term *rest = variable(p), *test = expand(p, arg(t, 0), module, in, rest, NULL, depth + 1);
-        if (!test && !pl_swi(p)) {
-            /* In ISO this is \+ phrase(Body,S0,_). What is wrong with the
-             * body shows when the test runs. */
-            p->error = NULL;
-            test = phrase(p, arg(t, 0), in, rest);
-        }
-        return test ? binary(p, ",", unary(p, "\\+", test), unchanged(p, in, out)) : NULL;
+        Term *test = unary(p, "\\+", later);
+        part.body = arg(t, 0);
+        part.out = variable(p);
+        part.entry = NULL;
+        part.goal = pl_arg_slot(test, 0);
+        part.test = !pl_swi(p);
+        if (part.test)
+            put_part(parts, part);
+        part.test = false;
+        put_part(parts, part);
+        return binary(p, ",", test, unchanged(p, in, out));
     }
     Term *goal = extend(p, t, in, out);
-    return goal ? inside(p, module, goal) : NULL;
+    return goal ? inside(p, part.module, goal) : NULL;
 }
-/* MODULE qualifies each goal in T, up to the next qualifier. ENTRY is a list that
- * is read elsewhere, too: by the other branches of an alternative around T, or by
- * the caller of phrase/2,3. Only an equation in the goal can make it one with OUT. */
-static Term *expand(Pl *p, Term *t, Term *module, Term *in, Term *out, const Term *entry,
-                    unsigned depth) {
-    if (depth > PL_LEFT_NESTING) {
-        pl_error(p, "resource_error", "goal_depth", NULL);
-        return NULL;
-    }
-    PlRound round = {0};
-    Term *whole = NULL, **rest = &whole;
-    for (;; t = arg(t, 1)) {
-        Grammar form = construct(p, t);
-        if (form != SEQUENCE && form != ALTERNATIVE && form != QUALIFY)
-            break;
-        if (pl_comes_back(&round, t)) {
-            pl_error(p, "representation_error", "cyclic_term", NULL);
-            return NULL;
-        }
-        if (form == QUALIFY) {
-            module = arg(t, 0);
+static Term *expand(Pl *p, Term *t, Term *in, Term *out, const Term *entry) {
+    Term *whole = NULL;
+    Parts parts = {0};
+    put_part(&parts, (Part){.body = t, .in = in, .out = out, .entry = entry, .goal = &whole});
+    while (parts.count) {
+        Part part = parts.items[--parts.count];
+        if (part.test || (*part.goal = expand_part(p, &parts, part)))
             continue;
+        while (parts.count && !parts.items[parts.count - 1].test)
+            --parts.count;
+        if (!parts.count) {
+            whole = NULL;
+            break;
         }
-        if (form == ALTERNATIVE)
-            entry = in;
-        Term *after = form == SEQUENCE ? variable(p) : out;
-        Term *left = expand(p, arg(t, 0), module, in, after, form == SEQUENCE ? NULL : entry,
-                            depth + 1);
-        if (!left)
-            return NULL;
-        *rest = binary(p, form == SEQUENCE ? pl_name(t) : ";", left, left);
-        rest = pl_arg_slot(*rest, 1);
-        if (form == SEQUENCE)
-            in = after;
+        /* In ISO this is \+ phrase(Body,S0,_). What is wrong with the
+         * body shows when the test runs. */
+        part = parts.items[--parts.count];
+        p->error = NULL;
+        *part.goal = phrase(p, part.body, part.in, part.out);
     }
-    *rest = expand_part(p, t, module, in, out, entry, depth);
-    return *rest ? whole : NULL;
+    pl_drop(parts.items);
+    return whole;
 }
 
 /* A rule cannot define a construct of grammars. */
@@ -182,9 +211,9 @@ Term *pl_expand_dcg(Pl *p, Term *rule) {
     if (qualified)
         head = binary(p, ":", atom(p, module ? module : "user"), head);
     Term *rest = push ? variable(p) : out;
-    Term *body = expand(p, arg(rule, 1), NULL, in, rest, NULL, 0);
+    Term *body = expand(p, arg(rule, 1), in, rest, NULL);
     if (push && body) {
-        Term *back = swi ? expand(p, push, NULL, out, rest, NULL, 0) : terminals(p, push, out, rest);
+        Term *back = swi ? expand(p, push, out, rest, NULL) : terminals(p, push, out, rest);
         body = back ? binary(p, ",", body, back) : NULL;
     }
     if (!body)
@@ -202,7 +231,7 @@ static Term *whole_body(Pl *p, Term *body, Term *in, Term *out) {
     for (; construct(p, plain) == QUALIFY && !pl_comes_back(&round, plain); plain = arg(plain, 1))
         module = arg(plain, 0);
     return construct(p, plain) == EMPTY_ACTION ? inside(p, module, extend(p, plain, in, out))
-                                               : expand(p, body, NULL, in, out, in, 0);
+                                               : expand(p, body, in, out, in);
 }
 bool pl_expand_phrase(Pl *p, Term *call, Term *result) {
     if (pl_tag(call) != FUNCTOR || !pl_phrase_call(p, pl_name(call), pl_arity(call)))

@@ -151,7 +151,7 @@ def audit_reply_decl(decl_body):
           f"fork next must return dependent (Sigma k Nat (Reply A k)), got {sig_pair!r}")
 
 
-def verify_source_contract():
+def verify_source_terms():
     forms = parse_sexprs(EXAMPLE.read_text(), source=str(EXAMPLE))
     for form in forms:
         hit = contains_symbol(form, DISALLOWED_CLIENT)
@@ -382,7 +382,7 @@ def main():
     args = parser.parse_args()
     check(args.runs >= 1, "--runs must be >= 1")
     binary = args.binary.resolve(strict=True)
-    verify_source_contract()
+    verify_source_terms()
     verify_example(binary)
     verify_adversarial(binary)
     print("PASS: reply_depth example, dependent-pair IndG iota laws & negative controls")

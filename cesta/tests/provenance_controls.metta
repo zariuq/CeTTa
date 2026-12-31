@@ -1,0 +1,72 @@
+; Reconstruct the textual analysis from JSON atom records, preserving
+; the distinction between symbols, strings and arbitrary byte strings.
+!(import! &self "cesta_test.metta")
+!(import! &self "diagnostic_test.metta")
+!(import! &self "analysis_records.metta")
+
+(= (origin:unusual $node)
+   (case (json:get-all $node "bytes")
+     (((JsonMatchesV1 ($hex)) (ct:member 255 (tuple:from (str:byte-values (origin:bytes $hex)))))
+      ((JsonMatchesV1 ())
+       (if (== (diag:field $node "kind") "list")
+           (let (JsonArray $items) (diag:field $node "items")
+             (foldl-atom $items false $found $x (or $found (origin:unusual $x))))
+           false))
+      ($_ (ct:fail (MalformedBytes $node))))))
+
+(= (origin:compiler $source $cc)
+   (let* (($cesta (ct:cesta))
+          ($args ("--cc" $cc "-std=gnu11" $source))
+          ($path (ct:file "expanded.i"))
+          (($text $_messages) (ct:run ($cesta "pp" "--cc" $cc "-std=gnu11" "-P" $source) 0))
+          ($_file (ct:write $path $text))
+          (($first $_src) (ct:run (append ($cesta "read") $args) 0))
+          (($second $_expanded) (ct:run ($cesta "read" $path) 0))
+          ($_same (ct:require (== $first $second) (DifferentExpandedRead $cc)))
+          ($tests (("bind" "bindings") ("types" "types") ("census" "census")))
+          ($checks (map-atom $tests $test (origin:compare $args $test))))
+     (+ 1 (size-atom $checks))))
+
+(= (origin:refusal $file $header $command $messages)
+   (let* (($err (ct:refuse ((ct:cesta) $command "--cc" "gcc" "-std=gnu11" $file) (str:concat $header ":1:")))
+          ($_position (ct:require (str:starts-with $err (str:concat $header ":1:")) (WrongOrigin $command $err)))
+          ($_messages (map-atom $messages $word
+                       (ct:require (ct:contains $err $word) (MissingExpansion $command $word $err)))))
+     true))
+
+(= (origin:failures $file $header)
+   (let* (($_unknown (ct:write $header "#define INNER(v) ((v) + missing_name)\n#define OUTER(v) INNER(v)\n"))
+          ($analysis (map-atom ("bind" "types" "census" "probe" "explicit") $cmd
+                      (origin:refusal $file $header $cmd ("in expansion of INNER" "in expansion of OUTER"))))
+          ($_still (ct:run ((ct:cesta) "read" "--cc" "gcc" "-std=gnu11" $file) 0))
+          ($_syntax (ct:write $header "#define INNER(v) ((v) + )\n#define OUTER(v) INNER(v)\n"))
+          ($_read (origin:refusal $file $header "read" ()))
+          ($_open (ct:write $header "#define OPEN_BODY { return 1;\n"))
+          ($_body (ct:write $file "#include \"definitions.h\"\n\n\nint unfinished(void) OPEN_BODY\n"))
+          ($eof (map-atom ("read" "bind" "types") $cmd
+                 (origin:refusal $file $header $cmd ("unexpected EOF" "in expansion of OPEN_BODY" "expected")))))
+     (+ (size-atom $analysis) (+ 2 (size-atom $eof)))))
+
+(= (origin:invalid-utf8)
+   (let* (($name (str:join "" ("source-" (str:from-bytes (255)) ".c")))
+          ($file (ct:file $name))
+          ($_source (ct:write $file "unsigned char f(unsigned long x) { return x; }\n"))
+          ($answers (map-atom ("types" "bind") $command
+                    (let $rows (origin:rows $command ("--cc" "gcc" $file))
+                      (ct:require (foldl-atom $rows false $found $row (or $found (origin:unusual $row)))
+                                  (LostByteName $command))))))
+     (size-atom $answers)))
+
+(= (origin:main)
+   (let* (($file (ct:file "source.c"))
+          ($header (ct:file "definitions.h"))
+          ($_macros (ct:write $header "#define INNER(v) ((v) + 1UL)\n#define OUTER(v) INNER(v)\n"))
+          ($_source (ct:write $file "#include \"definitions.h\"\nunsigned char f(unsigned long x) { return OUTER(x); }\n"))
+          ($native (foldl-atom ("gcc" "clang") 0 $n $cc (+ $n (origin:compiler $file $cc))))
+          ($errors (origin:failures $file $header))
+          ($n (+ $native (+ $errors (origin:invalid-utf8))))
+          ($_all (ct:require (== $n 20) (MissingOriginChecks $n))))
+     (Passed (format-args "{} source and expanded reads, exact JSON records and located refusals passed." ($n)))))
+
+!(ct:begin "provenance")
+!(ct:check (collapse (origin:main)))

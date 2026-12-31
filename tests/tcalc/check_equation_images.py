@@ -33,7 +33,7 @@ def main():
     reading = f'''!(import! &self {json.dumps(str(library))})
 (= (interpretation) (interpret (sorts) (operators {heads}) (judgments)))
 (= (checked)
-   (gslt:check-transform-map ({module} "Source") ({module} "Target") LNil (interpretation) ""))
+   (gslt:check-inference-map ({module} "Source") ({module} "Target") LNil (interpretation) ""))
 '''
     driver.write_text(reading + "\n".join((
         compile_theory(source, "Source", source_path),
@@ -76,7 +76,7 @@ def main():
         for claim, _ in (*cases.values(), (wrong_place, []))
     ]
     commands.append(
-        f'!(gslt:check-transform-map ({module} "Source") ({module} "First") LNil (interpretation) "")'
+        f'!(gslt:check-inference-map ({module} "Source") ({module} "First") LNil (interpretation) "")'
     )
     refuses_calls(binary, work / "computation-call.metta", reading,
                   '(gslt:transport-theory-computation (checked) $record "")', copy, '"Term"')

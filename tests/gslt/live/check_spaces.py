@@ -352,7 +352,7 @@ def programs_file(rng, spaces, questions):
     lines, asked = [
         IMPORT, '!(let $d (gslt:definition-of "tests/gslt/petta/Programs.module" "Small" LNil) (live:language small $d))',
         '(: ask (-> Atom Atom %Undefined%))',
-        '(= (ask $n $question) (let* (($a (collapse (let $x (live:answers &k small $question) (repr $x)))) ($b (collapse (let $y (metta $question %Undefined% &k) (repr $y))))) (println! (answer $n ($a $b)))))'], []
+        '(= (ask $n $question) (let* (($a (collapse (let $x (live:answers &k small $question) (repr $x)))) ($b (collapse (let $y (evalc $question &k) (repr $y))))) (println! (answer $n ($a $b)))))'], []
     for _ in range(spaces):
         maker = Programs(rng, 6)
         there = [('=', ('apply', '$f', '$x'), ('$f', '$x'))]

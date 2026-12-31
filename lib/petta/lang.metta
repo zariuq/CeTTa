@@ -1,5 +1,5 @@
 ; First-class language packages (PeTTa dialect entrypoint).
-; Imports PeTTa standard libraries, provides the 5 PeTTa lang-dialect:* hooks,
+; Imports PeTTa standard libraries, provides the PeTTa lang-dialect:* hooks,
 ; and loads the shared implementation in lib/lang_core.metta.
 ; Keep execution with the selected language's own compiler and runtime.
 !(import! &self lib_he)
@@ -24,6 +24,8 @@
 
 (= (lang-dialect:try-parse $source)
    (catch (parse $source)))
+
+(= (lang-dialect:program-space) &self)
 
 (= (lang-dialect:init-compiler-space $space)
    (let* (($_1 (import! $space (library str)))

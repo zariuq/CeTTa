@@ -74,3 +74,12 @@
 !(app-m late 5)
 !(times-m late 2 1)
 !(app-m inc 5)
+
+; A local result depends on a definition in the live module. Reuse its
+; classification only until an edit through the module handle.
+(= (through-module $x) (module-answer $x))
+!(pass-m through-module 5)
+!(add-atom &m (= (module-answer $x) (+ $x 10)))
+!(pass-m through-module 5)
+!(remove-atom &m (= (module-answer $x) (+ $x 10)))
+!(pass-m through-module 5)

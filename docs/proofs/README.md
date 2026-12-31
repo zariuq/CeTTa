@@ -75,13 +75,13 @@ The theorem is still true. The submitted term fails to prove it.
 
 ```bash
 ./cetta --no-results --lang petta tools/check_lean_export.metta \
-    --reader json runtime/checkers/lean.tcalc examples/lean/identity.ndjson
+    --reader json runtime/checkers/lean.inferences.tcalc examples/lean/identity.ndjson
 ./cetta --no-results --lang petta tools/check_lean_export.metta \
-    --reader json runtime/checkers/lean.tcalc examples/lean/wrong-witness.ndjson
+    --reader json runtime/checkers/lean.inferences.tcalc examples/lean/wrong-witness.ndjson
 ```
 
 Look for `(Checked (Stated 1) …)` on the first input and
-`(Checked (Refused 0 12 …) …)` on the second. The
+`(Checked (Invalid 0 12 …) …)` on the second. The
 generated checker uses [Lean's rules](../../langdef/lean) and runs
 independently of the native Lean kernel.
 
@@ -155,7 +155,7 @@ a record produced by `megalodon -sexprinfo`. Both examples are included.
 ```bash
 ./cetta-proofs --lang megalodon tests/megalodon/verdict/checked-identity.mg
 ./cetta --no-results --lang petta tools/check_megalodon.metta \
-    runtime/checkers/megalodon.tcalc tests/megalodon/computed_kernel/small.sexpr
+    runtime/checkers/megalodon.inferences.tcalc tests/megalodon/computed_kernel/small.sexpr
 ```
 
 See [document checking](../megalodon.txt) and
@@ -168,7 +168,7 @@ Both checkers read a `.dk` file and resolve its dependencies.
 ```bash
 ./cetta-proofs --lang dedukti tests/dedukti/computed_kernel/first.dk
 ./cetta --no-results --lang petta tools/check_dedukti.metta \
-    runtime/checkers/dedukti.tcalc tests/dedukti/computed_kernel/first.dk
+    runtime/checkers/dedukti.inferences.tcalc tests/dedukti/computed_kernel/first.dk
 ```
 
 See [Dedukti checking](../dedukti_check.txt) for import paths and options,

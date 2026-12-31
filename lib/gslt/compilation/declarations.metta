@@ -786,8 +786,6 @@
 (= (gslt:shared-sorts LNil $right) LNil)
 (= (gslt:shared-sorts (LCons $sort $sorts) $right)
    (let $rest (gslt:shared-sorts $sorts $right) (if (gslt:member $sort $right) (LCons $sort $rest) $rest)))
-(= (gslt:is-abstraction $term)
-   (case $term (((lambda $_ $_2) True) ((mlambda $_ $_2 $_3) True) ($_4 False))))
 (= (gslt:common-sort $given $base)
    (let $sort (gslt:choose-formation (if (== $given LNil) $base $given)) ($sort $sort)))
 (= (gslt:end-pair $mode $terms $lhs $rhs $left $right $base)

@@ -1,0 +1,81 @@
+; Type holes carry a syntax sort. Evaluation and place checks belong to
+; the native compiler and must still fire after a successful elaboration.
+!(import! &self "cesta_test.metta")
+!(import! &self "native_cases.metta")
+
+(= (types:source $dir $module $name $body)
+   (let $forms (str:join "" ("(include <stddef.h>) "
+                             (fixture:use $module "GenericValues") $body))
+     (fixture:save $dir (str:concat $name ".cesta") (fixture:document $forms))))
+
+(= (types:generic)
+   "(fn int main (void) (var int n 7) (var size_t size 3u)
+     (var int x (typed-identity int (post++ n)))
+     (var size_t y (typed-identity size_t (post++ size)))
+     (var int out 0) (typed-store int out x)
+     (return (! (&& (&& (== out 7) (== n 8)) (&& (== y 3u) (== size 4u))))))")
+
+(= (types:portable)
+   "(fn int main (void) (var int n 4) (var int out 0)
+     (typed-store int out (post++ n)) (return (! (&& (== out 4) (== n 5)))))")
+
+(= (types:build $dir $cc $generic $portable $opt)
+   (let* (($flags ($opt "-Wall" "-Wextra" "-Werror"))
+          ($_generic (fixture:compile-run $dir $cc (cons-atom "-std=gnu11" $flags) $generic "generic"))
+          ($_portable (fixture:compile-run $dir $cc (append ("-std=c11" "-pedantic-errors") $flags)
+                                          $portable "portable")))
+     $opt))
+
+(= (types:pointer $dir $cc $module)
+   (let* (($old "(CType (TypeArgument t)) \"value\"")
+          ($new "(CType (TypeArgument t) (\"*\" TypeSlot)) \"value\"")
+          ($text (ct:read $module))
+          ($_found (ct:require (ct:contains $text $old) (MissingValueType $module)))
+          ($edited (fixture:save $dir "pointer.module" (ct:replace $text $old $new)))
+          ($source (types:source $dir $edited "pointer"
+              "(fn int main (void) (var int n 9)
+                (var int (* p) (typed-identity int (& n))) (return (!= (* p) 9)))")))
+     (fixture:compile-run $dir $cc ("-std=gnu11" "-Wall" "-Wextra" "-Werror") $source "pointer")))
+
+(= (types:invalid)
+   (("wrong-value" "(fn int main (void) (return (typed-identity int 1.0)))" "Cesta macro argument type")
+    ("wrong-sort" "(fn int main (void) (return (typed-identity (post++ n) 1)))" "DeclarationSpecifiers")
+    ("wrong-place" "(fn int main (void) (typed-store int 3 4) (return 0))" place)
+    ("wrong-target" "(fn int main (void) (var long out 0) (typed-store int out 4) (return 0))"
+      "Cesta macro argument type")))
+
+(= (types:reject $dir $cc $module ($name $body $marker))
+   (let* (($source (types:source $dir $module $name $body))
+          ($obj (fixture:path $dir (str:concat $name ".o")))
+          ($cmd (fixture:cc $cc ("-std=gnu11" "-c") ($source "-o" $obj)))
+          (($_out $err) (ct:run-options $cmd ((cwd $dir)) nonzero))
+          ($right (if (== $marker place)
+                      (or (ct:contains $err "lvalue") (ct:contains $err "rvalue"))
+                      (ct:contains $err $marker))))
+     (ct:require $right (WrongDiagnostic $cc $name $err))))
+
+(= (types:compiler $cc $module)
+   (let* (($dir (fixture:dir $cc))
+          ($generic (types:source $dir $module "generic" (types:generic)))
+          ($portable (types:source $dir $module "portable" (types:portable)))
+          ($_slow (types:build $dir $cc $generic $portable "-O0"))
+          ($_fast (types:build $dir $cc $generic $portable "-O2"))
+          ($_pointer (types:pointer $dir $cc $module))
+          ($refused (map-atom (types:invalid) $row (types:reject $dir $cc $module $row)))
+          ($_negative (ct:require (== $refused (true true true true)) (MissingRefusal $cc))))
+     (JsonObject ((JsonPair "compiler" $cc) (JsonPair "generic_types" true)
+                  (JsonPair "pointer_type" true) (JsonPair "strict_c11" true)
+                  (JsonPair "native_negatives" (size-atom $refused))))))
+
+(= (types:suite)
+   (let* (($tool (ct:cesta))
+          ($module (ct:source "tests/modules/MacroTypes.module"))
+          ($diagnostic "DeclarationSpecifiers syntax argument")
+          ($_wrong (ct:refuse ($tool "check-macros" $module "WrongTypeHole") $diagnostic))
+          ($_missing (ct:refuse ($tool "check-macros" $module "MissingTypeHole") $diagnostic))
+          ($rows (map-atom ("gcc" "clang") $cc (types:compiler $cc $module)))
+          ($_saved (fixture:summary "macro-type-tests" $rows ((JsonPair "definition_negatives" 2)))))
+     (Passed "Cesta type holes passed 10 generic, pointer and strict C11 runs, two invalid definitions and eight native refusals")))
+
+!(ct:begin "macro-types")
+!(ct:check (collapse (types:suite)))

@@ -31,6 +31,7 @@
      (case (diagnosis:probe $m $cap)
        ((answered (statement:stop WitnessMismatch))
         (empty true)
+        (refused true)
         (undecided true)
         (needs-obligations true)
         (incomplete (let $_more (change-state! &diagnosis:deferred (+ 1 (get-state &diagnosis:deferred))) true))

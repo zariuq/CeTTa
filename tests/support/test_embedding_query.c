@@ -382,6 +382,7 @@ static void compare_ordinary(cetta_engine_t *engine) {
         "(function (return (+ 1 2)))",
         "(function (let $x (superpose (1 2)) (return $x)))",
         "(function (chain (metta (superpose (1 2)) %Undefined% &self) $x (return $x)))",
+        "(function (chain (evalc (superpose (1 2)) &self) $x (return $x)))",
         "(let $f capture ($f (function (return (+ 1 2)))))",
         "(superpose ((Error a e) 7 7))",
         "(superpose (Empty (Error a e) Empty))",

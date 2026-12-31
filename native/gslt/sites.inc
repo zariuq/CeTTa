@@ -15,7 +15,8 @@ static void record_site(Frame *f, const char *name, bool request, const char *so
         /* A demand, by itself, does not open a rule variable. */
         if (request && !f->asks) return;
         Site *s=ce_alloc(f->o->arena,sizeof(*s));
-        *s=(Site){.name=name,.scope=scope,.next=f->sites,.sort=sort,.asked=request};
+        *s=(Site){.name=name,.scope=scope,.next=f->sites,.sort=sort,
+                  .asked=request || f->relation_reply};
         f->sites=s;
         f->sites_changed=true;
     } else if (earlier->scope && (!scope || scope->depth<earlier->scope->depth ||
@@ -25,11 +26,25 @@ static void record_site(Frame *f, const char *name, bool request, const char *so
         f->sites_changed=true;
     }
     if (earlier && !earlier->sort) earlier->sort=sort;
-    if (request && f->asks) {
-        Site *s=site_of(f,name);
-        s->below|=scope!=NULL;
-        s->outside|=!scope;
-    }
+}
+
+/* Preserve the entire type of an undeclared variable occupying an
+ * arrow port. Its function arguments are distinct from the binders in
+ * scope when the condition is checked. */
+static bool demand_function(Frame *f, CeTree *arg, Slot slot) {
+    GsltReader *o=f->o;
+    const char *name=name_of(o,child(arg,0));
+    if (!name) return false;
+    record_site(f,name,true,slot.sort);
+    Site *s=site_of(f,name);
+    if (!s || !s->asked || lookup(f,name)) return true;
+    if (s->formal)
+        return same_slot(*s->formal,slot) ||
+               ce_error(o->error,arg->offset,"incompatible function ports for %s",name);
+    Slot *formal=ce_alloc(o->arena,sizeof(*formal));
+    *formal=slot;
+    s->formal=formal;
+    return true;
 }
 
 typedef enum { RESPONSE, REQUEST, SUPPORT, EXCLUSION } Occurrence;
@@ -42,9 +57,11 @@ static bool support_dependencies(Frame *f, CeTree *at, Var *v, RuleBinder *fille
     if (!v || !v->capture || v->capture->depth<=(f->scope?f->scope->depth:0)+(filled!=NULL)) return true;
     for (RuleBinder *b=v->capture;b;b=b->outer) {
         if (b==filled || scope_name(f->scope,b->hint)) continue;
-        if (!b->hint || scope_name(b->outer,b->hint))
+        /* An anonymous slot is identified by its capture. Never merge
+         * two such slots just because their domains agree. */
+        if (b->hint && scope_name(b->outer,b->hint))
             return ce_error(f->o->error,at->offset,"support needs distinct named binders in %s",f->rule);
-        Support *earlier=tested_binder(f,b->hint);
+        Support *earlier=tested_binder(f,b);
         if (earlier) {
             if (!same(earlier->dependency->sort,b->sort))
                 return ce_error(f->o->error,at->offset,"incompatible support binders in %s",f->rule);
@@ -144,6 +161,7 @@ static bool locate_pattern(Frame *f, CeTree *p, const char *expected, Occurrence
         CeTree *arg=child(child(xs,i-hidden),0);
         if (actual) {
             slot=gslt_instance_slot(o->arena,f->theory,slot,actual,NULL);
+            collection_instance(o,f->theory,slot.type,actual);
             if (tag(o,arg,"PVar")) {
                 const char *name=name_of(o,child(arg,0));
                 if (!name) return false;
@@ -233,7 +251,10 @@ static bool locate_condition(Frame *f, CeTree *pr, bool requests) {
         for (size_t i=1;i<3;++i) {
             CeTree *arg=child(pr,i);
             RuleBinder *outer=f->scope;
-            if (slot.levels && tag(o,arg,"PVar")) continue;
+            if (slot.levels && tag(o,arg,"PVar")) {
+                if (!demand_function(f,arg,slot)) return false;
+                continue;
+            }
             if (slot.levels && !open_field(f,&arg,NULL,slot)) return false;
             if (!locate_pattern(f,arg,slot.sort,REQUEST)) return false;
             f->scope=outer;
@@ -252,7 +273,14 @@ static bool locate_condition(Frame *f, CeTree *pr, bool requests) {
             CeTree *arg=child(child(args,i),0);
             bool output=!absent && (j?i>=j->inputs:tag(o,arg,"PVar"));
             if (output==requests) continue;
+            /* A judgment matches a tuple. A variable in the body of
+             * an output can also occur in a shallower input position. */
+            f->relation_reply=output && j;
             RuleBinder *outer=f->scope;
+            if (absent && j && j->ports[i].levels && tag(o,arg,"PVar")) {
+                if (!demand_function(f,arg,j->ports[i])) return false;
+                continue;
+            }
             if (j && j->ports[i].levels && !open_field(f,&arg,NULL,j->ports[i])) return false;
             if (!locate_pattern(f,arg,j?j->ports[i].sort:NULL,requests?REQUEST:RESPONSE)) return false;
             f->scope=outer;

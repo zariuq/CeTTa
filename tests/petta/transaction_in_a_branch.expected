@@ -1,0 +1,38 @@
+(at-2 101 (in-the-program 1))
+(at-1 102)
+(at-3 30 20 10)
+(at-2 30 20 10)
+(at-1 30)
+(at-2 (wrong 1) (kept-by-the-outer 1))
+(at-1 (given-up 1) (kept-by-the-outer 1))
+(at-3 (wrong-again 1) (kept 1))
+(at-2 (given-up 1) (kept-by-the-outer 1))
+(at-1 (given-up 1) (given-up 1) (kept-by-the-outer 1))
+(reads (given-up 1) (kept-by-the-outer 1))
+(removes (found 1) (kept-by-the-outer 1))
+(in-b (8 (known-in-b 1)))
+(asked-of-b 10)
+(at-2-in-b (wrong 1) 2)
+(at-2-in-b 3 (given-up 1))
+(at-1-in-b 4 (given-up 2))
+(in-a-new-space 12)
+(asked-of-the-new-space 15 (tripled 5))
+(between-two (4 (read-in-c 1) 7))
+(beside done)
+103
+(beside done)
+40
+(beside done)
+(given-up 2)
+(beside done)
+(found 3)
+true
+true
+true
+(beside done)
+12
+(beside done)
+5
+(beside done)
+5
+((= (only-read $V0) (read-in-c $V0)) (fact 7))

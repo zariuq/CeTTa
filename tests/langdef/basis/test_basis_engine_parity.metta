@@ -214,7 +214,7 @@
         ;       converting rejected raw pairs to `PProg` at the exact residual!
         ;     - All-incompatible right: ONLY `(edge d e)` x2 -> `First` exhausts (`()`).
         ;     - Fault-after-miss: right yields `(edge d e)` then `IncompleteFault` ->
-        ;       `First` surfaces `FailedStop(IncompleteFault)` (never `ExhaustedStop`).
+        ;       `First` reports `FailedStop(IncompleteFault)` (never `ExhaustedStop`).
         ;     - Fused (`PollingFusedOf`) vs Counted (`PollingOccurrencesOf`) on
         ;       `(edge b c)` x3: 4 polls (`0,1,2,END`) vs 5 polls (`Prog,2,1,0,END`),
         ;       and `First` cuts at 1 poll `(x, 0)` vs 2 polls `(x, 2)`.
@@ -258,7 +258,7 @@
          (Cur:prodSelectReads $inc-items ("First") ("Outer" $ab-items)))
         ($m-pm-none-first (join-edge-pairs (plist->host $pm-none-ps)))
         ; Fault-after-miss (`SelectionControls.miss_then_fault`): rejects `(edge d e)`,
-        ; continues on residual, surfaces `FailedStop(IncompleteFault)` (NEVER ExhaustedStop)!
+        ; continues on residual, reports `FailedStop(IncompleteFault)` (NEVER ExhaustedStop)!
         (("prodSelectReads" $_nsfl $pm-fault-ps $pm-fault-stop $_ssfl)
          (Cur:prodSelectReads ((edge d e) fault-tail) ("First") ("Outer" ((edge a b)))))
         ; Fused vs Counted occurrence cursors on `(edge b c)` (count = 3):

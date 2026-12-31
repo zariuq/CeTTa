@@ -228,9 +228,9 @@
 (= (ind:square-for $use $from (Leg $direct $wanted) $route $tip $library $profile $where)
    (if (gslt:same $route $direct) (Ok)
      (case (ind:action $from $route $library $profile)
-       (((Ok (StageProgram $end $_ $program) $got)
+       (((Ok (StageProgram $end $_ $_1) $got)
          (if (gslt:same $end $tip)
-             (square:check $use $from $direct $route $program $wanted $got $library $profile $where)
+             (square:check $use $from $direct $route $tip $wanted $got $library $profile $where)
              (gslt:invalid "the routes have different endpoints" $where)))
         ($bad $bad)))))
 
@@ -623,6 +623,11 @@
      (((Ok $visits) (gslt:derive-transform-stages $visits $point $library (rounds $first $last $unit)))
       ($bad $bad))))
 
+(= (gslt:derive-inference-image $diagram $point $library (rounds $first $last $unit))
+   (case (ind:probes $diagram (claim $point) $library $unit)
+     (((Ok $visits) (gslt:stage-search $visits (indexed-at $point) $library (rounds $first $last $unit)))
+      ($bad $bad))))
+
 (: gslt:check-transform-image-derivation
    (-> %Undefined% %Undefined% Atom %Undefined% %Undefined% %Undefined%))
 (= (gslt:check-transform-image-derivation $diagram $point $receipt $library $work)
@@ -675,17 +680,9 @@
         ((TheoryMapWitnesses $_4 $_5 $_6 $_7) (Action $map $inputs $outputs))
         ($bad $bad)))))
 
-; The receipt selects a reader, never an authority. Each receiver
-; checks the sent proof at the positions of its own declarations.
-(= (ind:proof-format $claim)
-   (case $claim
-     (((compatible $body) (ind:proof-format $body))
-      ((prove $_ $_1 $_2 $_3 (recorded $_4)) tree)
-      ((derivation (conclusion $_5) (by $_6)) tree)
-      ($other indexed))))
 (= (ind:carry-hop $kind $here $there $written $proof $library $profile)
    (if (ind:identity-map $here $there $written) (Transported $proof)
-       (case (ind:action (ind:proof-format $proof) $here $there $written $library $profile)
+       (case (ind:action (gslt:proof-format $proof) $here $there $written $library $profile)
          (((Action $map $inputs $outputs)
            (ind:proof-image $kind $map $inputs $outputs $proof $profile))
           ($bad $bad)))))

@@ -120,10 +120,14 @@ FILES = {
 !(gives {sign})
 !(let $sign (until {other} 200) (add-atom &notes ({name} $sign)))""" for name, sign, other in (
         ("one", "READ", "CHANGED"), ("other", "CHANGED", "READ"))},
+    # Each says that it is being loaded, and waits until both have said so.
     "both_at_once": """!(import! &self signs)
+(= (until-both $sign $left)
+   (if (== $left 0) never
+       (if (== (fs:read-text $sign) "x\\nx\\n") seen (progn (io:sleep 5) (until-both $sign (- $left 1))))))
 (row 1)
-!(if (fs:exists READ) (gives CHANGED) (gives READ))
-!(let $sign (until CHANGED 200) (add-atom &notes (loaded $sign)))""",
+!(gives READ)
+!(let $sign (until-both READ 4000) (add-atom &notes (loaded $sign)))""",
     # It wants the job that another keeps.
     "takes": """!(import! &self (library lib_transform))
 !(let $n (once (transform &jobs (take (job $n)) $n)) (add-atom &notes (took $n)))

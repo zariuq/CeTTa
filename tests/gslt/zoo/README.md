@@ -17,8 +17,8 @@ Each cell below is the whole bag of answers. Square brackets abbreviate
 | `value (Call Blue [Red])` | ∅ | ∅ | ∅ | True |
 | `value (Call Blue [Quote Red])` | ∅ | ∅ | ∅ | ∅ |
 
-The single edits are observable in their own helper judgments. Both stay
-invisible at the surface in the call fragment below. Explicitly quoting Red
+The single edits are observable in their own helper judgments. No answer
+of the call fragment below shows either of them. Explicitly quoting Red
 in the source does not trigger the leak, which matches the written Red.
 
 The general rule for completed finite searches is in Mettapedia,

@@ -35,7 +35,7 @@ def mapped_step(binary, work, name, source, target, theory, goal, certificate):
     right = f"({json.dumps(str(target))} {json.dumps(theory)})"
     claim = goal[:-1] + " " + certificate + ")"
     driver.write_text(f'''!(import! &self {json.dumps(str(library))})
-!(let $map (gslt:check-transform-map-in paths {left} {right} LNil
+!(let $map (gslt:check-inference-path-map {left} {right} LNil
              (interpret (sorts) (operators) (judgments)) "budget=24000")
    (case (gslt:transport-theory-path $map {claim} "budget=24000")
      (((Transported $path) (gslt:one-step-image $path))
@@ -62,8 +62,8 @@ def replay_outcomes(binary, work, stages, goal, certificate):
    (let* (($claim {claim})
           ((prove $s $x $op $y $w) $claim)
           ((Ok (StageProgram $_ $_ $program))
-           (gslt:compile-probe-stage (stage $file "Universe") LNil))
-          ($map (gslt:check-transform-map-in paths ($file "Universe") ({target} "Universe")
+           (gslt:compile-inference-stage (stage $file "Universe") LNil))
+          ($map (gslt:check-inference-path-map ($file "Universe") ({target} "Universe")
                   LNil (interpret (sorts) (operators) (judgments)) "budget=24000")))
      (results (gslt:transport-theory-path $map $claim $profile)
               (event:read $program $claim $profile)
@@ -120,18 +120,18 @@ def compatible_receipt(binary, work, source, join, growth):
     driver = work / "compatible-receipts.metta"
     driver.write_text(f'''!(import! &self {json.dumps(str(library))})
 !(gslt:observe-transform-modal declared {point} (dia top) LNil 15000)
-!(let $answer (gslt:observe-transform-modal compatible {point} (dia top) LNil 15000)
+!(let $answer (gslt:observe-transform-modal (receipts compatible) {point} (dia top) LNil 15000)
    (let* (((modal yes $_ (witness $edge top)) $answer)
           ($moved (gslt:transport-transform-modal (via (to (stage {joined} "Extended") {identity}))
-                    compatible {point} (dia top) $answer LNil 24000))
-          ($map (gslt:check-transform-map-in paths ({before} "Universe") ({after} "Universe")
+                    (receipts compatible) {point} (dia top) $answer LNil 24000))
+          ($map (gslt:check-inference-path-map ({before} "Universe") ({after} "Universe")
                   LNil {identity} "budget=24000"))
           ((Transported (compatible $path))
            (gslt:transport-theory-path $map (compatible $edge) "budget=24000"))
           ((Ok $step) (gslt:one-step-image (view:segments read $path)))
           ((Ok (StageProgram $_ $_ $program))
-           (gslt:compile-probe-stage (stage {after} "Universe") LNil)))
-     (results $moved (gslt:check-transform-modal compatible {target} (dia top) $moved LNil 24000)
+           (gslt:compile-inference-stage (stage {after} "Universe") LNil)))
+     (results $moved (gslt:check-transform-modal (receipts compatible) {target} (dia top) $moved LNil 24000)
               (gslt:run-stage-goal $program (check-proof (compatible $step)) "budget=24000")
               (gslt:run-stage-goal $program (check-proof $step) "budget=24000"))))
 ''')
@@ -166,7 +166,7 @@ def joined_steps(binary, work, stages, goal, certificate):
         script.write_text(f'''!(import! &self {json.dumps(str(library / "tcalc_gslt_modal_maps.metta"))})
 !(gslt:transport-transform-modal
   (via (to {names[k]} (interpret (sorts) (operators) (judgments))))
-  declared {points[k-1]} (dia top) {proof} LNil 24000)
+  (receipts declared) {points[k-1]} (dia top) {proof} LNil 24000)
 ''')
         [loaded, proof] = run(binary, script).splitlines()
         [(tag, sign, header, evidence)] = forms(proof)

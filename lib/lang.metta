@@ -1,5 +1,5 @@
 ; First-class language packages (HE dialect entrypoint).
-; Imports HE standard libraries, provides the 5 HE lang-dialect:* hooks,
+; Imports HE standard libraries, provides the HE lang-dialect:* hooks,
 ; and loads the shared implementation in lib/lang_core.metta.
 ; Keep execution with the selected language's own compiler and runtime.
 !(import! &self lib_module)
@@ -29,6 +29,9 @@
 
 (= (lang-dialect:try-parse $source)
    (parse $source))
+
+; In a module &self is the module's own space.
+(= (lang-dialect:program-space) (context-space))
 
 (= (lang-dialect:init-compiler-space $space)
    (let* (($_1 (import! $space str))

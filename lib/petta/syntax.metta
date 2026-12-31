@@ -8,4 +8,5 @@
 (: syntax:freeze (-> %Undefined% %Undefined%))
 (: syntax:write (-> %Undefined% %Undefined%))
 (: syntax:intrinsic-head? (-> %Undefined% %Undefined%))
+(: syntax:intrinsic-head? (-> %Undefined% %Undefined% %Undefined%))
 (: syntax:inert? (-> Atom Bool))

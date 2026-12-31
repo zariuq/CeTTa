@@ -1,0 +1,6 @@
+# These translation units exercise the lexer's exact input bytes.
+*.c -text
+crlf.c whitespace=cr-at-eol
+lone-cr.c whitespace=cr-at-eol
+splices.c whitespace=-blank-at-eol
+whitespace-only.c whitespace=-blank-at-eol,-blank-at-eof

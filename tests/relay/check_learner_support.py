@@ -3,7 +3,7 @@ import argparse
 from itertools import combinations
 from pathlib import Path
 
-from check_ordinary_programs import parse_sexps
+from ordinary_checks import parse_sexps
 from check_standing_readings import PROBE, ROOT, invoke, relay
 
 
@@ -83,11 +83,209 @@ def trials(binary):
     print("PASS: At and Why over 256 source and candidate sets, including duplicates")
 
 
+def replacements(binary):
+    """Compare edited studies with fresh evaluations over all source subsets."""
+    def reports(models, live):
+        active = []
+        if "a" in live:
+            active.append((0, "red"))
+        if "b" in live or "c" in live:
+            active.append((1, "blue"))
+        if {"b", "d"} <= live:
+            active.append((1, "red"))
+        if {"a", "d"} <= live:
+            active.append((0, "red"))
+        left = [m for m in models if all(m[i] in (bit, "missing", "unknown") for i, bit in active)]
+        if any(m[i] in ("missing", "unknown") for m in left for i, _ in active):
+            return ("Pending", "evidence")
+        values = tuple(("Program", *m) for m in left)
+        if len(values) == 1:
+            return ("Selected", values[0])
+        return ("Ambiguous", values) if values else "Inconsistent"
+
+    cuts = subsets("abcd")
+    table = " ".join("(" + " ".join(sorted(s)) + ")" for s in cuts)
+    base = [("red", "blue"), ("red", "red"), ("blue", "blue")]
+    def show(m):
+        return f"(Program {m[0]} {m[1]})"
+
+    setup = """!(import! &self learn)
+(= (ask (Ready $f) $q) ($f $q))
+(= (source (Program $a $b) (Test $i $v))
+   (let $k (if (== $i East) $a $b)
+      (if (== $k missing) (amb) (Use $k))))
+(= (judge $k (Test $i $v)) (if (== $k unknown) (amb True True) (== $k $v)))
+(= (direct (Program $a $b) (Test $i $v))
+   (let $k (if (== $i East) $a $b)
+      (if (or (== $k missing) (== $k unknown)) (amb) (== $k $v))))
+!(bind! &initial (quote ((Trial (Given a) (Test East red))
+                         (Trial (Either (Given b) (Given c)) (Test West blue)))))
+!(bind! &extra (quote ((Trial (Both (Given b) (Given d)) (Test West red))
+                       (Trial (Via d (Given a)) (Test East red)))))
+"""
+    for position, old in enumerate(base):
+        for chosen in [*base, ("missing", "blue"), ("red", "unknown"), ("unknown", "missing")]:
+            models = base[:]
+            models[position] = chosen
+            source = setup + f"""
+!(bind! &s (learn:study (quote ({" ".join(map(show, base))})) &initial judge (By source)))
+!(bind! &all (ask &s (More &extra)))
+!(bind! &change (ask &all (Replace {position} {show(chosen)})))
+!(bind! &first (ask &s (Replace {position} {show(chosen)})))
+!(bind! &joined (ask &first (More &extra)))
+!(bind! &fresh (learn:study (quote ({" ".join(map(show, models))}))
+                      (union-atom &initial &extra) direct))
+!(ask &change Comparisons)
+!(map-atom (quote ({table})) $live
+    (let $q (Why $live) (Check (ask &change (At $live)) (ask &change $q)
+                            (ask &joined $q) (ask &fresh $q))))
+!(map-atom (&fresh &joined &first &change &all &s) $study (ask $study Close))"""
+            got = relay(binary, source)
+            missing = 2 * chosen.count("missing")
+            kept = 2 * sum(a == b for a, b in zip(old, chosen, strict=True))
+            counts = f"[(Comparisons (Run {4-kept-missing}) (Reused {kept}) (Unselected {missing}))]"
+            closed = "[(cancelled cancelled cancelled cancelled cancelled cancelled)]"
+            if len(got) != 3 or got[0] != counts or got[2] != closed:
+                raise AssertionError((position, chosen, counts, [r[:210] for r in got]))
+            [(rows,)] = parse_sexps(got[1])
+            for live, (tag, result, why, joined, fresh) in zip(cuts, rows, strict=True):
+                if tag != "Check" or result != reports(models, live) or why != joined or why != fresh:
+                    raise AssertionError((models, live, result, why, joined, fresh))
+                if result[0] == "Selected":
+                    valid = [s for s in subsets(live) if reports(models, s) == result]
+                    expect = {s for s in valid if not any(t < s for t in valid)}
+                    if (why[:2] != result or why[2][0] != "Supports" or len(why[2][1]) != len(expect)
+                            or set(map(frozenset, why[2][1])) != expect):
+                        raise AssertionError((models, live, why, expect))
+                elif why != result:
+                    raise AssertionError((result, why))
+    print("PASS: replacements at three positions over 288 live cuts, extensions in both orders and fresh studies")
+
+
+def changed_map(binary):
+    source = PROBE.with_name("changed_map.metta")
+    indent = ["--syntax", "indent", source.with_suffix(".indent.metta")]
+    flags = ["--quiet", "--lang", "relay", "--print-syntax", "atoms"]
+    if invoke(binary, [*flags, source]) != invoke(binary, [*flags, *indent]):
+        raise AssertionError("different candidate revisions")
+    expected = [
+        "[(Comparisons (Run 10) (Reused 0) (Unselected 0))]",
+        "[(Maps (Map (Then twice step)) (Map (Then twice step)) (Supports ((west))))]",
+        "[(From (Map (Then twice step)) (Predict 7) (Proposed ((Prediction 3 7))))]",
+        "[(Comparisons (Run 1) (Reused 1) (Unselected 0))]",
+        "[(Maps (Map (Then step step)) (Map (Then twice step)) (Supports ((west))))]",
+        "[Committed]", "[(Earlier (Page () (interrupted stale)) cancelled)]",
+        "[(From (Map (Then step step)) (Predict 5) (Proposed ((Prediction 3 5))))]",
+        "[(Committed ((Prediction 3 5)))]", "[cancelled]", "[((Samples (seed west)) (Prediction 3 5))]",
+        "[cancelled]", "[(Outside cancelled)]", "[cancelled]"]
+    for args in ([source], indent):
+        actual = invoke(binary, ["--quiet", "--lang", "relay", *args]).splitlines()
+        if actual != expected:
+            raise AssertionError((args, actual))
+    text = source.read_text()
+    stopped = relay(binary, text.replace("!(publish-east ", "!(request &first Close)\n!(publish-east "), cwd=source.parent)
+    if stopped[9] != "[(Withheld (Outside cancelled))]" or stopped[11] != "[((Samples (seed west)) (Slot 3))]":
+        raise AssertionError(stopped)
+    print("PASS: replacement of a learned map, changed proposal, rechecked publication and closed parent")
+
+
+def live_map(binary):
+    source = PROBE.with_name("live_map.metta")
+    flags = ["--quiet", "--lang", "relay"]
+    indent = ["--syntax", "indent", source.with_suffix(".indent.metta")]
+    atoms = flags + ["--print-syntax", "atoms"]
+    if invoke(binary, [*atoms, source]) != invoke(binary, [*atoms, *indent]):
+        raise AssertionError("different live map definitions")
+    expected = [
+        "[(Comparisons (Run 4) (Reused 0) (Unselected 0))]",
+        "[(From (Map (Then twice step)) (Predict 7) (Proposed ((Prediction 3 7))))]",
+        "[Editing]", "[Busy]", "[(Withheld (invalidated current))]",
+        "[(Comparisons (Run 1) (Reused 1) (Unselected 0))]",
+        "[(Maps (Map (Then step step)) (Map (Then twice step)) (Supports ((west))))]",
+        "[(Comparisons (Run 4) (Reused 0) (Unselected 0))]",
+        "[(True True True True)]", "[Committed]",
+        "[(Earlier (Page () (interrupted stale)) cancelled)]",
+        "[(From (Map (Then step step)) (Predict 5) (Proposed ((Prediction 3 5))))]",
+        "[(Committed ((Prediction 3 5)))]", "[cancelled]", "[((Samples (seed west)) (Prediction 3 5))]",
+        "[(cancelled cancelled cancelled cancelled)]", "[(cancelled cancelled cancelled)]"]
+    for args in ([source], indent):
+        actual = invoke(binary, [*flags, *args]).splitlines()
+        if actual != expected:
+            raise AssertionError((args, actual))
+    text = source.read_text()
+    # Remove a dependency after proof acceptance, just before delivery.
+    late = text.replace("(deliver $east $west $world $study $g $ticket)",
+                        "(let $_edit (remove-atom &west (quote (= (stage twice) twice))) "
+                        "(deliver $east $west $world $study $g $ticket))", 1)
+    actual = relay(binary, late, cwd=source.parent)
+    if (not actual[12].startswith("[(Withheld (current invalidated ") or
+            actual[14] != "[((Samples (seed west)) (Slot 3))]"):
+        raise AssertionError(actual)
+    # Race an authorized edit against the very last instruction. Even
+    # restoring the same Using fact cannot revive the old proposal.
+    for restore in (False, True):
+        start = "(edit-helper $world $winner &west twice step)"
+        stop = ("($_undo (remove-atom &west (quote (= (stage twice) step)))) "
+                "($_redo (add-atom &west (= (stage twice) twice))) "
+                "($_close (switch-phase $world (Editing) (Using $winner)))") if restore else ""
+        race = text.replace("(commit $g $ticket)",
+                            f"(let* ((Editing {start}) {stop}) (commit $g $ticket))", 1)
+        got = relay(binary, race, cwd=source.parent)
+        remaining = "((Samples (seed west)) (Slot 3)" + (")" if restore else " (Editing))")
+        if got[12] != "[stale]" or got[14] != f"[{remaining}]":
+            raise AssertionError((restore, got))
+    # A missing helper and two different occurrences giving the same
+    # answer must both stop selection. The unedited station stays usable.
+    prefix = text.split("!(bind! &base")[0]
+    for edit in ("!(remove-atom &east (quote (= (stage twice) twice)))",
+                 "!(add-atom &east (= (stage twice) twice))"):
+        result = relay(binary, prefix + edit + """
+!(status &left)
+!(status &right)
+!(let (Read $new) (refresh &left) (resolve-pair $new &right &ambiguous))
+""", cwd=source.parent)
+        if result != ["[invalidated]", "[current]", "[(Pending station)]"]:
+            raise AssertionError((edit, result))
+    edits = ROOT / "benchmarks/relay/station_edits.metta"
+    for policy, calls in (("0", 12), ("1", 36), ("4", 18), ("pair", 5)):
+        actual = invoke(binary, [*flags, edits, "8", policy])
+        prefix = (f"[(Edits 8 (Window {policy}) (Correct True) (Calls {calls}) "
+                  "(Closed True cancelled cancelled) (ElapsedNs ")
+        if not actual.startswith(prefix):
+            raise AssertionError((policy, actual))
+    recovery = source.with_name("recover_station.metta").read_text()
+    visits = "\n".join(f"!(recover {k})" for k in range(75))
+    rows = relay(binary, recovery.replace("!(recover 0)\n!(recover 59)\n!(recover 8000)", visits),
+                 cwd=source.parent)
+    end = (" (Page () (interrupted stale)) (Denied (interrupted unauthorized)) "
+           "stale ((Slot) (Using step)))]")
+    expected = ["[(Recovery " + kind + end
+                for kind in (["(twice) Replaced"] * 57 + ["() Filled"] * 4 + ["(step) Present"] * 14)]
+    if rows != expected + ["[Conflict]", "[2]"]:
+        raise AssertionError(("station recovery", rows[:2], rows[55:64], rows[-2:]))
+    print("PASS: 75 editor cuts, transfer, lost generation, partial installation and conflict")
+    print("PASS: live helper replacement, fresh study at four evidence cuts, missing, duplicate and late edit")
+
+
 def controls(binary):
     def check(code, *expected):
         got = relay(binary, code)
         if got != [f"[{s}]" for s in expected]:
             raise AssertionError((got, expected))
+
+    def vote(n, k, u, result):
+        return f"(Test (Comparisons (Run {n}) (Reused {k}) (Unselected {u})) {result} cancelled)"
+
+    pending = "(Pending evidence)"
+    results = [vote(0, 0, 1, pending)] * 4 + [
+        vote(1, 0, 0, pending), vote(0, 1, 0, "(Selected True)"), vote(1, 0, 0, "Inconsistent")]
+    check(Path(__file__).with_name("study_changes.metta").read_text(),
+          "(Outside (Comparison ReadOnlyCollection))", "(Outside (Comparison ReadOnlyCollection))",
+          "(Pending (Study waiting))", "0", "(Outside position)", "(Outside position)",
+          "(Outside open)", "(Outside position)", "(Selected True)", "(" + " ".join(results) + ")",
+          "(Comparisons (Run 0) (Reused 1) (Unselected 0))", pending,
+          "(Selected Two (Supports (())))", "(Outside invalidated)", "(Outside invalidated)",
+          "cancelled", "cancelled", "cancelled")
 
     check("""!(import! &self learn)
 (= (judge $m Empty) (amb))
@@ -243,4 +441,7 @@ if __name__ == "__main__":
     binary = parser.parse_args().binary.resolve(strict=True)
     trials(binary)
     controls(binary)
+    replacements(binary)
+    changed_map(binary)
+    live_map(binary)
     supported_predictions(binary)

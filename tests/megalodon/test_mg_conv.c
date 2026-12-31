@@ -172,6 +172,50 @@ static void fixed_cases(void) {
     }
 }
 
+/* Exercise wide (>16) application spines (heap spill past inline buffer) and
+ * symmetric mirrored pairs inside a single conversion check. */
+static void wide_spine_and_symmetry_cases(void) {
+    MgStore *s = &T->store;
+    MgTp *base = TP(I);
+    MgTp *wide_tp = base;
+    for (int i = 0; i < 20; ++i)
+        wide_tp = mg_tp_arr(s, base, wide_tp);
+    mg_theory_associate_parameter(T, NM("wide20"), wide_tp);
+    MgItem item = {.kind = MG_ITEM_PARAMETER, .name = NM("wide20"), .type = wide_tp};
+    MgBudget b;
+    mg_budget_init(&b, 0);
+    EXPECT(mg_theory_admit(T, &b, &item, 0, NULL) == MG_OK, "admit 20-arg parameter");
+
+    MgTm *head = mg_tm_name(s, NM("wide20"));
+    MgTm *c1 = mg_tm_name(s, NM("c1"));
+    MgTm *c2 = mg_tm_name(s, NM("c2"));
+    MgTm *f = mg_tm_name(s, NM("f"));
+    MgTm *g = mg_tm_name(s, NM("g"));
+    MgTm *d1 = mg_tm_name(s, NM("d1"));
+    MgTm *lhs_arg = mg_tm_ap(s, d1, c1);
+    MgTm *rhs_arg = mg_tm_ap(s, f, mg_tm_ap(s, f, c1));
+    MgTm *bad_arg = mg_tm_ap(s, f, mg_tm_ap(s, f, c2));
+
+    MgTm *w_lhs = head, *w_rhs = head, *w_bad = head;
+    for (int i = 0; i < 20; ++i) {
+        w_lhs = mg_tm_ap(s, w_lhs, (i & 1) ? rhs_arg : lhs_arg);
+        w_rhs = mg_tm_ap(s, w_rhs, (i & 1) ? lhs_arg : rhs_arg);
+        w_bad = mg_tm_ap(s, w_bad, i == 19 ? bad_arg : ((i & 1) ? lhs_arg : rhs_arg));
+    }
+    EXPECT(both(w_lhs, w_rhs, "20-arg wide spine equal (mirrored args)"), "wide spine equal");
+    EXPECT(both(w_rhs, w_lhs, "20-arg wide spine equal (swapped)"), "wide spine equal swapped");
+    EXPECT(!both(w_lhs, w_bad, "20-arg wide spine mismatch at arg 19"), "wide spine mismatch");
+    EXPECT(!both(w_bad, w_lhs, "20-arg wide spine mismatch swapped"), "wide spine mismatch swapped");
+
+    /* Symmetric mirrored sub-comparisons within one conversion check. */
+    MgTm *sym_l = mg_tm_ap(s, mg_tm_ap(s, g, lhs_arg), rhs_arg);
+    MgTm *sym_r = mg_tm_ap(s, mg_tm_ap(s, g, rhs_arg), lhs_arg);
+    MgTm *sym_bad_l = mg_tm_ap(s, mg_tm_ap(s, g, lhs_arg), bad_arg);
+    MgTm *sym_bad_r = mg_tm_ap(s, mg_tm_ap(s, g, bad_arg), lhs_arg);
+    EXPECT(both(sym_l, sym_r, "symmetric mirrored convertible subterms"), "sym equal");
+    EXPECT(!both(sym_bad_l, sym_bad_r, "symmetric mirrored distinct subterms"), "sym distinct");
+}
+
 /* ── random terms of type iota ────────────────────────────────────────── */
 
 static uint64_t g_rng = 0x2545f4914f6cdd1du;
@@ -410,6 +454,7 @@ int main(int argc, char **argv) {
     A = mg_sx_arena_new();
     theory_setup();
     fixed_cases();
+    wide_spine_and_symmetry_cases();
     property_cases(count);
     mg_theory_release(T);
     uint64_t spent = published_up_to_conversion(0, false);

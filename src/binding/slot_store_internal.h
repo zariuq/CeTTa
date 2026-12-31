@@ -13,6 +13,9 @@
 #define BINDINGS_DIRECT_FRAME_SLOT_CAP 64u
 
 typedef struct BindingsFrameIndexEntry {
+    /* The places in directories that refer to this frame. It is writable
+     * only through bindings_frame_index_own_frame. */
+    _Atomic uint32_t references;
     CettaFrameIdentity epoch;
     bool owns_identity;
     bool has_activation_write_boundary;
@@ -88,12 +91,38 @@ struct BindingsFrameRegistrationUndoEntry {
  * generic VarId hash never decides a coordinate owned by one of these frames.
  *
  * Captured binding images share the directory and each frame's slot storage.
- * A write detaches the directory and only the changed frame, matching the
- * copy-on-write image in BindingVersions.lean. The builder's LIFO undo log
+ * A write copies the way to the changed frame and leaves the rest shared,
+ * matching the versions in BindingVersions.lean. The builder's LIFO undo log
  * records framed update history without manufacturing Binding entries.
  */
+
+/* The directory is a radix tree over the handles of its frames. A node divides
+ * by the bits from `shift` on, and at shift zero its children are the frames.
+ * `prefix` is what all handles below have above these bits, so no node has
+ * only one other node below it. Taking a copy costs one reference, and a write
+ * to a copied directory as many nodes as lie above the frame. */
+enum {
+    BINDINGS_FRAME_NODE_BITS = 4u,
+    BINDINGS_FRAME_NODE_WIDTH = 1u << BINDINGS_FRAME_NODE_BITS,
+};
+typedef struct BindingsFrameNode BindingsFrameNode;
+typedef union {
+    BindingsFrameNode *node;
+    BindingsFrameIndexEntry *frame;
+} BindingsFrameChild;
+struct BindingsFrameNode {
+    _Atomic uint32_t references;
+    uint32_t prefix;
+    uint8_t shift;
+    uint16_t present; /* one bit for each child that is there */
+    BindingsFrameChild child[BINDINGS_FRAME_NODE_WIDTH];
+};
 struct BindingsFrameIndex {
     _Atomic uint32_t references;
+    /* No other directory has a part of this tree. True until the first copy. */
+    _Atomic bool exclusive;
+    /* The last frame that was made writable. It stays so until the next copy. */
+    _Atomic(const BindingsFrameIndexEntry *) owned;
     /* Conservative O(1) bound for variable-only dereference walks.  The
      * product of this value and the live frame count bounds the number of
      * frame slots without rescanning every authoritative frame at each
@@ -117,20 +146,10 @@ struct BindingsFrameIndex {
     size_t bound_value_count;
     size_t private_value_count;
     size_t list_carrier_value_count;
-    BindingsFrameIndexEntry *frames;
-    uint32_t len;
-    uint32_t cap;
-    /* The identity selects this table: an open-addressing map from frame
-     * handle to entry, sized by the number of frames the directory holds
-     * and never by the handle values themselves.  A directory is cloned for
-     * every branch that writes it, so its map must cost O(frames), not
-     * O(largest handle ever minted).  `frames` stays the unordered owning
-     * vector for enumeration; the map points into it and holds no values.
-     * Capacity is zero or a power of two, at least twice the frame count. */
-    BindingsFrameIndexEntry **handle_table;
-    uint32_t handle_table_mask;
-    uint32_t handle_table_shift;
-    BindingsFrameIndexEntry *spares;
+    BindingsFrameNode *root;
+    uint32_t len; /* frames */
+    /* Removed frames whose slot storage the next ones take over. */
+    BindingsFrameIndexEntry **spares;
     uint32_t spare_len;
     uint32_t spare_cap;
     /* A value with variables was stored here for good. It stays when a
@@ -173,7 +192,33 @@ void bindings_frame_index_release(BindingsFrameIndex *index);
 bool bindings_frame_index_grow_slots(Bindings *bindings,
         CettaFrameIdentity identity, uint32_t needed);
 
+/* A directory object of this image alone, for changes to its counts. */
 bool bindings_frame_index_detach(Bindings *bindings);
+
+/* The frame as this image alone has it, for changes to its flags and counts,
+ * or NULL if there is none or no memory. Other images keep what they have.
+ * bindings_frame_index_entry_detach does the same for its slots. */
+BindingsFrameIndexEntry *bindings_frame_index_own_frame(
+        Bindings *bindings, CettaFrameIdentity epoch);
+
+/* Whether FRAME is in this directory and no other image has it. */
+bool bindings_frame_index_owns_shared(
+        const BindingsFrameIndex *index, const BindingsFrameIndexEntry *frame);
+static inline bool bindings_frame_index_owns(
+        const BindingsFrameIndex *index, const BindingsFrameIndexEntry *frame) {
+    return bindings_frame_index_is_unique(index) &&
+        (atomic_load_explicit(&index->exclusive, memory_order_relaxed) ||
+         atomic_load_explicit(&index->owned, memory_order_relaxed) == frame ||
+         bindings_frame_index_owns_shared(index, frame));
+}
+
+/* own_frame for a frame that was just found in the directory of this image. */
+static inline BindingsFrameIndexEntry *bindings_frame_index_own(
+        Bindings *bindings, const BindingsFrameIndexEntry *found) {
+    return bindings_frame_index_owns(bindings->frame_index, found)
+        ? (BindingsFrameIndexEntry *)found
+        : bindings_frame_index_own_frame(bindings, found->epoch);
+}
 
 bool bindings_frame_index_ensure_presentation_slot(
         Bindings *bindings, BindingsFrameRef ref, uint32_t slot,
@@ -203,7 +248,7 @@ bool bindings_frame_index_write_slot_ref(
  * reacquires the entry by its generational identity. The focus never escapes
  * to a continuation or a captured image. */
 bool bindings_frame_index_write_resolved_slot(
-        Bindings *bindings, BindingsFrameIndexEntry *frame, uint32_t slot,
+        Bindings *bindings, const BindingsFrameIndexEntry *frame, uint32_t slot,
         BindingValue value, uint64_t *version_out,
         bool *authority_moved_out);
 
@@ -271,42 +316,50 @@ bool bindings_builder_restore_frame_registrations(
 void bindings_builder_discard_frame_registration_history(
         BindingsBuilder *bb, bool release_storage);
 
-static inline uint32_t bindings_frame_table_home(
+/* The frame at the place of a handle, or NULL. A node does not show which
+ * handles lie outside, so the frame can have another one. */
+static inline const BindingsFrameIndexEntry *bindings_frame_index_at(
         const BindingsFrameIndex *index, uint32_t handle) {
-    return (handle * UINT32_C(0x9E3779B1)) >> index->handle_table_shift;
-}
-
-/* The entry holding `handle`, or NULL.  Linear probing over a table kept at
- * most half full, so the expected probe length is below two. */
-static inline BindingsFrameIndexEntry *bindings_frame_table_lookup(
-        const BindingsFrameIndex *index, uint32_t handle) {
-    if (!index->handle_table)
+    const BindingsFrameNode *node = index->root;
+    if (!node)
         return NULL;
-    uint32_t mask = index->handle_table_mask;
-    uint32_t slot = bindings_frame_table_home(index, handle);
-    for (;;) {
-        BindingsFrameIndexEntry *entry = index->handle_table[slot];
-        if (!entry)
+    for (uint32_t shift; (shift = node->shift);) {
+        node = node->child[(handle >> shift) & (BINDINGS_FRAME_NODE_WIDTH - 1u)].node;
+        if (!node)
             return NULL;
-        if (cetta_frame_handle(entry->epoch) == handle)
-            return entry;
-        slot = (slot + 1u) & mask;
     }
+    return node->child[handle & (BINDINGS_FRAME_NODE_WIDTH - 1u)].frame;
 }
 
-static inline BindingsFrameIndexEntry *bindings_frame_index_find_ref(
-        BindingsFrameIndex *index, BindingsFrameRef ref) {
+/* The frame that has this handle, in any generation, or NULL. */
+static inline const BindingsFrameIndexEntry *bindings_frame_index_find_handle(
+        const BindingsFrameIndex *index, uint32_t handle) {
+    const BindingsFrameIndexEntry *entry = bindings_frame_index_at(index, handle);
+    return entry && cetta_frame_handle(entry->epoch) == handle ? entry : NULL;
+}
+
+/* The frame with the least handle from `handle` on, or NULL. It enumerates a
+ * directory by handles, also while the loop changes frames. */
+const BindingsFrameIndexEntry *bindings_frame_index_from(
+        const BindingsFrameIndex *index, uint32_t handle);
+
+static inline uint32_t bindings_frame_after(const BindingsFrameIndexEntry *frame) {
+    return cetta_frame_handle(frame->epoch) + 1u;
+}
+
+/* All frames of a directory that does not change meanwhile. */
+#define BINDINGS_EACH_FRAME(frame, index)                                                \
+    for (const BindingsFrameIndexEntry *frame = bindings_frame_index_from(index, 0u); frame; \
+         frame = bindings_frame_index_from(index, bindings_frame_after(frame)))
+
+static inline const BindingsFrameIndexEntry *bindings_frame_index_find_ref(
+        const BindingsFrameIndex *index, BindingsFrameRef ref) {
     if (!index || !bindings_frame_ref_is_valid(ref))
         return NULL;
-    BindingsFrameIndexEntry *entry = bindings_frame_table_lookup(
+    const BindingsFrameIndexEntry *entry = bindings_frame_index_at(
         index, cetta_frame_handle(ref.identity));
     return entry && cetta_frame_identity_eq(entry->epoch, ref.identity)
         ? entry : NULL;
-}
-
-static inline const BindingsFrameIndexEntry *bindings_frame_index_find_ref_const(
-        const BindingsFrameIndex *index, BindingsFrameRef ref) {
-    return bindings_frame_index_find_ref((BindingsFrameIndex *)index, ref);
 }
 
 static inline BindingsFrameRef bindings_frame_ref_from_entry(
@@ -314,20 +367,14 @@ static inline BindingsFrameRef bindings_frame_ref_from_entry(
         const BindingsFrameIndexEntry *entry) {
     BindingsFrameRef ref = {
         .identity = entry ? entry->epoch : CETTA_FRAME_IDENTITY_NONE};
-    return bindings_frame_index_find_ref_const(index, ref) == entry
+    return bindings_frame_index_find_ref(index, ref) == entry
         ? ref : (BindingsFrameRef){0};
 }
 
-static inline BindingsFrameIndexEntry *bindings_frame_index_find_frame(
-        BindingsFrameIndex *index, CettaFrameIdentity identity) {
+static inline const BindingsFrameIndexEntry *bindings_frame_index_find_frame(
+        const BindingsFrameIndex *index, CettaFrameIdentity identity) {
     return bindings_frame_index_find_ref(index,
         (BindingsFrameRef){.identity = identity});
-}
-
-static inline const BindingsFrameIndexEntry *bindings_frame_index_find_frame_const(
-        const BindingsFrameIndex *index, CettaFrameIdentity epoch) {
-    return bindings_frame_index_find_frame(
-        (BindingsFrameIndex *)index, epoch);
 }
 
 static inline VarId bindings_frame_slot_source_id(const BindingsFrameIndexEntry *frame,
@@ -413,7 +460,7 @@ static inline bool bindings_frame_index_find_coordinate(
     if (cetta_frame_identity_is_none(epoch))
         return false;
     const BindingsFrameIndexEntry *frame =
-        bindings_frame_index_find_frame_const(
+        bindings_frame_index_find_frame(
             bindings->frame_index, epoch);
     if (!frame)
         return false;
@@ -456,7 +503,7 @@ static inline bool bindings_frame_index_owns_id(
 static inline bool bindings_frame_index_epoch_complete(
         const Bindings *bindings, CettaFrameIdentity epoch) {
     const BindingsFrameIndexEntry *frame = bindings
-        ? bindings_frame_index_find_frame_const(
+        ? bindings_frame_index_find_frame(
               bindings->frame_index, epoch)
         : NULL;
     return frame && frame->schema_complete;

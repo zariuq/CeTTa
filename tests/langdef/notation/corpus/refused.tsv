@@ -1,14 +1,18 @@
 # What the corpus has to refuse: page, theory, rule, reason. Without a rule it is the whole theory, and the theory has no
 # name if its page has one entry. A rule is refused if a constructor of its page is written like a bare collection of it,
 # or if the collection stands for several constructors, which no notation says.
-# The text grammars of MgSyntax and MmuSyntax repeat anonymous productions, which collide as constructors.
 gslt/module/MeTTaToMegalodon.module	ComposeOver		a theory applied to another number of arguments than it takes
-langdef/megalodon/MgSyntax.module			a join of declarations that collide
-langdef/mm0/MmuSyntax.module			a join of declarations that collide
+langdef/definitions/Relay.module	Contexts		a theory applied to another number of arguments than it takes
+langdef/definitions/Relay.module	Evaluation		a theory applied to another number of arguments than it takes
+langdef/definitions/Relay.module	Guest		a theory applied to another number of arguments than it takes
+langdef/definitions/Relay.module	Policies		a theory applied to another number of arguments than it takes
+langdef/definitions/Relay.module	ReplayChecks		a theory applied to another number of arguments than it takes
+langdef/definitions/Relay.module	Tables		a theory applied to another number of arguments than it takes
 tests/langdef/notation/constants.module	Twice		repeated declaration
 tests/langdef/notation/constants.module	TwoSorts		a join of declarations that collide
 tests/langdef/notation/plain_names.module	Undeclared		a name without a declaration is written like a constructor
 tests/langdef/notation/unclosed.module			the module does not parse
+tests/oslf/Dependencies.module			a substitution replaces the bound variable #0 of its body
 tests/tcalc/collection_alternatives.module	Choices	Remainder	a collection that stands for several constructors
 tests/tcalc/collection_alternatives.module	Choices	Select	a collection that stands for several constructors
 tests/tcalc/collection_alternatives.module	Choices	Under	a collection that stands for several constructors

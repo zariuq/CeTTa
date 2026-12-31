@@ -184,10 +184,11 @@ static bool layer_charge(Layer *l, CeTree *row) {
     if (!resource_side(l,r,cost->left,true,&take) || !resource_side(l,r,cost->right,false,&leave) ||
         take!=1 || leave!=1) return false;
     for (size_t i=0;cost->conditions && i<cost->conditions->len;++i) {
-        CeTree *p=child(cost->conditions,i);
+        CeTree *p=read_signs(o,&l->base,child(cost->conditions,i));
+        if (!p) return false;
         size_t used=0;
-        if (tag(o,p,"PrQuery") || tag(o,p,"PrNamedQuery")) {
-            CeTree *args=child(p,1);
+        if (tag(o,p,"PrQuery") || tag(o,p,"PrNamedQuery") || tag(o,p,"PrAbsent")) {
+            CeTree *args=child(p,p->len-1);
             for (size_t j=0;j<args->len;++j)
                 if (!resource_side(l,r,child(child(args,j),0),true,&used)) return false;
         } else if (tag(o,p,"PrFresh")) {

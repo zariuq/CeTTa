@@ -24,12 +24,12 @@ extern "C" {
 typedef struct {
     uint16_t read_regs, written_regs;        /* v0..v11 read and written */
     uint16_t read_regions, written_regions;  /* declared regions accessed */
-    uint32_t fund_points;                    /* FUND statements and funded loops */
+    uint32_t fund_points;                    /* FUND statements and funded loop entry sites */
     uint64_t max_receipt;                    /* a bound on what one run can pay, exact over
                                                 the program's paths, UINT64_MAX when it does
                                                 not fit */
-    bool max_receipt_fits;                   /* there is a bound and it fits in 64 bits: not so
-                                                with a funded loop; only then does an
+    bool max_receipt_fits;                   /* a static bound exists (no funded loop) and fits;
+                                                only then does an
                                                 allowance of R + max_receipt (as naturals)
                                                 certify that the run cannot run out */
 } TcIsaAdmission;

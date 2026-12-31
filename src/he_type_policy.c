@@ -1715,10 +1715,22 @@ static HeTypeApplicability he_type_call_given(
 static HeTypeApplicability he_type_call_solved(
     Arena *arena, Atom *expression, Atom *signature, Atom *expected_result,
     bool dependent, const HeTypeApplicationServices *services,
-    HeTypeErrors *errors, HeTypeContracts *contracts) {
+    HeTypeErrors *errors, HeTypeContracts *contracts,
+    bool want_errors, uint32_t errors_before, bool *replaced_errors) {
+    if (replaced_errors)
+        *replaced_errors = false;
     Atom **types = NULL;
-    uint32_t count = services->call_types(services->context, arena, expression,
-                                          signature, &types);
+    Atom **solved_errors = NULL;
+    uint32_t solved_error_count = 0u;
+    uint32_t count = services->call_types(
+        services->context, arena, expression, signature, &types,
+        want_errors ? &solved_errors : NULL,
+        want_errors ? &solved_error_count : NULL);
+    if (count == HE_TYPES_UNREAD) {
+        free(solved_errors);
+        free(types);
+        return HE_TYPE_APPLICATION_INCOMPLETE;
+    }
     HeTypeApplicability result = HE_TYPE_INAPPLICABLE;
     for (uint32_t t = 0u; t < count && result == HE_TYPE_INAPPLICABLE; t++) {
         /* The signature's own variables, bound as the typing binds them. */
@@ -1730,6 +1742,19 @@ static HeTypeApplicability he_type_call_solved(
                                         &initial, NULL);
         bindings_free(&initial);
     }
+    if (result == HE_TYPE_INAPPLICABLE && count == 0u && want_errors && errors &&
+        solved_error_count > 0u) {
+        errors->len = errors_before;
+        for (uint32_t e = 0u; e < solved_error_count; e++) {
+            if (!he_type_errors_push(errors, solved_errors[e])) {
+                result = HE_TYPE_APPLICATION_INCOMPLETE;
+                break;
+            }
+        }
+        if (result == HE_TYPE_INAPPLICABLE && replaced_errors)
+            *replaced_errors = true;
+    }
+    free(solved_errors);
     free(types);
     return result;
 }
@@ -1781,7 +1806,8 @@ static HeTypeApplicability he_type_call_judged(
         /* A moved argument stays after the binders its type names,
          * which scope to the right. */
         HeTypeApplicability retry = he_type_call_solved(arena, expression,
-            signature, expected_result, dependent, services, errors, contracts);
+            signature, expected_result, dependent, services, errors, contracts,
+            true, errors_before, NULL);
         if (retry == HE_TYPE_APPLICABLE)
             errors->len = errors_before;
         if (retry != HE_TYPE_INAPPLICABLE)
@@ -1810,6 +1836,7 @@ HeTypeApplicability he_type_call_applicable(
         arena, expression, signature, expected_result, dependent, services,
         errors, contracts, true, leading ? &cut : NULL, false,
         &open, NULL, NULL);
+    bool solved_errors_ready = false;
     if (result == HE_TYPE_INAPPLICABLE && cut) {
         HeTypeApplicability chosen = he_type_call_chosen(arena, expression,
             signature, expected_result, dependent, services, errors, contracts);
@@ -1817,10 +1844,14 @@ HeTypeApplicability he_type_call_applicable(
             return chosen;
         cut = chosen != HE_TYPE_INAPPLICABLE;
     } else if (result == HE_TYPE_INAPPLICABLE && open && services->call_types) {
+        uint32_t errors_before = errors ? errors->len : 0u;
+        bool want_errors = !services->verdict_alone && errors != NULL;
         result = he_type_call_solved(arena, expression, signature,
-            expected_result, dependent, services, errors, contracts);
+            expected_result, dependent, services, errors, contracts,
+            want_errors, errors_before, &solved_errors_ready);
     }
-    if (result != HE_TYPE_INAPPLICABLE || (services->verdict_alone && !cut))
+    if (result != HE_TYPE_INAPPLICABLE || solved_errors_ready ||
+        (services->verdict_alone && !cut))
         return result;
     return he_type_call_judged(arena, expression, signature, expected_result,
                                dependent, services, errors, contracts, cut);

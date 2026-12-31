@@ -235,7 +235,7 @@ def selectors(cmd, folder):
                 forged["assuming"] = change
             run(cmd, "--replay", stage, claim, "-", data=json.dumps(forged), ok=False)
     assert "assuming" not in ask(cmd, edited, "(law Compliance valid)", "refuted")
-    assert "refused" in run(cmd, "--ask", str(edited)+"#Stated", "(models Group)", ok=False)
+    assert "at byte" in run(cmd, "--ask", str(edited)+"#Stated", "(models Group)", ok=False)
     print("A common member, a named selector, an assumed law and a checked model have distinct answers")
 
 

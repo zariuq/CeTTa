@@ -26,7 +26,8 @@ refuses everything fails.  The fixed programs compile at their first run
 too.  By default a program is compiled once its register code has spent
 what a compile costs; last, that rule itself: a short recursion and a step
 entered many times that makes no call of its own are never compiled, a long
-recursion is, and each answers as its register code does.
+recursion is, and many short recursions on one program earn the same
+opportunity. Each answers as its register code does.
 
 usage: check_prepared_pure_native.py CETTA [--programs N] [--seed S] [--borrowed-entry] [--scalar-slots]"""
 import argparse
@@ -39,7 +40,7 @@ import sys
 import tempfile
 
 # Random programs are run side by side; each is its own two processes.
-WORKERS = min(6, os.cpu_count() or 1)
+WORKERS = int(os.environ.get("CETTA_SUITE_FIXTURE_JOBS") or min(6, os.cpu_count() or 1))
 # Seconds after which a run counts as hanging; the answers decide the test.
 HANGS = 600
 EDGES = ["0", "1", "-1", "2", "7", "-13", "100",
@@ -239,8 +240,17 @@ SUM = "(= (ordinary-sum $n) (if (<= $n 0) 0 (+ $n (ordinary-sum (- $n 1)))))\n"
 STEP = "(= (fold-step $x $acc) (+ $acc $x))\n"
 TIERED = [
     ("short-recursion", "petta", SUM + "!(ordinary-sum 100)\n!(ordinary-sum 0)\n", False),
+    # Each call makes 30 inner calls and 30 returns. No single invocation
+    # reaches a second poll. Credit is spent at the next entry.
+    ("below-threshold", "he", SUM + "!(ordinary-sum 30)\n" * 18, False),
+    ("repeated-short-he", "he", SUM + "!(ordinary-sum 30)\n" * 19, True),
+    ("repeated-short-petta", "petta", SUM + "!(ordinary-sum 30)\n" * 19, True),
     ("long-recursion", "petta", SUM + "!(ordinary-sum 20000)\n", True),
     ("long-recursion-he", "he", SUM + "!(ordinary-sum 20000)\n", True),
+    # A sum that is still to be made is both operands of the remainder.
+    ("remainder-by-itself", "petta",
+     "(= (rest $n $s) (if (== $n 0) $s"
+     " (let $m (+ $n 3) (rest (- $n 1) (+ $s (% $m $m))))))\n!(rest 20000 0)\n", True),
     ("step-entered-often", "petta",
      STEP + "!(foldl fold-step (" + " ".join(str(i) for i in range(1, 3001)) + ") 0)\n", False),
 ]
@@ -276,6 +286,58 @@ TYPED = [
 """, "(MkBox 4)\n(MkBox 5)\n(MkBox 6)\n()\n(MkBox 8)\n()\n"),
 ]
 
+# Each case must try the optimizer, then allow ordinary calls between
+# attempts. A declined input cannot decide another call's result.
+RETRY_CASES = [
+    ("he", """(: Wrap (-> Number Boxed))
+(= (wrap $n $x) (if (== $n 0) (Wrap $x) (wrap (- $n 1) $x)))
+!(collapse (wrap 1800 5))
+!(collapse (wrap 50 True))
+!(collapse (wrap 50 1))
+!(collapse (wrap 50 2))
+""", "a constructor's arguments are outside its declared type"),
+    ("petta", """(= (inc $x) (+ $x 1))
+(= (apply-one $f $x) ($f $x))
+(= (sum-many $n $a)
+   (if (<= $n 0) $a (sum-many (- $n 1) (+ $a (apply-one inc 1)))))
+!(sum-many 65 0)
+!(apply-one Box 42)
+""", "a bound head is not data"),
+    ("relay", """(= (speak $x) (repr $x))
+(= (repeat $n)
+   (if (<= $n 0) 7 (let $s (speak $n) (repeat (- $n 1)))))
+!(repeat 65)
+""", "equation body is outside the pure machine fragment"),
+]
+
+# Lowering a binding changes both the register program and its native
+# image. Check concrete answers as well as agreement between the two.
+LET_CASES = [
+    ("receive-call", """(= (gap $x) (+ $x 7))
+(= (iter $n $a)
+   (if (<= $n 0) $a (let $b (gap $a) (iter (- $n 1) $b))))
+!(iter 2048 3)
+!(iter 0 42)
+""", (14339, 42)),
+    ("receive-branch", """(= (choose $x)
+   (let* (($y (if (> $x 0) (+ $x 2) (- $x 2))) ($z (* $y 3))) (- $z $y)))
+!(choose 19)
+!(choose -3)
+""", (42, -10)),
+    ("compare", """(= (meet $a $b) (let $a $b 42))
+!(meet 1 1)
+!(meet 1 2)
+!(meet True 1)
+!(meet (pair 2 3) (pair 2 3))
+!(meet (pair 2 3) (pair 2 4))
+""", (42, 42)),
+    ("unused", """(= (accept 0) 10)
+(= (always $x) (let $unused (accept $x) 42))
+!(always 0)
+!(always 1)
+!(always 0)
+""", (42, 42)),
+]
 PICK = """(= (pick $a $b $n) (if (<= $n 0) $a (pick $b $a (- $n 1))))
 !(pick (Left (Payload A)) (Right (Payload B)) 0)
 !(pick (Left (Payload A)) (Right (Payload B)) 1)
@@ -380,6 +442,41 @@ ANSWERED = [
 ]
 
 
+def staged_operands():
+    """Rotate a tail call's operands and read them back with repetition."""
+    lines, answers = [], []
+    for n in (1, 2, 3, 15, 16, 17, 64):
+        names = [f"$p{i}" for i in range(n)]
+        params = " ".join(names)
+        tail = " ".join(names[-1:] + names[:-1])
+        fields = " ".join(names[::-1] + names[:1])
+        lines.append(f"(= (record{n} {params}) (Report {fields}))")
+        lines.append(f"(= (shift{n} {params}) (record{n} {tail}))")
+        args = [str(i + 1) for i in range(n)]
+        lines.append(f"!(shift{n} {' '.join(args)})")
+        moved = args[-1:] + args[:-1]
+        answers.append("(Report " + " ".join(moved[::-1] + moved[:1]) + ")")
+    return "\n".join(lines) + "\n", answers
+
+
+def check_guard_delivery(cetta):
+    """A Boolean operation and a forwarded comparison both stay prepared."""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    path = os.path.join(root, "benchmarks", "compiled", "guard_delivery.metta")
+    for mode in ("0", "eager"):
+        env = dict(os.environ, CETTA_PREPARED_PURE_DEBUG="1", CETTA_PREPARED_PURE_NATIVE=mode)
+        result = subprocess.run([cetta, "--lang", "he", path], env=env,
+                                capture_output=True, text=True, timeout=HANGS)
+        if (result.returncode or result.stdout != "[100003]\n[100007]\n"
+                or "the HE marks of its answers are not decided" in result.stderr
+                or "runtime decline" in result.stderr
+                or result.stderr.count("bodies lowered to register code") < 2
+                or (mode == "eager" and "register code lowered to native code" not in result.stderr)):
+            print(f"FAIL: HE Boolean delivery ({mode}): {result.stdout!r} {result.stderr[:300]!r}")
+            return False
+    return True
+
+
 def run(cetta, path, lang, native, extra=(), scalar_slots=None):
     env = dict(os.environ)
     env["CETTA_PREPARED_PURE_DEBUG"] = "1"
@@ -426,6 +523,8 @@ def main():
     parser.add_argument("--scalar-slots", action="store_true",
                         help="compare boxed and unboxed execution in a scalar-slot build")
     args = parser.parse_args()
+    if not check_guard_delivery(args.cetta):
+        return 1
     rng = random.Random(args.seed)
     lowered = {"he": 0, "petta": 0, "relay": 0, "terms": 0}
     with tempfile.TemporaryDirectory() as work:
@@ -443,6 +542,46 @@ def main():
                     print(difference)
                     return 1
                 lowered["terms" if index % 2 == 1 else lang] += images
+        # A two-operand instruction and a call wider than the inline
+        # staging area both read all their inputs before reusing a slot.
+        source, answers = staged_operands()
+        path = os.path.join(work, "operands.metta")
+        with open(path, "w") as handle:
+            handle.write(source)
+        for lang in ("he", "petta", "relay"):
+            expected = "".join(f"{v}\n" if lang == "petta" else f"[{v}]\n"
+                               for v in answers)
+            for mode in ("0", "eager"):
+                env = dict(os.environ, CETTA_PREPARED_PURE_DEBUG="1",
+                           CETTA_PREPARED_PURE_NATIVE=mode)
+                result = subprocess.run([args.cetta, "--lang", lang, path], env=env,
+                                        capture_output=True, text=True, timeout=HANGS)
+                if (result.returncode or result.stdout != expected
+                        or result.stderr.count("bodies lowered to register code") < len(answers)):
+                    print(f"FAIL: operand staging ({lang}, {mode}): {result.stdout!r}")
+                    return 1
+        for name, source, values in LET_CASES:
+            path = os.path.join(work, name + ".metta")
+            with open(path, "w") as handle:
+                handle.write(source)
+            for lang in ("he", "petta", "relay"):
+                # Relay shadows a name already in scope. Its source checker
+                # leaves this case on the ordinary evaluator.
+                answers = values
+                if name == "compare" and lang == "relay":
+                    answers = (42,) * 5
+                if name == "unused" and lang != "petta":
+                    answers = (42,) * 3
+                expected = "".join(f"{n}\n" if lang == "petta" else f"[{n}]\n"
+                                   for n in answers)
+                native = run(args.cetta, path, lang, True)
+                reference = run(args.cetta, path, lang, False)
+                required = name != "compare" or lang != "relay"
+                if (native[:2] != (0, expected) or native[:2] != reference[:2]
+                        or (required and not native[2])):
+                    print(f"FAIL: let {name} ({lang}): expected {expected!r}, "
+                          f"register {reference!r}, native {native!r}")
+                    return 1
         for index, source in enumerate(ANSWERED):
             path = os.path.join(work, "answered%d.metta" % index)
             with open(path, "w") as handle:
@@ -558,7 +697,7 @@ def main():
                     if ((auto.returncode, auto.stdout) != reference[:2]
                             or auto.stderr.count(expected) != 1
                             or "register: unboxed tail steps " not in auto.stderr
-                            or "a compile's worth of turns spent" in auto.stderr):
+                            or "native: restarting root" in auto.stderr):
                         print(f"FAIL: {name} (--lang {lang}): reached native handoff")
                         print(f"--- boxed\n{reference[1]}--- automatic\n{auto.stdout}")
                         print(auto.stderr)
@@ -576,6 +715,28 @@ def main():
             print("FAIL: no %s program was lowered to native code" % kind)
             return 1
     with tempfile.TemporaryDirectory(prefix="cetta-native-tier-") as work:
+        for lang, source, refusal in RETRY_CASES:
+            path = os.path.join(work, "retry-" + lang + ".metta")
+            with open(path, "w") as handle:
+                handle.write(source)
+            env = dict(os.environ, CETTA_PREPARED_PURE_DEBUG="1",
+                       CETTA_PREPARED_PURE_NATIVE="by-work")
+            command = [args.cetta, "--lang", lang, path]
+            auto = subprocess.run(command, env=env, capture_output=True,
+                                  text=True, timeout=HANGS)
+            env["CETTA_PREPARED_PURE_REFERENCE"] = "1"
+            ordinary = subprocess.run(command, env=env, capture_output=True,
+                                      text=True, timeout=HANGS)
+            attempts = auto.stderr.count(refusal)
+            if (auto.returncode or ordinary.returncode or not ordinary.stdout
+                    or auto.stdout != ordinary.stdout or not 1 <= attempts <= 24):
+                print(f"FAIL: retry ({lang}): {attempts} refusals, "
+                      f"ordinary {ordinary.stdout!r}, automatic {auto.stdout!r}")
+                return 1
+            if lang == "he" and ("outside the native fragment" not in auto.stderr
+                                 or "native: restarting root" in auto.stderr):
+                print("FAIL: HE should resume the current frame on compiler refusal")
+                return 1
         for name, lang, source, compiled in TIERED:
             path = os.path.join(work, name + ".metta")
             with open(path, "w") as handle:
@@ -594,7 +755,8 @@ def main():
                 return 1
     print("PASS: %d random programs answer alike natively and on the register code "
           "(lowered to native code: integers %d in HE, %d in PeTTa, %d in Relay; terms %d); "
-          "short runs stay on the register code and long ones are compiled; "
+          "short runs stay on the register code, long ones and repeated short ones are compiled; "
+          "plain bindings reach native code; "
           "entry transport agrees on structural observations and finite fuel"
           % (args.programs, lowered["he"], lowered["petta"], lowered["relay"], lowered["terms"]))
     return 0

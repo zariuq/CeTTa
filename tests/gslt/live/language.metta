@@ -22,7 +22,7 @@
 !(let $atoms (parse (str:join "" ("(" (program) ")"))) (println! (atoms (add-all $atoms))))
 !(let* (($definition (gslt:definition-of "tests/gslt/petta/Programs.module" "Exchanged" LNil)) ($done (gslt:define &file (gslt:unfolded-program $definition (program))))) (println! (file $done)))
 (: both (-> Atom %Undefined%))
-(= (both $question) (let* (($a (sorted (collapse (metta $question %Undefined% &file)))) ($b (values &k exchanged $question))) (println! ((if (== $a $b) the-same DIFFERENT) $question $a $b))))
+(= (both $question) (let* (($a (sorted (collapse (evalc $question &file)))) ($b (values &k exchanged $question))) (println! ((if (== $a $b) the-same DIFFERENT) $question $a $b))))
 !(both (len (Cons 1 (Cons 2 Nil))))
 !(both (choose 1))
 !(both (coin))

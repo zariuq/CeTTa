@@ -223,7 +223,9 @@ def main():
             if dialect != "prime":
                 types = work / f"{dialect}-types.metta"
                 text = (ROOT / "tests/support/act_space_types.metta").read_text()
-                types.write_text(text if dialect == "petta" else text.replace("(library act)", "act"))
+                # HE evaluates at a type, and answers a refused call with the error.
+                types.write_text(text if dialect == "petta" else text.replace("(library act)", "act")
+                                 .replace('(evalc (g "s") $space)', '(metta (g "s") %Undefined% $space)'))
                 typed = subprocess.run([
                     str(cetta), "--lang", dialect, "-e", f'!(import! &self "{types}")', "-e",
                     f'!(act-test:declared "{types}.cact")'], cwd=ROOT, env=env,

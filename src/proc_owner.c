@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "proc_owner.h"
+#include "thread_signals.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -114,13 +115,7 @@ CettaProcOwner *cetta_proc_owner_new(int wake_fd) {
     if (pipe2(owner->commands, O_NONBLOCK | O_CLOEXEC)) {
         pthread_mutex_destroy(&owner->lock); free(owner); return NULL;
     }
-    sigset_t blocked, previous;
-    sigfillset(&blocked);
-    int mask_error = pthread_sigmask(SIG_SETMASK, &blocked, &previous);
-    int start_error = mask_error ? mask_error
-        : pthread_create(&owner->thread, NULL, supervise, owner);
-    if (!mask_error) (void)pthread_sigmask(SIG_SETMASK, &previous, NULL);
-    if (start_error) {
+    if (cetta_thread_create(&owner->thread, NULL, supervise, owner)) {
         close(owner->commands[0]); close(owner->commands[1]);
         pthread_mutex_destroy(&owner->lock); free(owner); return NULL;
     }

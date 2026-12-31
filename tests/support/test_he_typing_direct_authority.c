@@ -122,9 +122,10 @@ static void test_he_type_policy_component(Arena *arena) {
     assert(!he_type_refine(atom_expr2(arena, atom_symbol(arena, "Box"), top),
                           atom_expr2(arena, atom_symbol(arena, "Box"), number),
                           &bindings, arena));
-    assert(!he_type_refine(atom_expr2(arena, atom_symbol(arena, "Box"), undefined),
-                          atom_expr2(arena, atom_symbol(arena, "Box"), number),
-                          &bindings, arena));
+    /* Inside a type Atom is a name, and %Undefined% leaves its place open. */
+    assert(he_type_refine(atom_expr2(arena, atom_symbol(arena, "Box"), undefined),
+                         atom_expr2(arena, atom_symbol(arena, "Box"), number),
+                         &bindings, arena));
     assert(!match_types(top, number, &bindings, arena));
     assert(he_type_refine(number, variable, &bindings, arena));
     assert(atom_eq(bindings_apply_if_vars(&bindings, arena, variable), number));
@@ -415,12 +416,13 @@ static uint32_t tuple_types(void *context, Atom *subject, Atom ***types) {
 }
 
 static uint32_t tuple_solve(void *context, Arena *arena, Atom *call,
-                            Atom *signature, Atom ***types) {
+                            Atom *signature, Atom ***types,
+                            Atom ***errors, uint32_t *error_count) {
     TupleInference *inference = context;
     ++inference->solves;
     bool limited = false;
     uint32_t count = space_he_call_types(inference->space, arena, call, signature,
-                                         types, &limited);
+                                         types, &limited, errors, error_count);
     return limited ? HE_TYPES_UNREAD : count;
 }
 

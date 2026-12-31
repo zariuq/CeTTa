@@ -237,8 +237,8 @@ def pool(cmd, folder):
         program = run(cmd, "--transform", layer, facts, provider)
         proof.write_text(program + f"(check-proof {edge})\n")
         assert run(cmd[:1], "--lang", "tcalc", proof).startswith("(proof invalid-witness ")
-    assert "refused" in run(cmd, "--ntt", layer, "via=FreshAtom:PNew", facts, ok=False)
-    assert "refused" in run(cmd, "--ntt", layer, "via=FreshAtom:PDrop", facts, ok=False)
+    assert "at byte" in run(cmd, "--ntt", layer, "via=FreshAtom:PNew", facts, ok=False)
+    assert "at byte" in run(cmd, "--ntt", layer, "via=FreshAtom:PDrop", facts, ok=False)
     # A caller uses its own import aliases. A look-alike declaration
     # from another file does not establish a transport of the interface.
     original = layer.read_text()
@@ -291,7 +291,7 @@ def closures(cmd, folder):
                     "closed Permit Deny\n(Deny Bob)", "closed Permit Deny\nclosed Permit Again",
                     "closed Permit Permit", "(Permit (bvar 0))", "(Permit Alice)\0(Deny Bob)"]:
         table.write_text(invalid)
-        assert "refused" in run(cmd, "--ntt", src, settings, ok=False)
+        assert "at byte" in run(cmd, "--ntt", src, settings, ok=False)
     print("Relation rows distinguish an unavailable test from a closed negative test")
 
 

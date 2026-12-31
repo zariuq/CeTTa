@@ -203,6 +203,13 @@ def native(program, case, source, timeout):
     return reply['verdict']
 
 
+def declaration_count(records):
+    """Count admitted declarations, including a quotient package exactly once."""
+    kinds = {'axiom', 'def', 'thm', 'opaque', 'inductive'}
+    return sum(not kinds.isdisjoint(r) or r.get('quot', {}).get('kind') == 'type'
+               for r in records)
+
+
 def invalid_line(source, line, position):
     record = source.read_bytes().splitlines()[line - 1].decode()
     return f'(Invalid {position} {json.dumps(record, ensure_ascii=False)})'.encode()
@@ -232,11 +239,7 @@ def authored(program, source, timeout, root, work, *, policy='open'):
         # An invalid result must name the final theorem or definition and replay at that record.
         lines = source.read_bytes().splitlines()
         records = [json.loads(line) for line in lines]
-        # The quotient package is installed once by its type record.
-        # Its three companion records only confirm stored signatures.
-        kinds = {'axiom', 'def', 'thm', 'opaque', 'inductive'}
-        position = sum(bool(kinds.intersection(r)) or r.get('quot', {}).get('kind') == 'type'
-                       for r in records[:-1])
+        position = declaration_count(records[:-1])
         if {'thm', 'def'}.intersection(records[-1]) and last == [invalid_line(source, len(lines), position)]:
             witness = source.with_suffix('.witness')
             witness.write_bytes(producer.stdout)

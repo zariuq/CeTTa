@@ -115,7 +115,7 @@ static bool concurrency(Pl *p, const PlCall *call) {
 #endif
     int64_t next;
     if (!meet(p, call->args[0], pl_integer_atom(p, current)) ||
-        !pl_int_argument(p, call->args[1], &next))
+        !pl_system_int(p, call->args[1], &next))
         return false;
 #ifdef __linux__
     if (current != next) {

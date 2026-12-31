@@ -1,0 +1,13 @@
+true
+(hit 1)
+(hit 6000)
+none
+((hit 3) (hit 4000) none)
+true
+6005
+12000
+true
+3007
+true
+((hit 5))
+(a b)

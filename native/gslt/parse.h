@@ -8,6 +8,17 @@
  * and releases both, including on failure. The prepared grammar can
  * read any number of sources. */
 bool cetta_gslt_grammar(CeGrammar *grammar, CeArena *arena, CeError *error);
+/* Also check bytes in comments and in deferred notation blocks. */
+bool cetta_gslt_source_text(CeText source, CeError *error);
+
+/* A declaration can extend the notation of subsequent clauses. Their
+ * fixed productions come from exactly the same module grammar. */
+bool cetta_gslt_extended_grammar(CeGrammar *grammar, CeArena *arena,
+                                 const char *productions, CeError *error);
+bool cetta_gslt_clause_forest(CeGrammar *grammar, CeText text, const char *category,
+                              CeTokens *tokens, CeForest *forest, CeError *error);
+bool cetta_gslt_fragment(CeGrammar *grammar, CeArena *arena, CeText text,
+                         const char *category, CeTree **root, CeError *error);
 
 /* Use tokens in this grammar's alphabet. Both the standalone lexer
  * and the host's Unicode scanner can supply them. The packed forest

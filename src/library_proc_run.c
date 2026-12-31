@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include "deep_call.h"
 #include "shared_transition.h"
 #include "library_proc_run.h"
 #include "eval.h"
@@ -492,12 +493,12 @@ CettaProcChild *cetta_proc_start(Atom *arguments, const char *cwd, Atom *environ
     int mask_error = pthread_sigmask(SIG_SETMASK, &blocked, &previous);
     if (mask_error) { errno = mask_error; goto failed; }
     /* The request outlives this call: its child dies with the engine only
-     * when the main thread, whose end is the engine's, forks it. */
+     * when a thread whose end is the engine's forks it. */
+    bool whole = cetta_program_thread();
 #ifdef SYS_gettid
-    pid_t parent = (pid_t)syscall(SYS_gettid) == getpid() ? getpid() : 0;
-#else
-    pid_t parent = 0;
+    whole = whole || (pid_t)syscall(SYS_gettid) == getpid();
 #endif
+    pid_t parent = whole ? getpid() : 0;
     child->pid = fork();
     if (!child->pid) child_start(program, argv, inherit ? environ : envp, cwd, output, errors, report[1], parent);
     int fork_error = errno;

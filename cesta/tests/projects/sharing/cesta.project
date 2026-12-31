@@ -1,0 +1,4 @@
+(cesta project/1 (out "out")
+      (profile hosted (flags "-std=c11" "-O2" "-g0" "-Wall" "-Werror"))
+      (target first (profile hosted) (kind archive) (sources "common.c"))
+      (target second (profile hosted) (kind archive) (sources "common.c")))

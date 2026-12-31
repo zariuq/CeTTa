@@ -93,6 +93,46 @@ static CettaGsltTermViewStatusV1 observe_pivot_argument(
     return CETTA_GSLT_TERM_VIEW_OK_V1;
 }
 
+static void test_automatic_selection(
+        Arena *arena, Space *space,
+        CettaMatchDecisionSemanticIdentity semantics) {
+    /* Neither coordinate identifies the occurrence alone. The traversal
+     * must retain both copies even when their source references are not
+     * in numeric order. A deferred field cannot exclude a sibling. */
+    CettaMatchDecisionEquation grid[] = {
+        {parse_one(arena, "(pick red cold)"), 90u},
+        {parse_one(arena, "(pick blue cold)"), 70u},
+        {parse_one(arena, "(pick red warm)"), 50u},
+        {parse_one(arena, "(pick blue warm)"), 30u},
+        {parse_one(arena, "(pick red cold)"), 10u},
+    };
+    CettaMatchDecision *decision = cetta_match_decision_compile(
+        space_read_token(space), semantics, grid, 5u, CETTA_MATCH_DECISION_AUTO,
+        0u, (CettaMatchDecisionRealization){0}, NULL, NULL);
+    assert(decision);
+    Atom *call = parse_one(arena, "(pick red cold)");
+    const uint32_t both[] = {90u, 10u};
+    const uint32_t first[] = {90u, 50u, 10u};
+    const uint32_t all[] = {90u, 70u, 50u, 30u, 10u};
+    expect_part_refs(decision, space, call, semantics, UINT64_MAX, both, 2u);
+    expect_part_refs(decision, space, call, semantics, 1u, first, 3u);
+    expect_part_refs(decision, space, call, semantics, 0u, all, 5u);
+    CettaMatchDecisionStats stats = {0};
+    cetta_match_decision_stats(decision, &stats);
+    assert(stats.code_tree_node_visits > 0u);
+    cetta_match_decision_free(decision);
+
+    /* With unique first keys a single observation is enough. */
+    decision = cetta_match_decision_compile(
+        space_read_token(space), semantics, grid, 2u, CETTA_MATCH_DECISION_AUTO,
+        0u, (CettaMatchDecisionRealization){0}, NULL, NULL);
+    assert(decision);
+    expect_part_refs(decision, space, call, semantics, UINT64_MAX, both, 1u);
+    cetta_match_decision_stats(decision, &stats);
+    assert(stats.code_tree_node_visits == 0u);
+    cetta_match_decision_free(decision);
+}
+
 static void test_pivot_observation_demand(
         Arena *arena, Space *space,
         CettaMatchDecisionSemanticIdentity semantics) {
@@ -348,13 +388,20 @@ static void test_contextual_cursor_worlds(
         cetta_match_decision_free(decision);
     }
 
-    /* A shared payload does not transfer a borrowed directory pointer. */
-    BindingsBuilder fork;
+    /* A scope names a frame, not a place in one directory. A fork answers
+     * from its own frame of that name, and who has no such frame defers. */
+    BindingsBuilder fork, stranger;
     assert(bindings_builder_init(&fork, &builder.current));
     assert(bindings_builder_register_contextual_frame(&fork, &ids[2], 1u, scopes[3]));
     BindingsTermCursorContextV1 foreign = {&fork.current, NULL};
     assert(bindings_resolve_scoped_term_cursor_v1(&foreign, child, &leaf) ==
+        CETTA_GSLT_TERM_VIEW_OK_V1);
+    assert(atom_eq(leaf.source, a) && !leaf.scope);
+    assert(bindings_builder_init(&stranger, NULL));
+    foreign.bindings = &stranger.current;
+    assert(bindings_resolve_scoped_term_cursor_v1(&foreign, child, &leaf) ==
         CETTA_GSLT_TERM_VIEW_DEFER_V1);
+    bindings_builder_free(&stranger);
     CettaMatchDecision *decision = cetta_match_decision_compile(
         space_read_token(space), semantics, equations, 3u,
         CETTA_MATCH_DECISION_DEEP, 0u,
@@ -366,6 +413,13 @@ static void test_contextual_cursor_worlds(
     bindings_builder_rollback(&builder, mark);
     context.bindings = &builder.current;
     expect_cursor_refs(decision, space, semantics, &query, open, 3u);
+    assert(bindings_resolve_scoped_term_cursor_v1(&context, child, &leaf) ==
+        CETTA_GSLT_TERM_VIEW_OK_V1);
+    assert(leaf.source == y && leaf.scope == child.scope);
+    foreign.bindings = &fork.current;
+    assert(bindings_resolve_scoped_term_cursor_v1(&foreign, child, &leaf) ==
+        CETTA_GSLT_TERM_VIEW_OK_V1);
+    assert(atom_eq(leaf.source, a) && !leaf.scope);
     bindings_builder_free(&builder);
     context.bindings = &fork.current;
     expect_cursor_refs(decision, space, semantics, &query, selected, 2u);
@@ -713,6 +767,7 @@ int main(void) {
     test_scoped_cursors(&persistent, &space, semantic_identity, false);
     test_scoped_cursors(&persistent, &space, semantic_identity, true);
     test_bound_constructor_prefix(&persistent, &space, semantic_identity);
+    test_automatic_selection(&persistent, &space, semantic_identity);
     test_pivot_observation_demand(&persistent, &space, semantic_identity);
 
     CettaMatchDecision *linear = cetta_match_decision_compile(

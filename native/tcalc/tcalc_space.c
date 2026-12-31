@@ -735,7 +735,7 @@ static TcStoreStatus sp_open(void *store, const TcTerms *t, TcTerm pattern, void
         TcTerm term = step == SPACE_MATCH_SCAN_OCCURRENCE && offered.id != CETTA_ATOM_ID_NONE
                     ? sp_term(r, offered.id) : 0;
         if (!term) {
-            status = TC_STORE_INVALIDATED;
+            status = step == SPACE_MATCH_SCAN_CAPACITY ? TC_STORE_NO_MEMORY : TC_STORE_INVALIDATED;
             break;
         }
         if (r->reads > c->first && r->read[r->reads-1] == term) continue;
@@ -1092,7 +1092,8 @@ static SpRun *sp_run_open(SpEnv *e, TcProgram *program, const TcInterpretation *
     r->program = program;
     r->terms = tc_program_terms(program);
     r->how = *how;
-    r->private_names = tc_private_issuance(program, how);
+    r->private_names = tc_private_issuance(program, how) && !tc_dynamic_program(program, program->atom, program->atoms) &&
+                       tc_private_atoms(r->terms, program->atom, program->atoms);
     r->engine = e->engine;
     r->budget = (RunBudget){.limit = how->budget};
     arena_init(&r->arena);

@@ -44,8 +44,29 @@ def partial_frontier(binary, search, work):
                 return budget
         raise AssertionError(f"no one-edge prefix for {tag}")
 
-    return (prefix(goal, "outgoing", end, first),
-            prefix(derivations, "derivations", forms(claims[-1])[0], forms(claims[0])[0]))
+    prefix(goal, "outgoing", end, first)
+    weighted = prefix(derivations, "derivations", forms(claims[-1])[0], forms(claims[0])[0])
+
+    # A recorded Transform step and a numbered derivation have different
+    # work units. Obtain the actual one-edge cut for each reader.
+    driver = work / "one-edge.metta"
+    library = Path(__file__).resolve().parents[2] / "lib/tcalc_gslt_modal.metta"
+    driver.write_text(f'''!(import! &self {json.dumps(str(library))})
+(= (one-edge $program $i $end)
+   (if (> $i $end) none
+       (let $result (gslt:run-stage-goal $program {goal} (gslt:stage-profile $i presentation))
+         (case $result
+           ((((edge $proof) (outgoing unfinished (work $w))) (prefix $i $proof))
+            ($_ (one-edge $program (+ 1 $i) $end)))))))
+!(let* (((Ok (StageProgram $_ $_1 $program))
+           (gslt:compile-probe-stage (stage {json.dumps(str(search))} "Search") LNil))
+        (((edge $_2) (edge $_3) (outgoing complete (work $limit)))
+           (gslt:run-stage-goal $program {goal} "budget=1000,internal=presentation")))
+   (one-edge $program 1 $limit))
+''')
+    ok, (tag, budget, proof) = forms(run(binary, driver))
+    assert (ok, tag, proof[:5]) == ("true", "prefix", first[1][:5]), proof
+    return int(budget), weighted
 
 
 def stuck_states(work, batch):
@@ -254,7 +275,8 @@ def main():
     assert answers["coin"][3][1][1] == ("sorts", '"Coin"', '"Side"')
     assert answers["equation"][3][0] == "conversion"
     assert answers["different"][3] == "different-sort"
-    assert "(at 0 0 0)" in display(answers["compatible"])
+    descent = r'(1 "compatible.in.\"Next\".0") (0 "compatible.root") (0 "Beneath") (0 "Prepare")'
+    assert descent in display(answers["compatible"]), answers["compatible"]
     assert answers["rescue"][3][0] == "from-right"
 
     coin = cases["coin"][0]
@@ -291,8 +313,8 @@ def main():
         cases["cover"][0].replay(repeated),
         cases["coin"][0].replay(changed("coin", '"TossT"', '"TossH"')),
         cases["coin"][0].replay(changed("coin", '(sorts "Coin" "Side")', '"Coin"')),
-        cases["equation"][0].replay(changed("equation", '"Alias"', '"Missing"')),
-        cases["compatible"][0].replay(changed("compatible", "(at 0 0 0)", "(at 0)")),
+        cases["equation"][0].replay(changed("equation", '"reading.equality.forward.0.Alias"', '"Missing"')),
+        cases["compatible"][0].replay(changed("compatible", descent, '(0 "compatible.root") (0 "Prepare")')),
         replace(cases["compatible"][0], frames="declared").replay(
             changed("compatible", "question compatible", "question declared")),
         cases["witness"][0].replay(changed("witness", "modal yes", "modal no")),

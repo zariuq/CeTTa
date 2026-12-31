@@ -1,0 +1,275 @@
+{
+  "authority": "N1570 clause 6 and normative Annex D; source dialect is a compatibility/reference adapter, not a canonical final module format.",
+  "native_category_names": {
+    "Expr": "expression",
+    "Expr1": "assignment-expression",
+    "Expr2": "conditional-expression",
+    "Expr3": "logical-OR-expression",
+    "Expr4": "logical-AND-expression",
+    "Expr5": "inclusive-OR-expression",
+    "Expr6": "exclusive-OR-expression",
+    "Expr7": "AND-expression",
+    "Expr8": "equality-expression",
+    "Expr9": "relational-expression",
+    "Expr10": "shift-expression",
+    "Expr11": "additive-expression",
+    "Expr12": "multiplicative-expression",
+    "Expr13": "cast-expression",
+    "Expr14": "unary-expression",
+    "Expr15": "postfix-expression",
+    "Expr16": "primary-expression",
+    "GenericAssociation": "generic-association",
+    "Declaration": "declaration",
+    "DeclarationSpecifiers": "declaration-specifiers",
+    "TypeSpecifier": "type-specifier",
+    "UniqueTypeSpecifier": "type-specifier",
+    "PrimitiveTypeSpecifier": "type-specifier",
+    "StorageClass": "storage-class-specifier",
+    "StructSpecifier": "struct-or-union-specifier",
+    "StructOrUnion": "struct-or-union",
+    "StructDeclaration": "struct-declaration",
+    "SpecifierQualifiers": "specifier-qualifier-list",
+    "StructDeclarator": "struct-declarator",
+    "EnumSpecifier": "enum-specifier",
+    "Enumerator": "enumerator",
+    "TypeQualifier": "type-qualifier",
+    "FunctionSpecifier": "function-specifier",
+    "AlignmentSpecifier": "alignment-specifier",
+    "Declarator": "declarator",
+    "DirectDeclarator": "direct-declarator",
+    "Pointer": "pointer",
+    "ParameterTypeList": "parameter-type-list",
+    "Parameter": "parameter-declaration",
+    "TypeName": "type-name",
+    "AbstractDeclarator": "abstract-declarator",
+    "DirectAbstractDeclarator": "direct-abstract-declarator",
+    "Initializer": "initializer",
+    "InitializerElement": "@initializer-element",
+    "InitDeclarator": "init-declarator",
+    "Designator": "designator",
+    "StaticAssertion": "static_assert-declaration",
+    "Statement": "statement",
+    "LabeledStatement": "labeled-statement",
+    "Block": "compound-statement",
+    "BlockItem": "block-item",
+    "SelectionStatement": "selection-statement",
+    "IterationStatement": "iteration-statement",
+    "JumpStatement": "jump-statement",
+    "TranslationUnit": "translation-unit",
+    "ExternalDeclaration": "external-declaration",
+    "FunctionDefinition": "function-definition",
+    "CIdent": "identifier",
+    "CInteger": "integer-constant",
+    "CFloat": "floating-constant",
+    "CCharacter": "character-constant",
+    "CString": "@string-literal-atom"
+  },
+  "optional_categories": {
+    "Arguments": "argument-expression-list",
+    "OptionalInitDeclarators": "init-declarator-list",
+    "OptionalIdent": "identifier",
+    "OptionalStructDeclarators": "struct-declarator-list",
+    "OptionalDeclarator": "declarator",
+    "OptionalTypeQualifiers": "type-qualifier-list",
+    "OptionalIdentifiers": "identifier-list",
+    "OptionalExpression": "assignment-expression",
+    "OptionalAbstractDeclarator": "abstract-declarator",
+    "OptionalParameterTypes": "parameter-type-list",
+    "OptionalFullExpression": "expression"
+  },
+  "plain_aliases": {
+    "BoundDeclarator": "declarator",
+    "OldParameterName": "identifier"
+  },
+  "namespace_categories": {
+    "ordinary": "COrdinaryName",
+    "typedef": "CTypedefName",
+    "general": "CGeneralName",
+    "general_typedef": "CGeneralTypedefName",
+    "token": "CIdent",
+    "ordinary_marker": "<ordinary-name>",
+    "typedef_marker": "<typedef-name>"
+  },
+  "standard_list_categories": [
+    "generic-assoc-list",
+    "argument-expression-list",
+    "init-declarator-list",
+    "struct-declaration-list",
+    "struct-declarator-list",
+    "enumerator-list",
+    "type-qualifier-list",
+    "parameter-list",
+    "identifier-list",
+    "initializer-list",
+    "designator-list",
+    "block-item-list",
+    "translation-unit",
+    "declaration-list"
+  ],
+  "inline_standard_categories": [
+    "constant",
+    "enumeration-constant",
+    "generic-selection",
+    "unary-operator",
+    "assignment-operator",
+    "constant-expression",
+    "atomic-type-specifier",
+    "typedef-name",
+    "designation",
+    "expression-statement"
+  ],
+  "constraint_partitions": [
+    {
+      "standard": "declaration-specifiers",
+      "root": "DeclarationSpecifiers",
+      "unique": "UniqueTypeSpecifier",
+      "primitive": "PrimitiveTypeSpecifier",
+      "non_type": "NonTypeSpecifier",
+      "tail": "PrimitiveOrNonTypeSpecifier",
+      "native_categories": [
+        "DeclarationSpecifiers",
+        "NonTypeSpecifier",
+        "PrimitiveOrNonTypeSpecifier"
+      ],
+      "constraint": "6.7.2p2",
+      "condition": "At least one type; one unique type and no primitive type, or one-or-more primitive types and no unique type. Full primitive multiset constraints remain external."
+    },
+    {
+      "standard": "specifier-qualifier-list",
+      "root": "SpecifierQualifiers",
+      "unique": "UniqueTypeSpecifier",
+      "primitive": "PrimitiveTypeSpecifier",
+      "non_type": "TypeQualifier",
+      "tail": "PrimitiveOrQualifier",
+      "native_categories": [
+        "SpecifierQualifiers",
+        "PrimitiveOrQualifier"
+      ],
+      "constraint": "6.7.2p2",
+      "condition": "Same partial type condition with qualifiers as the only non-type specifier class."
+    }
+  ],
+  "unique_standard_type_alternatives": [
+    "void",
+    "_Bool",
+    "atomic-type-specifier",
+    "struct-or-union-specifier",
+    "enum-specifier",
+    "typedef-name"
+  ],
+  "phase6_string_lists": {
+    "clause": "6.4.5p5",
+    "condition": "A grammar use of the final string-literal token corresponds to a nonempty ordered list of raw token spellings; prefix compatibility and execution encoding are external."
+  },
+  "byte_carrier_profile": {
+    "literal_excluded_bytes": [
+      0,
+      10,
+      13
+    ],
+    "identifier_encoding": "UTF-8 and UCNs; both use Annex D.1, minus D.2 initially.",
+    "literal_ucn_scalar_ranges": [
+      [
+        36,
+        36
+      ],
+      [
+        64,
+        64
+      ],
+      [
+        96,
+        96
+      ],
+      [
+        160,
+        55295
+      ],
+      [
+        57344,
+        1114111
+      ]
+    ],
+    "constraints": [
+      "6.4.2.1p3",
+      "6.4.3p2",
+      "Annex D.1",
+      "Annex D.2"
+    ],
+    "condition": "Preprocessed byte carrier; physical LF/CR/NUL are not ordinary literal payload bytes. Native codec escaping is checked separately."
+  },
+  "cpp_number_guard": {
+    "clause": "6.4p4 / 6.4.8",
+    "condition": "A conservative rejected-token guard: contains the normative pp-number language; valid integer/float rules win equal-length ties; the guard has no successful phrase rule. Broad byte continuation may overapproximate malformed source."
+  },
+  "claims_excluded": [
+    "Native module activation and import/origin adequacy",
+    "Native DFA/LR implementation correctness",
+    "Scope-hook and conflict-policy correctness",
+    "C typing and execution semantics",
+    "Byte escaping and compiler correspondence"
+  ],
+  "preprocessing": {
+    "module": "CPreprocessing",
+    "authority": "N1570 6.10 and the preprocessing-token grammar of 6.4, 6.4.7 and 6.4.8; GNU and C23 directives, lenient directive lines and GCC token forms are a separate extension module outside this comparison.",
+    "native_category_names": {
+      "PreprocessingFile": "preprocessing-file",
+      "GroupPart": "group-part",
+      "IfSection": "if-section",
+      "IfGroup": "if-group",
+      "ElifGroup": "elif-group",
+      "ElseGroup": "else-group",
+      "EndifLine": "endif-line",
+      "ControlLine": "control-line",
+      "TextLine": "text-line",
+      "NonDirective": "non-directive",
+      "ReplacementList": "replacement-list",
+      "IdentifierList": "identifier-list",
+      "PPToken": "preprocessing-token"
+    },
+    "optional_categories": {
+      "OptionalPPTokens": "pp-tokens",
+      "OptionalIdentifierList": "identifier-list",
+      "OptionalElseGroup": "else-group"
+    },
+    "standard_list_categories": [
+      "group",
+      "elif-groups",
+      "pp-tokens"
+    ],
+    "token_categories": {
+      "CPPHeaderName": "header-name",
+      "CPPIdentifier": "identifier",
+      "CPPNumber": "pp-number",
+      "CPPCharacter": "character-constant",
+      "CPPString": "string-literal",
+      "CPPPunctuator": "punctuator",
+      "CPPOther": "@other",
+      "CPPNewLine": "new-line",
+      "CPPLParen": "lparen"
+    },
+    "classification_markers": {
+      "<elif-line>": "elif-group",
+      "<else-line>": "else-group",
+      "<endif-line>": "endif-line",
+      "condition": "Zero-width markers that the scanner places before the # of the lines closing a group, from the directive name, so that a one-token-lookahead parser can end the group there; they spell no source and are removed before comparison."
+    },
+    "conditional_operand": {
+      "standard": "constant-expression",
+      "native": "pp-tokens",
+      "clause": "6.10.1p4",
+      "condition": "The controlling expression of #if and #elif is formed from these preprocessing tokens by macro replacement and the defined operator before it is evaluated as a constant-expression."
+    },
+    "other_token": {
+      "clause": "6.4p1",
+      "condition": "Each non-white-space character that cannot be one of the above: the scanner forms one only where no longer preprocessing token starts at that character."
+    },
+    "lparen_condition": {
+      "clause": "6.10p1",
+      "condition": "A ( not immediately preceded by white space; the scanner forms lparen only after the macro name of a #define."
+    },
+    "inclusion_tokens": {
+      "condition": "Identifiers, pp-numbers, character constants and string literals are read as phase 3 forms them (GCC's '$', extended characters and unchecked escapes); each standard language is contained in its token, and agreement with the compilers' own lexers is a separate corpus check."
+    }
+  }
+}

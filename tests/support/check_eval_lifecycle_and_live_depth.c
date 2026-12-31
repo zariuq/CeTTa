@@ -160,22 +160,30 @@ int main(void) {
     eval_set_library_context(petta_ctx);
     cetta_library_context_free(he_scope_ctx);
     free(he_scope_ctx);
-    /* Outside any active execution scope, releasing freshened bindings must
-     * free frame slabs directly rather than parking them under a leaked scope_depth. */
+    /* At the end of a request a thread keeps a fixed amount for its next frames,
+     * however many bindings were released before.  Under a leaked scope_depth no
+     * request would come to that end, and all of these would stay. */
+    enum { RELEASED = 2000, KEPT_BYTES = 40 * 1024 };
     {
         CETTA_FRAME_IDENTITY_SCOPE(fscope);
         Atom *pat10 = parse_one(&persistent, "(t $a $b $c $d $e $f $g $h $i $j)");
         Atom *val10 = parse_one(&persistent, "(t 1 2 3 4 5 6 7 8 9 10)");
-        Bindings bs[16];
-        for (int i = 0; i < 16; i++) {
+        Bindings *bs = malloc(RELEASED * sizeof(*bs));
+        for (int i = 0; bs && i < RELEASED; i++) {
             CettaFrameIdentity epoch = cetta_frame_identity_scope_fresh(&fscope);
             Atom *fpat = atom_freshen_epoch(&eval_arena, pat10, epoch);
             bindings_init(&bs[i]);
             for (CettaExprIndex k = 1u; k < fpat->expr.len; k++)
                 (void)bindings_add_var(&bs[i], fpat->expr.elems[k], val10->expr.elems[k]);
         }
-        for (int i = 0; i < 16; i++)
+        for (int i = 0; bs && i < RELEASED; i++)
             bindings_free(&bs[i]);
+        free(bs);
+        arena_reset(&eval_arena, eval_mark);
+        ResultSet rs;
+        result_set_init(&rs);
+        eval_top_with_registry(&space, &eval_arena, &persistent, &registry, q_sum, &rs);
+        result_set_free(&rs);
         arena_reset(&eval_arena, eval_mark);
     }
     size_t before_bindings_drain = heap_in_use();
@@ -264,7 +272,7 @@ int main(void) {
     arena_free(&eval_arena);
     arena_free(&persistent);
 
-    bool ok = (bindings_parked <= 0) &&
+    bool ok = (bindings_parked <= KEPT_BYTES) &&
               (cursor_parked <= 0) &&
               (replay_parked <= 0) &&
               (lease_leaked_bytes <= 0) &&

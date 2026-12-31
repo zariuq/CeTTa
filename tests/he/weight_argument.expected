@@ -1,0 +1,5 @@
+[a]
+[(chosen (weight:where b 2))]
+[((chosen (weight:where b 2)))]
+[(chosen (weight:where b 2))]
+[(chosen (unknown b 2))]

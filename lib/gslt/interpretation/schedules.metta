@@ -193,7 +193,7 @@
 
 (= (schedule:compare-support none $source $relations $body $profile) (Ok))
 (= (schedule:compare-support (some (MapTheory $lang $value)) $source $relations $body $profile)
-   (case (gslt:transform-theory $lang $value)
+   (case (gslt:inference-program $lang $value LNil)
      (((Compiled $_ $_2 $program)
        (case (schedule:graph $program $relations $body $profile)
          (((Ok $old)
@@ -235,7 +235,7 @@
                  (((Ok $map $ports)
                    (let* (($body (schedule:project $layout $claim))
                           ((Projection $projected $full $sites) (schedule:projected $original $layout $kind $body))
-                          ($action (gslt:check-map-interpretation steps $map $projected $to $ports $profile)))
+                          ($action (gslt:check-map-interpretation (receipts steps) $map $projected $to $ports $profile)))
                      (case $action
                        (((TheoryMapWitnesses (MapSource $syntax $program $_7 $_8
                               (ComputationImages $laws $_9 $_10 $_11 (RewriteImages steps $images))) $_12 $_13 $_14)

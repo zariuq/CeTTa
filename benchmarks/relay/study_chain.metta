@@ -1,0 +1,52 @@
+; Keep studies available across edits, or independently reassess
+; every window and close that lineage. An independent study checks
+; all six cells. Each replacement checks one and reuses two.
+!(import! &self learn)
+!(import! &self system)
+!(import! &self str)
+(= (ask (Ready $ask) $q) ($ask $q))
+(= (probe (Methods $e $w) (Obs $where $y))
+   (if (== $where east) (Use $e) (Use $w)))
+(= (fits $method (Obs $_ $y)) (== $method $y))
+
+(= (fresh $model)
+   (learn:study ($model (Methods 2 2)) &trials fits (By probe)))
+(= (close-all $readers)
+   (foldl-atom $readers True $flag $s (and (== (ask $s Close) cancelled) $flag)))
+
+(= (advance (Series $readers $valid $calls) $i $window)
+   (let* (($m (Methods 0 (% (+ $i 1) 2)))
+          ($restart (if (== $window 0) False (== (% $i $window) 0)))
+          ($child (if $restart (fresh $m) (ask (car-atom $readers) (Replace 0 $m))))
+          ($fit (ask $child (At (a))))
+          ($other (ask $child (At (c))))
+          ($counts (ask $child Comparisons))
+          ($expected (if $restart
+             (Comparisons (Run 6) (Reused 0) (Unselected 0))
+             (Comparisons (Run 1) (Reused 2) (Unselected 0))))
+          ($right (and (== $fit (Selected $m)) (== $other Inconsistent)))
+          ($works (and (== $counts $expected) (if $restart (close-all $readers) True)))
+          ($kept (if $restart () $readers)))
+      (Series (cons-atom $child $kept) (and $valid (and $right $works))
+              (+ $calls (if $restart 6 1)))))
+
+(= (run-series $n $window)
+   (let* (($start (system:monotonic-ns))
+          ($initial (fresh (Methods 0 1)))
+          ((Series $past $ok $calls)
+           (foldl-atom (range-atom 1 (+ $n 1)) (Series (cons-atom $initial ()) True 6) $state $i
+              (advance $state $i $window)))
+          ($closed (close-all $past))
+          ($elapsed (- (system:monotonic-ns) $start)))
+     (Edits $n (Window $window) (Correct $ok) (Closed $closed) (Calls $calls) (Ns $elapsed))))
+
+!(bind! &trials (quote ((Trial (Given a) (Obs east 0))
+                       (Trial (Given b) (Obs west 1))
+                       (Trial (Given c) (Obs east 1)))))
+!(case (system:args)
+  ((() (run-series 32 0))
+   (($count $every)
+    (let* (($n (str:string->number (str:concat $count "")))
+           ($w (str:string->number (str:concat $every ""))))
+      (if (and (learn:order $n) (learn:order $w)) (run-series $n $w) (Usage edits window))))
+   ($_ (Usage edits window))))

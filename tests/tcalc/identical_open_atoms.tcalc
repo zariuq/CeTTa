@@ -1,0 +1,10 @@
+; Two copies of one atom that holds an unknown.  The transform takes one of them,
+; reads the other and tells the unknown, so the state it reaches keeps one
+; copy, which has the value now.  The copies are told apart in the state as it
+; was: among atoms that have the value already, the one that was taken is not
+; found, and the state would keep both.
+(step round)
+(transform use (take (fact $v) (go $v)) (read (fact $v)) (make (used $v)))
+(go 5)
+(fact $x)
+(fact $x)

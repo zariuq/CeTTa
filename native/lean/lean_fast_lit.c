@@ -3,6 +3,7 @@
  * NEVER trusts Prelude/Nat names without proving the exact open recursion equations! */
 #include "lean_fast.h"
 #include "utf8.h"
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -274,11 +275,28 @@ bool fk_power_nonzero(FastKernel *k, FExpr a, FExpr b) {
 }
 
 static bool output_fits(FastKernel *k, uint64_t bits, uint64_t scale, uint64_t extra) {
-    if (!k->remaining || extra > k->remaining || (scale && bits > (k->remaining - extra) / scale))
-        return fk_give_up(k, LEAN_TOO_LARGE, "literal work");
-    uint64_t bound = bits * scale + extra;
+    bool counted = !scale || bits <= (UINT64_MAX - extra) / scale;
+    uint64_t bound = counted ? bits * scale + extra : 0;
     uint64_t cost = bound ? 1u + (bound - 1u) / 8u : 1u;
-    k->remaining -= cost;
+    if (!counted)
+        return fk_give_up(k, LEAN_TOO_LARGE, "memory");
+    if (k->remaining != UINT64_MAX && cost > k->remaining)
+        return fk_give_up(k, LEAN_TOO_LARGE, "literal work");
+#if CETTA_BUILD_WITH_GMP
+    if (bound / GMP_NUMB_BITS >= (uint64_t)(INT_MAX - 2))
+        return fk_give_up(k, LEAN_TOO_LARGE, "memory");
+#endif
+    if (cost > SIZE_MAX / 4u)
+        return fk_give_up(k, LEAN_TOO_LARGE, "memory");
+#if CETTA_BUILD_WITH_GMP
+    if (cost >= (UINT64_C(1) << 20)) {
+        void *probe = malloc((size_t)cost * 2u);
+        if (!probe)
+            return fk_give_up(k, LEAN_TOO_LARGE, "memory");
+        free(probe);
+    }
+#endif
+    if (k->remaining != UINT64_MAX) k->remaining -= cost;
     k->work += cost;
     return true;
 }

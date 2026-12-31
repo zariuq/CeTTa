@@ -8,7 +8,7 @@
  *   runtime/lean/lean-closure --table library.ndjson \
  *       thm:fresh largest.ndjson group mutual.ndjson 12345 chosen.ndjson > declarations.tsv
  *   cetta --no-results --lang petta tools/check_lean_export.metta \
- *       --reader json --compact-input runtime/checkers/lean.tcalc largest.ndjson
+ *       --reader json --compact-input runtime/checkers/lean.inferences.tcalc largest.ndjson
  */
 #define _POSIX_C_SOURCE 200809L
 #include "native/lean/lean_record.h"

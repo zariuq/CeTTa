@@ -157,6 +157,14 @@ test-prime-two: ; @exit 1
         self.assertEqual(environment["MAKEFLAGS"], "ks -- BUILD=core")
         self.assertNotIn("MAKELEVEL", environment)
 
+    def test_fixture_workers_share_their_gate_slots(self):
+        (self.state / "logs").mkdir(parents=True)
+        with patch.object(runner.subprocess, "Popen") as start:
+            for name, slots in (("test-tcalc", 1), ("test-tcalc-scripts", 2),
+                                ("test-program-sizes", 3), ("test-numbers", 1)):
+                runner.launch_make(self.root, self.state, "correctness", runner.Job(name, slots))
+                self.assertEqual(start.call_args.kwargs["env"]["CETTA_SUITE_FIXTURE_JOBS"], str(slots))
+
     def test_order_record_and_stop(self):
         self.state.mkdir(parents=True)
         (self.state / "results.tsv").write_text(
@@ -258,6 +266,16 @@ test-main-corpus-default:
 """)
         self.assertEqual(self.run_suite(stage="correctness", jobs=3)[0], 0)
         self.assertEqual((self.root / "seen").read_text().split(), ["default", "extra"])
+
+    def test_configuration_builds_share_requested_jobs(self):
+        (self.state / "logs").mkdir(parents=True)
+        groups = {(name, "0"): [(((), (), ()), ["shared.o", name + ".o"])]
+                  for name in ("left", "right")}
+        with patch.object(os, "cpu_count", return_value=16), patch.object(subprocess, "run") as make:
+            make.return_value.returncode = 0
+            self.assertEqual(runner.build_configurations(self.root, self.state, "test", groups, 4), [])
+        self.assertEqual({call.args[0][-1]: call.args[0][3] for call in make.call_args_list},
+                         {"shared.o": "-j4", "left.o": "-j2", "right.o": "-j2"})
 
     def test_memory_and_build_admission(self):
         from cetta_suite_schedule import choose, job_for, Job
@@ -556,6 +574,17 @@ test-prime-large-examples: ; @false
         self.assertEqual(status, 0)
         self.assertIn("  test-sub1\n  test-sub2\n", output)
         self.assertNotIn("test-a\n", output)
+
+    def test_share_preparation_only_for_a_single_complete_aggregate(self):
+        graph = {".SUITE": {"correctness": ["test-all-pages", "test-other"]},
+                 "test-all-pages": ["test-a", "test-b"], "test-other": ["test-b"],
+                 "test-a": ["check-engine"], "test-b": ["check-engine"]}
+        gates = ["test-a", "test-b", "test-other"]
+        selected = ["test-all-pages"]
+        self.assertEqual(runner.select_gates(gates, selected, graph, set())[0], selected)
+        self.assertEqual(runner.select_gates(gates, selected, graph, set(), retry=True)[0], gates[:2])
+        both, _ = runner.select_gates(gates, selected + ["test-other"], graph, set())
+        self.assertEqual(runner.stage_roots(both, graph), ["test-a", "test-other"])
 
     def test_target_inside_a_gate(self):
         # a target that a gate runs runs as a gate of its own, in that stage

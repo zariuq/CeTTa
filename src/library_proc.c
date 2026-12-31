@@ -2,6 +2,7 @@
 #include "shared_transition.h"
 #include "library_proc.h"
 #include "library_proc_run.h"
+#include "thread_signals.h"
 #include "library.h"
 #include "eval.h"
 #include "../native/process_scope_v1.h"
@@ -980,7 +981,7 @@ static Atom *proc_dispatch(CettaLibraryContext *ctx, Arena *arena, Atom *head, A
         if (!cetta_native_handle_alloc(ctx, "process", job, stop_job, &id)) { stop_job(job); return failed(arena, "proc:capacity", "native handle allocation failed"); }
         Atom *owner = cetta_native_handle_owned_atom(ctx, arena, "process", id);
         if (!owner) { cetta_native_handle_close(ctx, "process", id); return failed(arena, "proc:capacity", "native handle publication allocation failed"); }
-        int error = pthread_create(&job->thread, NULL, execute, job);
+        int error = cetta_thread_create(&job->thread, NULL, execute, job);
         if (error) { cetta_native_handle_close(ctx, "process", id); return failed(arena, "proc:host-failure", strerror(error)); }
         job->started = true;
         if (job->detached) {

@@ -1426,7 +1426,7 @@ static bool set_attribute(Pl *p, Stream *s, Atom *x, Atom *attribute, Name name,
     case TO_BUFFER_SIZE:
         if (!pl_int_argument(p, v, &n) || (n < 1 && !pl_atom_domain(p, "not_less_than_one", v)))
             return false;
-        s->buffer_size = (unsigned)n;
+        s->buffer_size = n < UINT_MAX ? (unsigned)n : UINT_MAX;
         return true;
     case TO_END_ACTION:
         if (s->reads && (w = one_of(p, v, name, "error eof_code reset")))

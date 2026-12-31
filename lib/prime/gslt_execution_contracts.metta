@@ -425,7 +425,42 @@
   (dialect-form petta catch 1 handle (operands 0 absent absent) (fold none))
   ; Dispatch prepares a written application's operands and enters its head;
   ; a held application already supplies values. Force interprets code instead.
-  (dialect-form petta reduce 1 dispatch (operands 0 absent absent) (fold none)))
+  (dialect-form petta reduce 1 dispatch (operands 0 absent absent) (fold none))
+  ; Declarative basis modules for the 18 op-codes. Each language-level op-code
+  ; names the small module, theory, primary judgment, and constructor that state
+  ; what holds. A language matching the definition up to names admits the op-code;
+  ; a language that changes it runs by its equations.
+  (operation-basis sequence "langdef/basis/Sequence.module" "Sequence" "value" "Bind")
+  (operation-basis branch "langdef/basis/Branch.module" "Branch" "value" "If")
+  (operation-basis sequence-many "langdef/basis/SequenceMany.module" "SequenceMany" "value" "LetStar")
+  (operation-basis force "langdef/basis/Force.module" "Force" "value" "Eval")
+  (operation-basis return-scope "langdef/basis/ReturnScope.module" "ReturnScope" "value" "Function")
+  (operation-basis ordered-choice "langdef/basis/OrderedChoice.module" "OrderedChoice" "value" "Superpose")
+  (operation-basis failure "langdef/basis/Failure.module" "Failure" "value" "Empty")
+  (operation-basis handle "langdef/basis/Handle.module" "Handle" "eval" "Catch")
+  (operation-basis return-value "langdef/basis/ReturnValue.module" "ReturnValue" "value" "Lit")
+  (operation-basis construct "langdef/basis/Construct.module" "Construct" "value" "Data")
+  (operation-basis invoke "langdef/basis/Invoke.module" "Invoke" "value" "Call")
+  (operation-basis sequence-first "langdef/basis/SequenceFirst.module" "SequenceFirst" "value" "Prog1")
+  (operation-basis sequence-last "langdef/basis/SequenceLast.module" "SequenceLast" "value" "Progn")
+  (operation-basis collect "langdef/basis/Collect.module" "Collect" "value" "Collapse")
+  (operation-basis match-branches "langdef/basis/MatchBranches.module" "MatchBranches" "value" "Case")
+  (operation-basis dispatch "langdef/basis/Dispatch.module" "Dispatch" "value" "ReduceApp")
+  (operation-basis first-success "langdef/basis/FirstSuccess.module" "FirstSuccess" "value" "Once")
+  ; Dialect and arity variants expressed purely as differences of definitions.
+  (operation-basis-variant branch "petta-2" "langdef/basis/Branch.module" "BranchOnly" "value" "IfOnly")
+  (operation-basis-variant branch "he" "langdef/basis/Branch.module" "BranchHE" "value" "If")
+  (operation-basis-variant sequence "he" "langdef/basis/Sequence.module" "SequenceHE" "value" "Bind")
+  (operation-basis-variant sequence-many "he" "langdef/basis/SequenceMany.module" "SequenceManyHE" "value" "LetStar")
+  (operation-basis-variant force "he" "langdef/basis/Force.module" "ForceHE" "value" "Eval")
+  (operation-basis-variant handle "he" "langdef/basis/Handle.module" "HandleHE" "eval" "Catch")
+  (operation-basis-variant match-branches "he" "langdef/basis/MatchBranches.module" "MatchBranchesHE" "value" "Case")
+  (operation-basis-variant invoke "he" "langdef/basis/Invoke.module" "InvokeHE" "value" "Call")
+  (operation-basis-variant invoke "held" "langdef/basis/Invoke.module" "InvokeHeld" "value" "CallHeld")
+  (operation-basis-variant dispatch "held" "langdef/basis/Dispatch.module" "DispatchHeld" "value" "ReduceHeld")
+  ; `scoped-commit` (`cut`) has no declarative module in an order-free bag language.
+  (operation-non-language scoped-commit
+    "cut is an order-dependent search-pruning directive that discards untried alternatives in a fixed backtracking tree; it is no part of any order-free bag language"))
 
 (gslt determinate-fold-continuation
   (sort Control)
@@ -497,7 +532,7 @@
   (pattern-kind variable)
   (pattern-kind atom)
   (pattern-kind expression)
-  (selection-judgment whnf-disjoint)
+  (selection-judgment apart)
   (state (call-frame $head $arguments select-equation))
   (state (call-frame $head $arguments demand-argument))
   (state (call-frame $head $arguments execute-body))
@@ -527,13 +562,23 @@
       (all-evidence revision-current ground-call
                     pure-head unique-match)
       (= (next-call-phase $call) execute-body)))
-  (rule whnf-disjoint-patterns
+  (rule patterns-apart-in-what-they-show
     (implies
-      (= (selection-judgment $left $right) whnf-disjoint)
+      (whnf-disjoint $left $right)
+      (= (selection-judgment $left $right) apart)))
+  (rule patterns-apart-below-a-shared-constructor
+    (implies
+      (all-evidence
+        (= (constructor $left) (constructor $right))
+        (= (selection-judgment (child $left $position) (child $right $position)) apart))
+      (= (selection-judgment $left $right) apart)))
+  (rule apart-patterns
+    (implies
+      (= (selection-judgment $left $right) apart)
       (= (same-match $left $right) False)))
   (rule unresolved-pattern-overlap
     (implies
-      (not (= (selection-judgment $left $right) whnf-disjoint))
+      (not (= (selection-judgment $left $right) apart))
       (= (call-execution $call) canonical-evaluator)))
   (rule ambiguous-or-unsupported
     (implies

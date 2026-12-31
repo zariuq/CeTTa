@@ -2,12 +2,14 @@
  * tisa_load.c -- t-ISA programs from their text (tisa_load.h).
  *
  * A recursive-descent reader of exactly the text tisa_print.c writes. Each
- * reader below names the printer's format it inverts; the two must change
- * together. Every literal is matched character for character, so the only
+ * instruction and statement uses the printer's declared field order.
+ * Every literal is matched character for character, so the only
  * freedom left is in the numbers, and those are read in their canonical
  * decimal form and checked against the field that holds them.
  */
 #include "tisa_load.h"
+#include "tisa_shapes.h"
+#include "tisa_builder.h"
 
 #include <inttypes.h>
 #include <stdarg.h>
@@ -15,17 +17,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-struct TisaStmtBlock {
-    TisaStmtBlock  *next;
-    size_t    used, cap;
-    TcIsaStmt items[];
-};
-
 typedef struct {
     const char     *s;
     size_t          n, i;
     bool            hol;
-    TisaProgram      *out;
+    TisaProgram    *out;
+    TcIsaArena      arena;
     TisaTextError        *err;
     bool            failed;
 } Parser;
@@ -68,17 +65,11 @@ static const char *shown(const Parser *p, size_t at, char buf[24]) {
 /* ---- statement storage ---------------------------------------------------- */
 
 static TcIsaStmt *new_stmt(Parser *p, TcIsaCtrlKind kind) {
-    TisaStmtBlock *b = p->out->blocks;
-    if (!b || b->used == b->cap) {
-        size_t cap = b ? 2 * b->cap : 256;
-        TisaStmtBlock *nb = malloc(sizeof *nb + cap * sizeof(TcIsaStmt));
-        if (!nb) { fail_at(p, p->i, "out of memory after %zu statements", p->out->nstmts); return NULL; }
-        nb->next = b; nb->used = 0; nb->cap = cap;
-        p->out->blocks = b = nb;
+    TcIsaStmt *s = tisa_stmt_new(&p->arena, kind);
+    if (!s) {
+        fail_at(p, p->i, "out of memory after %zu statements", p->out->nstmts);
+        return NULL;
     }
-    TcIsaStmt *s = &b->items[b->used++];
-    memset(s, 0, sizeof *s);
-    s->kind = kind;
     p->out->nstmts++;
     return s;
 }
@@ -166,12 +157,11 @@ static bool choice(Parser *p, const char *const *names, unsigned count, unsigned
     return fail_at(p, at, "\"%s\" is not %s", name, what);
 }
 
-/* type_name in tisa_print.c: TcIsaValType 1..5. */
+/* The UNINIT sentinel has no external spelling. */
 static bool type(Parser *p, TcIsaValType *t) {
-    static const char *const names[] = {"TyU64", "TyU32Z", "TyI32S", "TyBool", "TyPtr"};
     unsigned k;
-    if (!choice(p, names, 5, &k, "a type (TyU64 TyU32Z TyI32S TyBool TyPtr)")) return false;
-    *t = (TcIsaValType)(TISA_TYPE_U64 + k);
+    if (!choice(p, tisa_types + 1, TISA_LEN(tisa_types) - 1, &k, "a value type")) return false;
+    *t = (TcIsaValType)(1 + k);
     return true;
 }
 
@@ -206,145 +196,119 @@ static bool integer(Parser *p, int32_t *v) {
 
 static bool reg(Parser *p, uint8_t *v) { return u8f(p, v, UINT8_MAX, "a register field"); }
 
+static bool subop(Parser *p, const char *const *names, unsigned count, const char *description, uint8_t *value) {
+    unsigned code;
+    if (!choice(p, names, count, &code, description)) return false;
+    *value = (uint8_t)code;
+    return true;
+}
+
+static bool field(Parser *p, TcIsaInstr *i, TcIsaSlot slot) {
+    switch (slot) {
+    case TISA_SLOT_TYPE:   return type(p, &i->ty);
+    case TISA_SLOT_BIN:    return subop(p, tisa_bin_names, TISA_NUM_BINS, "a binary operation", &i->subop);
+    case TISA_SLOT_SHIFT:  return subop(p, tisa_shifts, TISA_LEN(tisa_shifts), "a shift operation", &i->subop);
+    case TISA_SLOT_CMP:    return subop(p, tisa_comparisons, TISA_LEN(tisa_comparisons), "a comparison", &i->subop);
+    case TISA_SLOT_DST:    return reg(p, &i->dst);
+    case TISA_SLOT_SRC1:   return reg(p, &i->src1);
+    case TISA_SLOT_SRC2:   return reg(p, &i->src2);
+    case TISA_SLOT_SRC3:   return reg(p, &i->src3);
+    case TISA_SLOT_WIDTH:  return u8f(p, &i->subop, UINT8_MAX, "a width");
+    case TISA_SLOT_REGION:
+        if (i->op == TISA_OP_LOAD) return u8f(p, &i->region_id, TISA_REGION_FRAME - 1u, "a region (255 is the frame: TLoadFrame)");
+        return u8f(p, &i->region_id, UINT8_MAX, "a region");
+    case TISA_SLOT_LSB:    return u8f(p, &i->scale_lg2, UINT8_MAX, "an EXTRACT lsb");
+    case TISA_SLOT_SCALE:  return u8f(p, &i->scale_lg2, UINT8_MAX, "an ADDR scale");
+    case TISA_SLOT_BITS:   return u8f(p, &i->bit_width, UINT8_MAX, "an EXTRACT width");
+    case TISA_SLOT_AMOUNT: return u8f(p, &i->bit_width, UINT8_MAX, "a shift amount");
+    case TISA_SLOT_DISP:   return integer(p, &i->disp32);
+    case TISA_SLOT_WORD:   return word(p, &i->imm64);
+    case TISA_SLOT_INDEX:
+        if (starts(p, "NONE")) { i->src2 = UINT8_MAX; return lit(p, "NONE"); }
+        return lit(p, "(SOME ") && u8f(p, &i->src2, UINT8_MAX - 1u, "an index register (0xFF means NONE)") && lit(p, ")");
+    case TISA_SLOT_OPERAND:
+        if (starts(p, "(OpImm ")) {
+            i->bit_width = 1;
+            return lit(p, "(OpImm ") && word(p, &i->imm64) && lit(p, ")");
+        }
+        return lit(p, "(OpReg ") && reg(p, &i->src2) && lit(p, ")");
+    case TISA_SLOT_FRAME: {
+        uint64_t index;
+        if (!natural(p, (uint64_t)INT32_MAX / 8u, &index, "a frame word index (its displacement 8w is an int32)"))
+            return false;
+        i->disp32 = (int32_t)(8u * index);
+        return true;
+    }
+    case TISA_SLOT_END: break;
+    }
+    return fail_at(p, p->i, "unexpected empty instruction field");
+}
+
 static bool instr(Parser *p, TcIsaInstr *i) {
-    static const char *const binops[] = {"BinAdd", "BinSub", "BinAnd", "BinOr", "BinXor", "BinMulLo",
-                                         "BinSAddChk", "BinSSubChk", "BinSMulChk", "BinSDiv", "BinSRem"};
-    static const char *const shifts[] = {"ShiftLeft", "ShiftRightU", "ShiftRightS"};
-    static const char *const conds[] = {"CondEq", "CondNe", "CondUlt", "CondUle", "CondSlt", "CondSle"};
-    memset(i, 0, sizeof *i);
     if (!lit(p, "(")) return false;
     size_t at = p->i;
-    char name[16];
-    unsigned k;
-    if (!ident(p, name, sizeof name, "an instruction constructor") || !lit(p, " ")) return false;
-    bool ok;
-    if (!strcmp(name, "TImm")) {
-        i->op = TISA_OP_IMM;
-        ok = type(p, &i->ty) && lit(p, " ") && reg(p, &i->dst) && lit(p, " ") && word(p, &i->imm64);
-    } else if (!strcmp(name, "TMov")) {
-        i->op = TISA_OP_MOV;
-        ok = type(p, &i->ty) && lit(p, " ") && reg(p, &i->dst) && lit(p, " ") && reg(p, &i->src1);
-    } else if (!strcmp(name, "TBin") || !strcmp(name, "TBinImm")) {
-        i->op = TISA_OP_BIN;
-        i->bit_width = !strcmp(name, "TBinImm");   /* the second operand is a constant */
-        ok = choice(p, binops, 11, &k, "a binary operation") && (i->subop = (uint8_t)k, lit(p, " ")) &&
-             type(p, &i->ty) && lit(p, " ") && reg(p, &i->dst) && lit(p, " ") && reg(p, &i->src1) &&
-             lit(p, " ") && (i->bit_width ? word(p, &i->imm64) : reg(p, &i->src2));
-        if (ok && tisa_bin_checked(i->subop) && i->ty != TISA_TYPE_U64)
+    char name[32];
+    if (!ident(p, name, sizeof name, "an instruction constructor")) return false;
+    for (size_t n = 0; n < TISA_LEN(tisa_forms); ++n) {
+        const TcIsaForm *form = &tisa_forms[n];
+        if (strcmp(form->name, name)) continue;
+        *i = (TcIsaInstr){.op = form->op};
+        if (form->variant == TISA_FORM_IMMEDIATE) i->bit_width = 1;
+        if (form->variant == TISA_FORM_FRAME) {
+            i->region_id = TISA_REGION_FRAME;
+            i->subop = TISA_MEM_U64;
+            i->src1 = TISA_V0;
+        }
+        if (i->op == TISA_OP_ADDR) i->ty = TISA_TYPE_PTR;
+        if (i->op == TISA_OP_STORE) i->ty = TISA_TYPE_U64;
+        for (size_t k = 0; form->slots[k] != TISA_SLOT_END; ++k)
+            if (!lit(p, " ") || !field(p, i, form->slots[k])) return false;
+        if (i->op == TISA_OP_BIN && tisa_bin_checked(i->subop) && i->ty != TISA_TYPE_U64)
             return fail_at(p, at, "checked binary operations accept only TyU64");
-    } else if (!strcmp(name, "TShift")) {
-        i->op = TISA_OP_SHIFT;
-        ok = choice(p, shifts, 3, &k, "a shift operation") && (i->subop = (uint8_t)k, lit(p, " ")) &&
-             type(p, &i->ty) && lit(p, " ") && reg(p, &i->dst) && lit(p, " ") && reg(p, &i->src1) &&
-             lit(p, " ") && u8f(p, &i->bit_width, UINT8_MAX, "a shift amount");
-    } else if (!strcmp(name, "TExtract")) {
-        i->op = TISA_OP_EXTRACT;
-        ok = type(p, &i->ty) && lit(p, " ") && reg(p, &i->dst) && lit(p, " ") && reg(p, &i->src1) &&
-             lit(p, " ") && u8f(p, &i->scale_lg2, UINT8_MAX, "an EXTRACT lsb") &&
-             lit(p, " ") && u8f(p, &i->bit_width, UINT8_MAX, "an EXTRACT width");
-    } else if (!strcmp(name, "TCmp")) {
-        i->op = TISA_OP_CMP;
-        ok = choice(p, conds, 6, &k, "a comparison") && (i->subop = (uint8_t)k, lit(p, " ")) &&
-             type(p, &i->ty) && lit(p, " ") && reg(p, &i->dst) && lit(p, " ") && reg(p, &i->src1) &&
-             lit(p, " ");
-        if (ok) {
-            if (starts(p, "(OpImm ")) {
-                i->bit_width = 1;
-                ok = lit(p, "(OpImm ") && word(p, &i->imm64) && lit(p, ")");
-            } else ok = lit(p, "(OpReg ") && reg(p, &i->src2) && lit(p, ")");
-        }
-    } else if (!strcmp(name, "TSelect")) {
-        i->op = TISA_OP_SELECT;
-        ok = type(p, &i->ty) && lit(p, " ") && reg(p, &i->dst) && lit(p, " ") && reg(p, &i->src3) &&
-             lit(p, " ") && reg(p, &i->src1) && lit(p, " ") && reg(p, &i->src2);
-    } else if (!strcmp(name, "TAddr")) {
-        /* The index register 0xFF is how tisa.h writes NONE. */
-        i->op = TISA_OP_ADDR; i->ty = TISA_TYPE_PTR;
-        ok = u8f(p, &i->region_id, UINT8_MAX, "a region") && lit(p, " ") && reg(p, &i->dst) &&
-             lit(p, " ") && reg(p, &i->src1) && lit(p, " ");
-        if (ok) {
-            if (starts(p, "NONE")) { i->src2 = 0xFFu; p->i += 4; }
-            else ok = lit(p, "(SOME ") && u8f(p, &i->src2, 0xFEu, "an index register (0xFF means NONE)") &&
-                      lit(p, ")");
-        }
-        ok = ok && lit(p, " ") && u8f(p, &i->scale_lg2, UINT8_MAX, "an ADDR scale") && lit(p, " ") &&
-             integer(p, &i->disp32);
-    } else if (!strcmp(name, "TLoad")) {
-        /* Region 255 is the frame, printed as TLoadFrame. */
-        i->op = TISA_OP_LOAD;
-        ok = type(p, &i->ty) && lit(p, " ") && u8f(p, &i->subop, UINT8_MAX, "a width") && lit(p, " ") &&
-             u8f(p, &i->region_id, TISA_REGION_FRAME - 1u, "a region (255 is the frame: TLoadFrame)") &&
-             lit(p, " ") && reg(p, &i->dst) && lit(p, " ") && reg(p, &i->src1) && lit(p, " ") &&
-             integer(p, &i->disp32);
-    } else if (!strcmp(name, "TLoadFrame")) {
-        uint64_t w;
-        i->op = TISA_OP_LOAD; i->subop = TISA_MEM_U64; i->region_id = TISA_REGION_FRAME; i->src1 = TISA_V0;
-        ok = type(p, &i->ty) && lit(p, " ") && reg(p, &i->dst) && lit(p, " ") &&
-             natural(p, (uint64_t)INT32_MAX / 8u, &w, "a frame word index (its displacement 8w is an int32)");
-        if (ok) i->disp32 = (int32_t)(8u * w);
-    } else if (!strcmp(name, "TStore") || !strcmp(name, "TStoreImm")) {
-        i->op = TISA_OP_STORE; i->ty = TISA_TYPE_U64;
-        i->bit_width = !strcmp(name, "TStoreImm");  /* the value is a constant */
-        ok = u8f(p, &i->subop, UINT8_MAX, "a width") && lit(p, " ") &&
-             u8f(p, &i->region_id, UINT8_MAX, "a region") && lit(p, " ") && reg(p, &i->src1) &&
-             lit(p, " ") && integer(p, &i->disp32) && lit(p, " ") &&
-             (i->bit_width ? word(p, &i->imm64) : reg(p, &i->src2));
-    } else return fail_at(p, at, "\"%s\" is not an instruction constructor", name);
-    return ok && lit(p, ")");
+        return lit(p, ")");
+    }
+    return fail_at(p, at, "\"%s\" is not an instruction constructor", name);
 }
 
 /* ---- statements: tisa_print_stmt -------------------------------------------- */
 
 static bool stmt(Parser *p, const TcIsaStmt **out, size_t depth) {
     if (depth > p->out->depth) p->out->depth = depth;
-    TcIsaStmt *s;
-    if (starts(p, "TSkip")) { p->i += 5; *out = NULL; return true; }
-    if (starts(p, "TLeave")) { p->i += 6; *out = s = new_stmt(p, TISA_CTRL_LEAVE); return s != NULL; }
-    if (!lit(p, "(")) return false;
+    if (starts(p, "TSkip")) { *out = NULL; return lit(p, "TSkip"); }
+    bool compound = starts(p, "(");
+    if (compound) ++p->i;
     size_t at = p->i;
-    char name[16];
-    if (!ident(p, name, sizeof name, "a statement constructor (or TSkip or TLeave)") || !lit(p, " ")) return false;
-    bool ok;
-    if (!strcmp(name, "TInstr")) {
-        if (!(s = new_stmt(p, TISA_CTRL_INSTR))) return false;
-        ok = instr(p, &s->u.instr);
-    } else if (!strcmp(name, "TSeq")) {
-        if (!(s = new_stmt(p, TISA_CTRL_SEQ))) return false;
-        ok = stmt(p, &s->u.seq.first, depth + 1) && lit(p, " ") && stmt(p, &s->u.seq.second, depth + 1);
-    } else if (!strcmp(name, "TIf")) {
-        if (!(s = new_stmt(p, TISA_CTRL_IF))) return false;
-        ok = reg(p, &s->u.if_cond.cond_reg) && lit(p, " ") &&
-             stmt(p, &s->u.if_cond.then_branch, depth + 1) && lit(p, " ") &&
-             stmt(p, &s->u.if_cond.else_branch, depth + 1);
-    } else if (!strcmp(name, "TCountLoop")) {
-        if (!(s = new_stmt(p, TISA_CTRL_COUNT_LOOP))) return false;
-        ok = reg(p, &s->u.count_loop.idx_reg) && lit(p, " ") && reg(p, &s->u.count_loop.bound_reg) &&
-             lit(p, " ") && u32f(p, &s->u.count_loop.max_iters, "a loop cap") && lit(p, " ") &&
-             stmt(p, &s->u.count_loop.body, depth + 1);
-    } else if (!strcmp(name, "TEarlyLoop")) {
-        if (!(s = new_stmt(p, TISA_CTRL_EARLY_EXIT_LOOP))) return false;
-        ok = reg(p, &s->u.early_exit_loop.idx_reg) && lit(p, " ") &&
-             reg(p, &s->u.early_exit_loop.bound_reg) && lit(p, " ") &&
-             reg(p, &s->u.early_exit_loop.cont_reg) && lit(p, " ") &&
-             u32f(p, &s->u.early_exit_loop.max_iters, "a loop cap") && lit(p, " ") &&
-             stmt(p, &s->u.early_exit_loop.body, depth + 1);
-    } else if (!strcmp(name, "TReturn")) {
-        uint8_t o = 0;
-        if (!(s = new_stmt(p, TISA_CTRL_RETURN))) return false;
-        ok = u8f(p, &o, TISA_OUTCOME_OVERFLOW, "an outcome code (0..5)") && lit(p, " ") &&
-             reg(p, &s->u.ret.ret_reg);
-        s->u.ret.outcome = (TcIsaOutcome)o;
-    } else if (!strcmp(name, "TFund")) {
-        if (!(s = new_stmt(p, TISA_CTRL_FUND))) return false;
-        ok = u32f(p, &s->u.fund.units, "FUND units");
-    } else if (!strcmp(name, "TFundedLoop")) {
-        if (!(s = new_stmt(p, TISA_CTRL_FUNDED_LOOP))) return false;
-        ok = u32f(p, &s->u.funded_loop.units, "the units of a funded loop's entry") && lit(p, " ") &&
-             stmt(p, &s->u.funded_loop.body, depth + 1) && lit(p, " ") &&
-             stmt(p, &s->u.funded_loop.pause, depth + 1);
-    } else return fail_at(p, at, "\"%s\" is not a statement constructor", name);
+    char name[32];
+    if (!ident(p, name, sizeof name, "a statement constructor or TSkip")) return false;
+    size_t kind = 0;
+    while (kind < TISA_LEN(tisa_controls) && strcmp(name, tisa_controls[kind].name)) ++kind;
+    if (kind == TISA_LEN(tisa_controls)) return fail_at(p, at, "\"%s\" is not a statement constructor", name);
+    const TcIsaControl *ctrl = &tisa_controls[kind];
+    if (compound != (ctrl->parts[0] != TISA_PART_END))
+        return fail_at(p, at, "incorrect parentheses for %s", name);
+    TcIsaStmt *s = new_stmt(p, (TcIsaCtrlKind)kind);
+    if (!s) return false;
+    for (size_t k = 0; ctrl->parts[k] != TISA_PART_END; ++k) {
+        const TcIsaPartInfo *part = &tisa_parts[ctrl->parts[k]];
+        void *slot = (unsigned char *)s + part->offset;
+        if (!lit(p, " ")) return false;
+        switch (part->format) {
+        case TISA_FORMAT_INSTR: if (!instr(p, slot)) return false; break;
+        case TISA_FORMAT_CHILD: if (!stmt(p, slot, depth + 1)) return false; break;
+        case TISA_FORMAT_REG:   if (!reg(p, slot)) return false; break;
+        case TISA_FORMAT_CAP:   if (!u32f(p, slot, "a loop cap")) return false; break;
+        case TISA_FORMAT_PRICE: if (!u32f(p, slot, "FUND units")) return false; break;
+        case TISA_FORMAT_OUTCOME: {
+            uint8_t value;
+            if (!u8f(p, &value, TISA_OUTCOME_OVERFLOW, "an outcome code (0..5)")) return false;
+            *(TcIsaOutcome *)slot = (TcIsaOutcome)value;
+            break;
+        }
+        case TISA_FORMAT_END: return fail_at(p, at, "unexpected empty statement field");
+        }
+    }
     *out = s;
-    return ok && lit(p, ")");
+    return !compound || lit(p, ")");
 }
 
 /* ---- programs: tisa_print_program ------------------------------------------- */
@@ -416,7 +380,7 @@ static bool program(Parser *p) {
 
 void tisa_program_free(TisaProgram *p) {
     if (!p) return;
-    for (TisaStmtBlock *b = p->blocks, *next; b; b = next) { next = b->next; free(b); }
+    tisa_blocks_free(p->blocks);
     memset(p, 0, sizeof *p);
 }
 
@@ -433,7 +397,9 @@ bool tisa_parse_prefix(const char *text, size_t len, TcIsaTextStyle style,
                      TisaProgram *out, size_t *end, TisaTextError *err) {
     memset(out, 0, sizeof *out);
     Parser p = {.s = text, .n = len, .i = 0, .hol = style == TISA_TEXT_HOL, .out = out, .err = err};
-    if (!program(&p)) { tisa_program_free(out); return false; }
+    bool ok = program(&p);
+    out->blocks = p.arena.blocks;
+    if (!ok) { tisa_program_free(out); return false; }
     if (end) *end = p.i;
     return true;
 }

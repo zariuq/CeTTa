@@ -105,7 +105,7 @@ withholds all output. The exit status is that of the worst line:
   0  (Accepted N)              all N declarations of the proof file are right,
                                and it proves the specification
 
-  1  (Refused (specification LINE) WHY)
+  1  (Invalid (specification LINE) WHY)
                                the statement at this line of the specification
                                is wrong, or the proof file ends without it,
                                (Missing KIND NAME). If it does not parse, then
@@ -114,15 +114,15 @@ withholds all output. The exit status is that of the worst line:
                                docs/mm0_check.txt. Number, Formula and Text are
                                any number, any formula and any text between
                                quotation marks
-     (Refused (specification FILE LINE) WHY)
+     (Invalid (specification FILE LINE) WHY)
                                the same in a file that is imported
-     (Refused LINE (InputMismatch OFFSET (source-bytes M) (witness-bytes N)))
+     (Invalid LINE (InputMismatch OFFSET (source-bytes M) (witness-bytes N)))
                                first differing byte, counted from zero, and
                                the lengths of the specification and its witness
-     (Refused LINE (NotStringTerm NAME))
+     (Invalid LINE (NotStringTerm NAME))
                                the expansion encountered a name outside the
                                string operations or a definition with dummies
-     (Refused LINE NAME WHY)   the declaration NAME at this line of the proof
+     (Invalid LINE NAME WHY)   the declaration NAME at this line of the proof
                                file is wrong as docs/mm0_check.txt says, or it
                                is not the one of the specification:
                                (Expected KIND NAME PLACE) if another one is

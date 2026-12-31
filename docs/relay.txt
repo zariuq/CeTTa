@@ -34,6 +34,18 @@ run, check and new take precedence at their own arity in the current
 space. A missing case stays a call. Imported modules keep their own
 interpretations. Import a list of words as above or use relay:max, etc.
 
+    ./cetta --quiet --lang relay examples/relay/observations/phone_book.metta
+    ./cetta --quiet --lang relay examples/relay/observations/directory_laws.metta
+
+The phone book inserts, replaces and finds names. The second program
+uses a general selector on a directory. Relay checks two properties
+of its recursive change operation for all key and value types. Looking
+up the selected entry returns the replacement if present and remains
+absent otherwise. A disjoint selector sees the same result as before.
+The law assumes total, single-valued selectors. The typed program
+also constructs a disjoint selector by taking the opposite decision.
+A selector need not name a single key. The first matching entry wins.
+
 Run the same typed program in two notations with
 
     ./cetta --quiet --lang relay examples/relay/typed_readings.metta
@@ -82,6 +94,245 @@ column - row + n into the respective sets. The offset keeps every bit
 index nonnegative. The conformance test compares the ordered stream of
 boards with the scanning version for sizes zero through eight.
 
+Proving properties of the search in Relay
+-----------------------------------------
+
+    ./cetta --quiet --lang relay examples/relay/board_stack.metta
+    ./cetta --quiet --lang relay examples/relay/queens_theorem.metta
+
+Both examples also have an .indent.metta spelling. Start with the
+first to see ordinary recursive equations used in a proof. Stacking a
+block of rows and then removing its height recovers the original board.
+
+    (theorem undo-stack (xs ys : Board)
+      (== (undo (height xs) (stack xs ys)) ys)
+      (induction xs) (using undo-cell))
+
+The four existing declarations supply the code. The proof of undo-cell
+uses induction on a number. The second induction uses the first proof.
+The final type:check asks about the live functions under both binders.
+
+The second example reads the actual pick, safe and place clauses.
+Universal checks queens-theorem against this reading. Its two proof
+functions are in observations/queens_equations.metta.
+EveryBoard reports two checked functions. For every size n and board b,
+one turns an execution witness into evidence of Solution n b. The other
+computes an execution witness from such evidence. A Solution is a board
+of height n built from the empty board using columns 1 through n, with
+a proof of separation from every earlier row. The empty board is a
+solution at zero. Calling pick 0 alone would offer zero.
+
+AllSizes checks extensions from an arbitrary starting board. Restores
+says undoing the number of placements recovers that starting board.
+Correspondence checks the two inverse laws between execution witnesses
+and placement derivations. In observations/queens_roundtrip.metta two
+equal columns return to their own positions after both translations.
+
+The example computes the first move of each four-row solution from a
+proof. A separate program, observations/queens_bad_diagonal.metta,
+changes subtraction to addition in one diagonal test.
+The changed search produces an illegal two-row board. The earlier
+proofs still check at their old types. They fail at the changed types.
+A failed proof check by itself would not disprove a proposition.
+
+Scope of this result
+~~~~~~~~~~~~~~~~~~~~
+
+The reader in observations/queens_equations.metta admits a small
+grammar of countdown, recursive scan and guarded placement clauses.
+It abstracts variable names by slot, includes every clause at the
+requested arity and refuses an extra branch. A successful loop step
+is a dependent tuple of a column, an occurrence, evidence that the
+guard passed and a computation from the extended board. The negative
+diagonal test uses q+d = r for q = r-d on integers.
+
+The checker establishes the theorems about this interpretation.
+The source reader and its correspondence to operational evaluation
+remain separate trust obligations. A witness describes a successful
+branch. It gives no scheduling guarantee or cost bound. Its position
+uses the clause menu, which can differ from delivery order.
+
+Checking individual answers
+---------------------------
+
+    ./cetta --quiet --lang relay --syntax indent examples/relay/queens_checked.indent.metta
+
+This example runs the ordinary search and returns each board beside
+the verdict on a placement proof for that very board. Read the proof
+from the oldest row. Each step selects an occurrence from the offered
+columns, supplies a positive gap for the column and both diagonals
+of each previous queen, and continues from the extended board. The
+final board and the number of placements are indices of Route. Passing
+a proof for the other legal four-queen board fails.
+
+For the standard columns n down to 1 the board determines the
+placement positions. If a column is offered twice, two proofs can name
+different positions and end at the same board. In tests/relay/queens_routes.metta
+even a repeated choice that ultimately fails leaves an extra obligation
+while its guard is unknown. A board alone cannot resume this search.
+The judgment checks an extension. Its starting board must already be
+safe to conclude that the complete result is safe.
+
+The order also matters to a caller reading one board at a time.
+Offering 1 and 3 in opposite orders preserves the counts, even when
+all guards are pending. It changes the first page. Before switching
+an ordered search, compare the prefix that the caller already saw.
+
+    ./cetta --quiet --lang relay examples/relay/observations/queens_reordered.metta
+
+The example moves the proof for each four-queen answer to columns
+offered in ascending order. At each step rank:locate checks that the
+new occurrence has the same rank among equal columns. Both old and
+new proofs must check at the given endpoints. A second 1 can move
+from slot 1 to 2, but has no destination if only a single 1 remains.
+The separate first-row example switches order only after checking
+the whole offer bag and the prefix of answers already shown.
+
+    ./cetta --quiet --lang relay --syntax indent examples/relay/queens_waiting.indent.metta
+
+This two-row example changes the order before any guard has
+answered. The second row still lives inside each waiting reply
+binder. Moving only the outer choices would leave (3 1) first.
+The new order starts with (5 1). The move checks the rank of
+each column among equal offers and reorders both the saved forks
+and the choices inside the continuations. It does not read a table.
+
+A guard reply supplies either Clear with all the positive gaps or
+Clash pointing to a particular attack. A proof for the wrong square
+fails. A second reason to reject the same move can change the read
+record without changing the set of solutions.
+
+The ordered reader stops at the first unanswered guard. When the
+only reply covers 3, changing 3,1,1 to 1,1,3 preserves the bag of
+answers and waits. The visible first page changes. switch refuses
+that change after the first board was shown. A successful switch
+returns only the rest of the page. These examples build the finite
+guard tree in advance, so they use small menus and depths. Use the
+ordinary solver for the full enumeration.
+
+For the solution bag, keep-decisions drops the continuation after
+each answered guard. In tests/relay/queens_frontier.metta column 1
+on the board (1 3) is attacked twice. Changing the cited row leaves
+the decision unchanged. decisions checks the replacement proof at the
+same board and column. It gives no answer for either rejection and
+one question if the reply disappears. A client showing the attacking
+row can tell the two proofs apart. This reader keeps an unanswered
+guard's code so that it can act on the reply.
+
+The next two questions in queens_waiting use weigh and weights.
+With offers (1 1 3), each row has two ways to choose 1. A question
+about trying 1 on (1) therefore occurs four times. Once the guard
+replies, that move fails. The two legal boards each occur twice.
+
+For this observation the solver can visit each distinct column once
+per board. Weights multiply the number of offers for each newly placed
+column and for the pending proposal, if any. The initial board adds
+no factor. Use expand-copies to read the bag. For order, individual
+proof positions or effects, keep the original search.
+
+The example starts eight rows without constructing the full
+tree. ask-rows builds one row. Each unanswered question saves its
+continuation and the number of rows still to build. more-rows uses
+new replies to advance those questions. Clearing the first column
+opens eight children and leaves seven other questions, for fifteen
+in all. This reader drops failed branches. Changing or withdrawing
+an earlier reply gives ChangedReplies, since that could reopen one
+of those branches.
+
+For ordered repair, ordered-rows remembers the menu, depth and the
+offers reached so far. A checked rejection remains in the record.
+Only the key of a waiting guard is needed because the board and
+the number of remaining rows determine its next computation.
+more-rows can revise this record against a new table. Removing a
+rejection makes the old question visible again. A new witness is
+checked at its own square. The examples use fixed guard definitions
+and records created by the solver.
+
+    !(bind! &replies (both-rows (1 3)))
+    !(bind! &prior-search (ordered-rows (1 3) 2 nil &replies))
+    !(available &prior-search)
+    !(resume-page &prior-search ((3 1)) &replies)
+    !(available (withdraw-guard 1 (cell 1 nil) &prior-search))
+
+With the definitions in examples/relay/observations/queens_frontier.metta
+these give an ordered page of two boards, the remaining board, and
+an empty page waiting for the first guard on the second row. Passing
+that revised table to resume-page with the old prefix gives ChangedPrefix.
+The caller can then review what was already delivered.
+
+withdraw-guard takes just a column, the board before the proposal,
+and the record. Earlier boards occur as suffixes because the newest
+queen comes first. The operation revisits each matching occurrence.
+If a later update supplies replies, pass the current table to more-rows.
+A hidden reply may become useful after an earlier question is answered.
+
+    ./cetta --quiet --lang relay --syntax indent examples/relay/queens_office.indent.metta
+    ./cetta --quiet --lang relay examples/relay/queens_office.metta
+
+Put a queen in column 2 and offer 1 before 4. For one remaining row
+only 4 can produce a board. The office receives a request for 4. Its
+answer carries a proof at precisely that square. The sender needs
+the proof to obtain its grant. The receiver checks the proof before
+committing the take. Reusing the ticket returns spent. A replacement
+of the input between proposal and commit makes the ticket stale.
+
+The board (4 2) is now known. A reader returning boards in order still
+waits for the rejection of 1. Adding that proof releases the board.
+Withdrawing it makes the previous prefix unsafe to resume. The board
+itself is still legal.
+
+For a blocked search with a valid starting board and natural columns,
+subscriptions in observations/queens_watch.metta finds the current
+questions that admit a complete placement. If replies can change
+independently, these are exactly the pending questions a reader needs
+to watch to find any board. Recompute the subscription after a wake.
+Give it a trusted Rows record built by ordered-rows or its repair.
+The reader can search future rows to decide which questions matter.
+It is optional. Asking about order, witnesses or later withdrawals
+of a delivered board requires a different observation.
+
+    ./cetta --quiet --lang relay benchmarks/relay/queens_mail.metta local 8 16
+
+Use all, local or complete to watch every question, to drop immediate
+attacks, or to check for a possible completion. The size is 4 or 8.
+The last argument counts unrelated changes before the first reply.
+The clock and the answers share an office. Each change wakes a check
+of its current contents. The same later replies are already on file.
+For dense, positive columns the complete policy projects occupied
+columns and diagonals onto each next row and visits only free bits.
+It can stop at the first successful placement. A sparse menu keeps
+the direct arithmetic search. These choices affect only the question
+of existence. They do not reorder the requested board stream.
+
+    ./cetta --quiet --lang relay benchmarks/relay/queens_readings.metta 4 change
+    ./cetta --quiet --lang relay benchmarks/relay/queens_readings.metta rows 8 withdraw
+    ./cetta --quiet --lang relay benchmarks/relay/queens_readings.metta withdraw 8
+    ./cetta --quiet --lang relay benchmarks/relay/queens_readings.metta series 8 key
+    ./cetta --quiet --lang relay benchmarks/relay/queens_readings.metta series 8 table
+
+In the first command the number counts pairs of offers for columns
+1 and 4 on (1 3).
+Use same, change or withdraw to keep a guard reply, change the
+attacking row it cites, or withdraw it. Fresh, Repair, Decisions and
+Weighted count work after initial setup. Each returns the entire bag.
+Bytes measures the three printed records. An unchanged table can
+make direct repair cheaper than preparing the weighted answers.
+
+The second command asks eight rows with a partial table. It reports
+record construction, revision and fresh searches. Its Bytes field
+compares the printed ordered record with the printed table and
+expanded entries of the bag reader. The third command starts with
+all replies for two rows and eight possible columns. It compares a
+one-key withdrawal with a whole-table revision and a fresh search.
+Work counts Relay charges for each visit. ElapsedNs covers that
+visit alone. Neither measures process startup or live memory.
+
+The last two commands compare a series of edits. Both maintain the
+reply table and show a count and a page on each visit. Each edit
+withdraws a rejection of a repeated column. The first wait blocks
+the visible page even though all legal boards remain in the bag.
+Both programs compare the final record with a fresh search.
+
 MeTTa uses S-expressions by default. Write --syntax sexpr to request
 the S-expression presentation explicitly. Use --syntax indent for
 indented syntax, or --print-syntax indent to print it. Both use
@@ -124,6 +375,9 @@ An undecided predicate keeps the question available for a later reader
 unless a decisive answer already settles it.
 
 Closed calls and list loops can use CeTTa's prepared pure machine.
+That holds inside a collection or a choice, too, because one alternative
+is finished before the next one starts. A search goes in turns, so its
+calls take their steps one by one.
 CeTTa's shared search machine handles eligible choices, indexed reads,
 queries with a closed output and edits of ordinary records in &self.
 For example, the following replaces the oldest copy of (price 7).
@@ -138,10 +392,22 @@ For example, the following replaces the oldest copy of (price 7).
 Both queries return 8. Removal preserves the order of the survivors.
 A missing record leaves the bag unchanged. The machine checks the
 reachable equations before editing and never repeats a published edit
-to recover a later answer. Metered queries, redirected operations and
-edits requiring lexical scope still use the ordinary evaluator.
-CETTA_RELAY_PURE=0 disables pure preparation in Relay.
+to recover a later answer. Metered queries and redirected operations
+still use the ordinary evaluator.
+CETTA_RELAY_PURE=0 disables the shared pure register path in Relay.
 CETTA_PREPARED_PURE_REFERENCE=1 also disables shared search entry.
+Automatic scalar equation entry has a separate switch. For comparison
+with the source evaluator set CETTA_PREPARED_PURE_NATIVE=0 as well.
+
+A let has names of its own, whatever else in the function is called the
+same. So the name of a parameter can be used again for its next value.
+
+    (= (add $n $acc)
+       (if (== $n 0) $acc (let $acc (+ $acc 1) (add (- $n 1) $acc))))
+    !(add 5000 0)
+
+A chain is a let with its value first. Here (chain (+ $acc 1) $acc BODY)
+has the same meaning, and both take the same time.
 
 Run a relation backwards by supplying the result.
 
@@ -163,7 +429,7 @@ benchmarks/relay/closed_splits.metta.
 
 In a read-only query the shared machine can unpack a flat constructor
 pattern such as (let (Cut $l $r) (cuts $xs) BODY). Each field must be
-a fresh variable and the constructor must have no defining equation.
+another variable and the constructor must have no defining equation.
 The benchmark returns the cut position alongside a score based on the
 length of the rotated list.
 
@@ -426,7 +692,7 @@ Both direct and staged applications check the whole residual Pi.
 A returned mathematical function keeps an inspectable Ann with its
 type. A captured function's environment is substituted without capture
 before checking. An invalid reply is rejected even if the caller would
-have ignored the argument. See contracts.metta.
+have ignored the argument. See arrow_checks.metta.
 
     (: warmer (-> Nat Nat))
     (= (warmer $n) (+ $n 1))
@@ -452,7 +718,7 @@ An ordinary arrow checks each answer separately. For example,
 
 The first request returns True and (Error 1 (TypeMismatch Bool)).
 The erroneous branch stops before passing 1 to its caller. The next
-request returns 5. A reported contract error sets the process exit
+request returns 5. A reported type mismatch sets the process exit
 status to 1. An undecided check returns a Residual with the question.
 Asking type:check explicitly returns a judgment as ordinary data.
 
@@ -485,8 +751,9 @@ Empty arm also depends on lookups that gave no answer. A plain fact
 leaves the check asleep. An edit to an unrelated equation can do
 the same, including removal that preserves the order of the other
 rules. Changing a necessary earlier rule or signature gives a
-changed-contract residual. Several calls of the same function may
-survive an edit. For a closed ordinary application, the job compares
+stale-type-check residual. The previous check can no longer justify
+delivery. The type itself may be unchanged. Several calls of the same
+function may survive an edit. For a closed ordinary application, the job compares
 the ordered matching rules for both the written and the converted
 inputs. Even an extra copy returning the same answer changes this
 observation. No rule body runs in this comparison. When a missing
@@ -509,6 +776,51 @@ sample. The west declaration releases five samples. The east
 declaration releases the other four. Omit rows to see cumulative
 work and the elapsed nanoseconds of each take.
 
+    ./cetta --quiet --lang relay benchmarks/relay/recheck_readings.metta 1024 64
+    ./cetta --quiet --lang relay benchmarks/relay/recheck_readings.metta 1024 64 512
+
+Here a single waiter depends on one call among many clauses of prior.
+The first argument selects the number of extra clauses. The second
+is the allowance per visit. By default the edit adds one clause for
+another input. A third number gives the size of the new block.
+When a visit stops between matching occurrences, the next visit keeps
+both positions and any earlier match still awaiting its counterpart.
+The job can finish its comparison and wait for the missing declaration.
+After the declaration arrives the last page contains (Pair 12 (reading
+(first 5))). The two effects each occur once. Append home to load the
+rules into the running driver instead of a separate Space.
+
+When the old texts and declarations survive unchanged, extra local
+rules come before imports. The matcher can check just that interval
+for new hits. Removing a rule, changing a declaration or losing the
+shared texts can require the full comparison. Even on insertion,
+linking the program and checking conversions can cost more than
+scanning the new rules.
+
+    ./cetta --quiet --lang relay benchmarks/relay/recheck_readings.metta 256 128 series
+
+The series interleaves a new clause with a visit to the same worker.
+After a complete review, earlier misses can be skipped physically.
+They still count against source fuel. An edit between two visits can
+otherwise move a refusal or a write across the interruption. The series
+reports visits and charged steps for each insertion.
+
+An untyped prior(0) still uses 0 after adding prior(north). With
+(: prior (-> Nat Nat)), the new pattern can make 0 read as zero.
+An earlier match at 0 then no longer justifies the answer. A producer
+waiting for a declaration must also allow for that conversion.
+
+    ./cetta --quiet --lang relay benchmarks/relay/checked_return.metta 64 Tag 42
+    ./cetta --quiet --lang relay benchmarks/relay/dependent_fields.metta 64 42 42
+    ./cetta --quiet --lang relay benchmarks/relay/dependent_fields.metta 64 42 43
+
+The packet carries an index followed by a key for that index.
+A pause may occur while reading the numeral, filling an implicit
+argument, substituting the earlier field or comparing the types.
+The sender runs once. Only a checked key reaches the consumer.
+Reading a whole declaration or probing a later argument for a missing
+index can still require a larger grant.
+
 This rule is for ordinary arrows with fixed domains. It never gives
 an inhabitant to a dependent argument or a proof to type:check.
 An unresolved clause match or range comparison stays open. Under a
@@ -517,11 +829,21 @@ executing either. Variable patterns of let and case are local. Only
 free inputs can cause a wait. A type diagnostic bypasses the caller
 and never selects an additional Empty arm, even in nested cases.
 
+An explicit fallback can distinguish a producer with no results from
+a producer whose chosen arm returns no results. For example,
+
+    !(case (fail) ((Empty absent) (ready (fail))))
+    !(case ready ((Empty absent) (ready (fail))))
+
+The first returns absent. The second selects ready and yields
+nothing. An interruption before the producer finishes leaves that
+decision open.
+
 An arrow such as (: Square (-> Nat Shape)) with (: Shape Type)
 checks constructor fields at run time, even in a quoted value.
 To use an inductive family in a proof, declare its constructors with
 Inductive. In a closed development the written arguments also supply
-the calling contract. A definition abstracted over extra given
+the declared argument types. A definition abstracted over extra given
 parameters still has a different mathematical argument list.
 
 Proving a claim about an ordinary function
@@ -3016,13 +3338,139 @@ signature and normal keys. Rows are data for pure simulation, not
 authenticated evidence that an earlier computation took place. They
 carry no permission to act. See examples/relay/unfinished.metta.
 
-The corresponding higher-order request rules in
-langdef/definitions/Relay.module have explicit failure, choice, return
+Use open:revise on each row of a saved answer bag to check both
+Answered and Pending rows. It retains a current answer, resumes a
+current wait and returns Invalidated for a row whose earlier reply
+changed, disappeared or became conflicting. In unfinished.metta two
+zeros look identical. Only the zero that read the reply is withdrawn.
+The new results of invalidated paths require a fresh computation.
+
+    ./cetta --quiet --lang relay examples/relay/observations/shared_frontier.metta
+
+When two possible tables are known in advance, (open:common $a $b)
+returns (Common rows) with exactly their agreed replies. It filters
+the first table, retaining its order and any repeated identical rows.
+Malformed tables return InvalidTable and conflicting tables return
+Conflict. The two tables need a fixed signature and normal replies.
+
+Run the program once with these rows. At the first disagreement the
+affected branch waits, with its continuation. The example saves that
+bag with reify and reopens it with reflect. Using open:revise on the
+same saved rows gives one answer with the first table and two with the
+second. Saving only the first table's final answers loses the other
+branch because it failed there. The saved bag has no authority to
+repeat effects.
+
+The same example asks RequestReplay to infer the frontier in each
+table. Compare checks the bags of answers, questions and read records
+against the dependent program. CheckedReuse succeeds for both uses of
+the shared frontier. Reusing the finished first run in the second
+table fails because the hidden failure consumed a changed reply.
+
+If the next table is unknown, open:save keeps a record of the
+requests, replies and the continuations they used. An earlier
+question sits above the entire subtree it produced, even if every
+branch failed. open:rows reads the ordinary answers and waits from
+that record. Supplying an ordinary Answered row instead gives
+(Outside saved).
+
+    !(bind! &record (open:save &left (reading)))
+    !(open:view (open:rows (open:cut &right &record)))
+    !(bind! &repaired (open:repair &right &record))
+    !(open:rows &repaired)
+
+Use the definitions in shared_frontier.metta above. A cut stops at
+the first changed reply on each path and never enters a continuation.
+For consistent tables this gives the same record as saving a run on
+their common replies. Repair continues at these questions and earlier
+waits. It checks each new answer at the reply type of its own question.
+The result can itself be repaired. The record may retain the entire
+original program. It is local data for a fixed signature. Keep the
+origin and permissions separately when exchanging work.
+
+    ./cetta --quiet --lang relay examples/relay/observations/retained_replies.metta
+    ./cetta --quiet --lang relay benchmarks/relay/retained_replies.metta 64
+
+Supply a list of normal question keys as the third argument of
+open:save to keep used continuations only at these keys. Use
+(open:retain $keys $record) to narrow an existing record. A larger
+selection returns MissingCode. The reads, failed leaves and waiting
+programs remain. The benchmark measures the printed sizes in bytes.
+
+With (open:view $table $record) each occurrence gives (Answer $value)
+or (Question $key). Withdrawing a shared reply exposes one question
+at that read. A Question carries no code to resume. To obtain the
+actual pending program, open:repair needs the continuation at the
+first changed key on the path. When it was discarded, open:rows
+reports (NeedsContinuation $key) there. Other branches still answer.
+Restoring the original reply lets the reader use the saved subtree
+again. A conflicting table entry cannot serve as a withdrawal.
+
+RequestReplay can check the same operation without the recording.
+Ask theory:infer for (repair old program before later). The two
+outputs are the common frontier and the repaired frontier. The
+checker filters the old table by agreement, runs to the common
+frontier and requires valid resumptions to both claimed results.
+The last line of shared_frontier.metta checks the certificate and
+changes the proposed stopping point to test rejection.
+
+    ./cetta --quiet --lang relay benchmarks/relay/reopen.metta 128
+
+One late reply changes after 128 earlier replies. Compare the work
+of saving the initial run, repairing it and saving a fresh run. The
+timers surround each take. The call counts describe the retained and
+new reply applications. Work also charges for inspecting the record.
+The program compares both complete records and both bags of answers.
+
+    ./cetta --quiet --lang relay examples/relay/observations/reply_history.metta
+    ./cetta --quiet --lang relay benchmarks/relay/optional_history.metta 8 both
+    ./cetta --quiet --lang relay benchmarks/relay/optional_history.metta 8 actions
+
+history:graph turns a saved computation into a value. A shared
+reply has one event with both alternatives descending from it.
+history:past lists the ancestors of a selected event, including
+that event. history:path gives a journal at a return or failure and
+a prefix at a wait or rejected reply. history:replay takes the
+original program and one journal. It does not call a live handler.
+The example shows the same branch as a failure, a wait after cutting
+the old reply, and a success after repair. Changing the reply while
+keeping the old verdict produces ChangedOutcome.
+
+The benchmark compares ordinary visits with recording and projecting
+the same rows. It accounts separately for building the event graph.
+Use plain for just the ordinary visit. The actions case repeats a
+commit that preserves a fact. The final facts agree, but a recorded
+world also has distinct proposals and commitments. Visit charges
+do not include all the work of storing native events.
+
+The draft langdef/definitions/Relay.module describes a selection of
+guest programs. A theorem about one of its entries applies to that
+entry and the stated observation. Using it to decide something about
+an ordinary Relay program requires a separate correspondence. When
+results differ, check the program's intended behavior on both sides.
+The ordinary evaluator can run independently of this file.
+
+The draft's higher-order request rules have explicit failure, choice, return
 and waiting leaves. The RequestTables interpretation uses natural
 questions and replies. The judgment revisit checks a claimed frontier
 against the original program, then checks the reads again in the new
 table. A failed branch also retains its reads. The table version refuses
 conflicting replies at the same key; conflict is not a missing key.
+
+In RequestReplay, revise checks the origin and both tables. Its report
+keeps the old branch structure with Siblings. Each old leaf becomes
+Invalidated or Rechecked with its new frontier. A suspended leaf can
+wake to a whole tree. A failure is checked too, even though open:run
+omits it from the visible bag. Whole-frontier resume still requires
+all reads to be current. See examples/relay/where_to_resume.metta.
+
+The final two comparisons explain why checking reads does not
+reconstruct arbitrary lost work. Two branches read zero and fail.
+Changing the reply makes only one succeed. In the other example,
+asking once before a choice or once in each arm leaves the same
+two failed leaves and their read records. Withdrawing the reply
+produces one wait or two. Keep the source or the relevant earlier
+continuations when these changes are possible.
 
 DemandPolicies extends the same judgments. Forcing a nested operand runs
 it to a frontier; deliver feeds its answers to the client and puts that
@@ -3046,6 +3494,13 @@ The reader handles zero, succ, booleans, pairs, functions, application,
 let, binary amb, empty, if and nested cases. Untranslated
 keeps source outside this fragment. The guest preserves failed branches
 and puts a suspended argument's caller under its reply binder.
+
+Addition in this fragment operates on natural numbers. With a
+nonnumeric operand it returns Held with the evaluated operands,
+preserving all other branches of a choice. This reading observes a
+stuck expression. Native Relay can also attach a BadArgType diagnostic.
+An operand still waiting for a reply suspends the addition. An operand
+with no results supplies no value for it.
 
     ./cetta --quiet --lang relay --relay-text source langdef/definitions/Relay.module examples/relay/observations/ordinary_programs.metta
 
@@ -3118,6 +3573,12 @@ variables. The body sees the value and the observer retains the key.
 A single column can use take to consume rows in the receiving Space.
 Export leaves the original Space unchanged.
 
+The project judgment checks a completed column before posting it.
+Every returned value must be a natural, a Boolean or a pair built
+from those values. A proved failure contributes no row. A wait or
+a held expression, even inside a pair or one arm of a choice, blocks
+the post. The receiver cannot spend either sample on that result.
+
     !(guest:project (Space &station ())
         (quote (transform &self (, (sample $site $record) (enabled $site $on))
                  (if $on $record (Pair 0 False)))) 24)
@@ -3175,6 +3636,8 @@ Both places reporting 8 contribute to the answer.
 The benchmark times reading the Book, compiling the rules, preparing
 the request and running it three times. It retains the image and job
 as text. Each delivery uses a fresh Space and checks the whole bag.
+The final Checked contains the number of alternative terminal states
+with an unproved premise in the last run. They contribute no readings.
 The repeat count must be positive. Import time is outside the timers.
 
     (guest:compile-checked (document:text &source) "Ordinary")
@@ -3314,9 +3777,9 @@ or add RELAY_COMPARISONS="typing induction" to select drivers.
 
 The second page contains b, b, c. A page may be complete, more, waiting
 for input, paused by the allowance, interrupted or faulted. Use (take
-HANDLE N FUEL) for a semantic fuel limit. Work with an independent
-budget, such as a guest Transform engine, may need a dispatch limit
-instead or an unrestricted pull. work:live permits
+HANDLE N FUEL) for a semantic fuel limit. Single steps of the C
+Transform engine under (step one) accept finite pulls. Other guest
+operations can require a dispatch allowance or an unrestricted pull. work:live permits
 effects and observes successive live revisions. search is read-only.
 It pins the home Space revision at creation. Between pulls it checks
 that revision and the other Spaces and symbol bindings it has read,
@@ -3389,6 +3852,27 @@ watch is refused. Supply a single grant and its own proposal.
 Waiting for a Space to change
 -----------------------------
 
+    ./cetta --quiet --lang relay examples/relay/observations/reading_a_request.metta
+
+The stored request contains (scale 4) and (stamp). A direct lookup
+of 40 finds nothing. Place a Transform inside (in &east ...) and
+use (let 40 (run $x)) in its input to demand just the first field.
+The eastern equations give 40. The western equations give 44. The
+western take leaves the whole request in place. The eastern one
+consumes it. Neither runs the stamp. The example uses trusted code.
+Select the interpretation before entering the transaction.
+
+    ./cetta --quiet --lang relay examples/relay/observations/watching_a_request.metta
+
+The worker records the inbox and theory versions before the attempt.
+A failed guard leaves the message available. An edit to the arithmetic
+equation makes the same message eligible, with the inbox unchanged.
+Only the two change notices race under once. transform:commit-one
+takes a single message and records a receipt in a queue. This example
+uses the local Transform service under finite source fuel. Its owner
+chooses the language Space and can run the incoming code. A delegated
+Rule cannot request arbitrary evaluation of a message.
+
     !(bind! &events (new-space))
     !(bind! &before (work:source-epoch &events))
     !(bind! &job (work:live (work:after-change &events &before)))
@@ -3403,17 +3887,85 @@ removal changes the epoch even when the visible facts are the same.
 Work resumes on a scheduled visit. It must check the current facts
 again. Use an inbox or receipt if short-lived messages must survive.
 
-For a private world, import port and give port:await the world and
-a Transform grant on it. Run the call inside work:live. A visit with
-no match parks the job. A single successor is proposed and committed.
-Several successors return Offers for the caller to choose among.
-work:watch checks the worker's separate authority on each visit.
+For a private world, import port. Run (port:proposal &box &grant)
+inside work:live to wait for a proposal without publishing anything.
+It uses (world:propose &box &grant), which accepts a single grant
+issued by this owner. An equal copy or a fork is a different owner.
+For a Rule this yields a ticket. For a Transform it yields Offers.
+Use port:await for a Transform to commit a single successor. Several
+successors return Offers for the caller to choose among.
+
+    ./cetta --quiet --lang relay benchmarks/relay/successor_visits.metta 64 128
+
+The two postings have 64 entries each. Just one pair sums to zero.
+Finding it leaves other candidates to check. A finite pull can stop
+during the join. The next pull continues with the same bindings and
+remaining candidates. A single offer means one distinct successor
+state. Multiple matches may have produced it.
+
+For transform:step and a single Transform grant, use (step one) with
+the C backend. A finite pull pays for entering the request, advancing
+its plan and listing successor states. The guest budget still applies.
+A host pause keeps the scan. Exhausting the guest budget can instead
+give an incomplete step, which cannot authorize a take. Parsing, index
+construction, individual comparisons and final publication can each
+take substantial time. Joint grants still need whole-step execution.
+
+The private scan moves with work:transfer. It cannot be forked or
+written as a checkpoint. An edit of the world during a scan restarts
+selection on its new contents. Once a proposal has been issued, an
+edit makes it stale. Revocation before commit prevents consumption.
+A commit already in the history can still await delivery to its caller.
+
+The three-argument (work:after-change &box &before &grant) waits for
+the source while the grant stays valid. Revocation or invalidation
+of a checked premise can return revoked or changed-theory on the next
+visit even if the epoch of the facts is unchanged. The two-argument
+form still observes just the source. A separate work:watch protects
+a worker with another grant and its proposal.
 
     ./cetta --quiet --lang relay examples/relay/observations/waking_probe.metta
 
 The learner names its reply channel by quoting a process. A change of
 bound name preserves that address. Changing the body leaves the worker
 waiting. A revoked worker leaves the sample for the other worker.
+
+    ./cetta --quiet --lang relay --relay-text channels examples/oslf/channels.tcalc examples/relay/observations/channel_workers.metta
+
+Three independent channels can use separate workers. North has a race
+for a single receiver. The program compares both outcomes and the
+surviving binder on south across reference search, a single planned
+worker and three workers. Work is the planner's accounting measure.
+This is parallel exploration. A scheduled visit of a live receiver
+in the following example is a different operation.
+
+    ./cetta --quiet --lang relay examples/relay/observations/print_queue.metta
+
+Here a standing whenever is an atom in the queue. An authorized
+Transform step interprets it. The operator waits first for approval
+in the office. Two approved workers then compete for one request.
+The first scheduled take consumes it and preserves the handler. A
+revoked operator cannot consume the next request. A newly authorized
+operator can. Ordinary add-atom stores syntax. It supplies neither
+permission nor a running job.
+
+    ./cetta --quiet --lang relay examples/relay/observations/queens_service.metta
+
+Each question has a single slot. The owner checks new evidence at
+that question before issuing a write grant. Withdrawing a parent
+hides its descendants in the search. Their replies remain in their
+own slots. An existence reader may say Ready while an ordered reader
+waits. ChangedAt counts from zero in the sequence already shown.
+
+The owner samples the office epoch before reading the table and
+checks it after preparing the publication. An intervening edit gives
+Retry. A later edit invalidates the ticket. A successful publication
+takes the request, so repeating it cannot deliver another copy.
+
+Dispatches tree limits outer work, including nested pulls. The guest
+step uses its own budget. A finite source-fuel visit can pause before
+the step even with a large allowance. Repeating that allowance need
+not make progress. Local Rule proposals support source fuel.
 
 Every nested Relay pull borrows all active callers' permissions while
 running, including with ordinary take. A child losing only its own
@@ -3728,7 +4280,11 @@ local evaluator to report. Apply it to quoted code, then to a function
 whose argument is the demand. The same client can run under name or
 eager; a nested scope can override it without editing any declarations.
 This is explicit parameter passing, not a mutable ambient switch.
-See examples/relay/scoped_demand.metta.
+Run examples/relay/scoped_demand.metta without a guest definition.
+The last three results show the same number 7. The eager caller has
+already written to a fresh Space at entry to the client. The two
+delayed callers have yet to write. Two uses of the same operand
+distinguish the delayed callers by the number of writes they make.
 
 A module:search has an immutable source and no caller registry.
 work:freeze preserves pending branches and eligible argument, dispatch
@@ -3844,6 +4400,18 @@ fragment. Only the latter uses the stock bound and one serial witness.
 Interleaving is not simultaneous disjoint consumption. In particular,
 a loan may be returned before the next use. See rounds.metta and
 borrow.metta. Neither checker declares a pairwise test sufficient.
+
+    ./cetta --quiet --lang relay examples/relay/observations/shared_credit.metta
+
+East and west can both read the policy. When both requests need the
+same last credit, two proposals are possible but the first publication
+invalidates the other ticket. A fork has its own credit. Its receipt
+cannot justify a second spend in the first world. With a separate
+credit for each request, either order succeeds. The final bags agree
+even though a reader of insertion order can tell which service went
+first. The last two actions consume nothing. Placing the lock first
+changes the answer of the test for its absence. These are local
+worlds. They do not replicate a log.
 
 Simultaneous participants
 -------------------------
@@ -6712,7 +7280,7 @@ They cannot supply one case of an induction. An unresolved reading
 preserves its reason, such as equation-coverage or recursive-equation.
 Only the checked mathematical definition is added to the caller.
 After a source edit (Ref forward n) denotes the saved meaning and
-(forward n) asks about the current rule. A conflicting contract blocks
+(forward n) asks about the current equation. A conflicting type declaration blocks
 the current reading. See tests/relay/existing_equations.metta and
 tests/relay/recursive_equations.metta.
 
@@ -7637,6 +8205,26 @@ of constants, with a minimum of 1. fm:advance accepts a table budget.
 fm:verify checks either a model or one counterexample per table, with
 no gaps or repeated ranks. See countermodel.metta and finite_decision.metta.
 
+Revising a model search
+-----------------------
+
+    ./cetta --quiet --lang relay examples/relay/observations/model_pages.metta
+    ./cetta --quiet --lang relay examples/relay/observations/resuming_models.metta
+
+For an ordered list of candidates, screen the earlier prefix by p.
+When evidence adds q, screen that page by q and the unopened suffix
+by both. In model_pages, Relay checks by induction that joining these
+results gives exactly the ordered list obtained by starting over.
+Repeated occurrences stay repeated. The theorem assumes two total
+tests. Withdrawal can make a discarded candidate relevant again.
+
+In resuming_models either switch can light a lamp. Two continuations
+add different observations. The same lit table has two distinct
+checked explanations. After withdrawal the original owner recovers a
+dark counterexample. An old exclusion fails even if relabelled.
+The example exposes the unopened rank interval before forking. The
+page theorem does not establish completeness of the model checker.
+
 An unbounded program as a model
 ------------------------------
 
@@ -8318,6 +8906,12 @@ version graph; it need not be the smallest set of dependencies. A fork
 retains a snapshot but starts a fresh graph. causes.metta and
 reentry.metta show refusal, authorization changes and repeated states.
 
+(world:history &hall usage) returns (HistoryUsage events bytes) to
+the owner without materializing the events. An unrecorded world
+reports two zeros. The byte count includes the history object and
+live allocations in its arena. It excludes unused arena capacity,
+the world itself and the caller's copies of the event data.
+
 Resuming an experiment
 ----------------------
 
@@ -8709,9 +9303,18 @@ names. Replacing an equation can remove the opportunity entirely.
 A failed word guard restarts that call in the ordinary evaluator and
 suppresses further attempts in that evaluation of the same theory.
 
-This optimization is for unrestricted value queries only. In particular
-a paused search, a limited episode or competing branches cannot rely
-on an unchanged number of steps. Work interfaces retain ordinary steps.
+An unrestricted depth-first query can use a closed, deterministic
+calculation inside collapse, case, superpose and work:once. The next
+alternative waits for the selected branch. The caller still collects
+each occurrence, chooses the arm and decides when to stop. For example,
+the following two calls keep both copies of the answer.
+
+    !(reflect (collapse (amb (total 100 0) (total 100 0))))
+
+A fair search can give another branch a turn between two instructions.
+Work interfaces, step counts, limited episodes, suspended alternatives
+and live readers retain ordinary steps. An explicit method also keeps
+its own rules for observing execution statistics.
 CETTA_PREPARED_PURE_NATIVE=0 disables automatic compilation; eager
 attempts it immediately. Neither setting changes the explicit request
 method:prepare. CETTA_PREPARED_PURE_DEBUG=1 reports automatic routes
@@ -8858,6 +9461,88 @@ The two batches read different keys in one Space. Adding a second
 answer to the later question invalidates both combined tables. The
 first batch stays current and can take the later question again.
 A change to the earlier key then invalidates both parent and child.
+
+Replacing a candidate program
+-----------------------------
+
+    ./cetta --quiet --lang relay --syntax indent examples/relay/observations/changed_map.indent.metta
+    ./cetta --quiet --lang relay benchmarks/relay/replaced_program.metta 12
+
+Two stations start with the same learned map. At the eastern station,
+twice followed by step and step followed by step both send 1 to 3.
+They disagree on 3. Replacing the eastern program preserves its
+training result and changes the prediction from 7 to 5. The earlier
+proposal stops. The new proposal checks the selection and publishes 5.
+
+    (learn:study MODELS TRIALS JUDGE (By SELECT))
+
+SELECT takes a model and a trial value. It must return exactly one
+closed (Use PART). JUDGE receives only PART and that trial value.
+Missing, repeated or open selections leave the comparison pending.
+Keep both functions pure. Without By the study uses the ordinary
+whole-model comparison and retains no table of selected parts.
+
+Ask for (Replace I MODEL) to create a child study with a new program
+at zero-based position I. Positions stay distinct even when two
+programs agree. Only that row is revisited. At each trial the child
+selects its part again. It keeps the old verdict on an unchanged part,
+including a refutation or pending verdict. All other selected parts
+go to JUDGE. This includes trials whose sources are currently withdrawn.
+More works before or after Replace. Closing a parent prevents further
+use of its child.
+
+Ask for Comparisons to inspect the last operation. Run counts fresh
+calls to JUDGE, Reused counts retained verdicts among revisited cells
+and Unselected counts cells with no unique closed input. Untouched rows
+add nothing to the counts. Editing a live equation can invalidate the
+study, even when changing a program supplied as data would be local.
+
+    ./cetta --quiet --lang relay examples/relay/observations/live_map.metta
+    ./cetta --quiet --lang relay --syntax indent examples/relay/observations/live_map.indent.metta
+    ./cetta --quiet --lang relay benchmarks/relay/station_edits.metta 128 8
+
+Here each station resolves a helper from its own Space. Replacing
+the eastern equation while a proof waits invalidates that column.
+The western search remains current. Compare the selected maps before
+and after the edit. The one changed position requires one fresh test.
+Its other test is reused. Both tests at the other position stand.
+
+The owner checks both stations again after proof acceptance. Before
+changing a helper, edit-helper takes Using and installs Editing in
+the same world that holds the slot. Competing editors see Busy.
+An edit starting after the last check invalidates the ticket, even
+if it restores the original program. Every writer must participate.
+An interrupted writer can leave the station closed.
+
+    ./cetta --quiet --lang relay examples/relay/observations/recover_station.metta
+
+The recovery example gives the editor a generation and one watched
+worker. A successor takes that generation before resuming the edit.
+It replaces an old equation, fills the gap after a removal or recognizes
+the installed target. Two equations or an unexpected value cause a
+conflict. A paused worker from the old generation stays stale, even
+after transfer. This assumes one issuer and cooperative writers.
+
+The live-map example changes
+one position and treats ambiguous helper lookup as unresolved.
+A station search pins its home revision, so even an unrelated local
+edit can require refreshing that column. The benchmark alternates the
+helper and withdraws a source after each edit. The second argument is
+the interval between independent studies. Zero keeps all ancestors.
+For this alternating workload, pair keeps the two recurring studies,
+selects by the full ordered program list and rechecks their dependencies.
+
+    ./cetta --quiet --lang relay benchmarks/relay/study_chain.metta 256 16
+
+The first number is the number of replacements. Zero as the second
+number keeps every child open until the end. A positive number starts
+an independent study at that interval and closes the older readers.
+The benchmark checks the two source selections after every change.
+Starting again trades more comparisons for a shorter chain of readers.
+Only do this when earlier versions need no further queries.
+
+Revising live predictions
+-------------------------
 
 The supported prediction starts with the observation that 1 becomes 3. It adds
 the probe results using More. The guarded proposal reads the live
@@ -9224,6 +9909,58 @@ To reproduce the six declarations of the receiving theory, use Lean
 
     lean -o Indexed.olean Indexed.lean
     LEAN_PATH=. leanexport Indexed -- Indexed.lengthAfterMap Eq.refl Eq.rec > Indexed.ndjson
+
+    ./cetta --quiet --lang relay --syntax indent --relay-text journey "$d/Itinerary.ndjson" "$d/return_trip.indent.metta"
+
+Does reversing twice recover the whole route, including the stop
+joining each pair of subroutes? Run the same file without the text
+grant to see the local results and the reply receiver-required.
+
+    (auto MODULE ByConstructors QUESTION)
+
+QUESTION can be a closed product ending in an identity or a theorem
+whose right side is its last bound variable. In the latter form the
+type of that variable supplies the carrier. With the module from
+itinerary.metta, this returns a search.
+
+    !(auto &m ByConstructors (quote (theorem return (a b : Nat) (p : Route a b)
+       (== (rec.reverse b a (rec.reverse a b p)) p))))
+
+Pull the search with take. The procedure reads the last input's family
+and constructs one method per constructor. Each direct recursive field
+supplies a hypothesis at its own indices. Identity elimination changes
+one field at a time. The ordinary checker must validate the result.
+An unsupported request can return a residual. An empty complete page
+means that this attempt found no proof. Neither is a refutation.
+
+For loops at station zero, Home uses the checked theorem as a local
+law. Plain reflexivity fails on an unknown loop. Inside Home two turns
+reduce to the input. The returned proof checks outside Home as well.
+Dropping intermediate stops still gives a program with the right
+endpoints, but its double reversal loses information.
+See tests/relay/return_trip.metta and tests/relay/by_constructors.metta.
+
+The link (TypeOf Refl) asks the source module for the type of the
+argument under the enclosing binders. Lambda domains in calls to local
+functions come from their declared products at the previous arguments.
+The receiver checks all of these choices. Itinerary.lean supplies five
+declarations including dependencies. With the tools above, run
+
+    lean -o Itinerary.olean Itinerary.lean
+    LEAN_PATH=. leanexport Itinerary -- Itinerary.roundTrip Eq.refl Eq.rec > Itinerary.ndjson
+
+Use benchmarks/relay/route_proof.metta with the journey text grant.
+The arguments setup, search, emit and check stop after installation,
+proof replay, writing the article and in-process receipt respectively.
+For a separate receiver, send the output of emit to a fresh file.
+
+    ./cetta --quiet --lang relay --relay-text journey "$d/Itinerary.ndjson" benchmarks/relay/route_proof.metta emit > trip.ndjson
+    ./cetta --quiet --lang lean --profile sealed trip.ndjson
+    ./cetta --no-results --lang petta tools/check_lean_export.metta --reader json --policy sealed runtime/checkers/lean.inferences.tcalc trip.ndjson
+
+The writer can share a repeated annotation under unrelated binders
+when the entire annotated term is closed. Open occurrences still use
+the domains in scope at the point where they occur.
 
     d=examples/relay/observations
     ./cetta --quiet --lang relay --relay-text measure "$d/Measure.ndjson" "$d/rotation_lean.metta"

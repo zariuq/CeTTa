@@ -6,6 +6,7 @@
  * emitters and other realizations are compared with.
  */
 #include "tisa_ref.h"
+#include "tisa_shapes.h"
 
 #include <inttypes.h>
 #include <stdarg.h>
@@ -51,9 +52,16 @@ typedef struct {
 } Typing;
 
 typedef struct {
-    bool   returns;   /* no path comes to the statement's end: each ends in RETURN or LEAVE */
+    bool   stops;     /* no path falls through (RETURN or a scoped LEAVE) */
     Typing after;     /* the typing where it falls through */
 } Flow;
+
+/* LEAVE exits from the paid body at a lexical tail. Only those exits
+ * contribute here. In particular a returned word cannot reach the join. */
+typedef struct {
+    bool reachable;
+    Typing at;
+} LoopExit;
 
 typedef struct {
     const TcIsaProgram *prog;
@@ -118,12 +126,6 @@ static bool equal_typing(const Typing *x, const Typing *y) {
     return true;
 }
 
-/* What holds behind two ways that lead to one place. */
-static Flow either(const Flow *x, const Flow *y) {
-    return (Flow){.returns = x->returns && y->returns,
-                  .after = x->returns ? y->after : y->returns ? x->after : join(&x->after, &y->after)};
-}
-
 static uint16_t bit(uint8_t r) { return (uint16_t)(1u << r); }
 
 #ifdef TISA_REF_CHECK_TYPES
@@ -146,10 +148,20 @@ static void record_typing(const TcIsaStmt *s, const Typing *t) {   /* s may stan
 
 static bool admit_instr(Admit *a, const TcIsaInstr *i, Typing *t, uint16_t locked) {
     const TcIsaProgram *p = a->prog;
-    bool writes = i->op != TISA_OP_STORE;
-    TcIsaValType result = i->ty;
-    uint8_t region = 0;
-    uint16_t reads = 0;
+    NEED((unsigned)i->op < TISA_NUM_OPS, "unknown opcode %d", (int)i->op);
+    const TcIsaOperation *op = &tisa_ops[i->op];
+    uint16_t reads = tisa_register_reads(i);
+    NEED(reads != UINT16_MAX, "%s reads an unknown register", op->name);
+    bool frame = op->access == TISA_ACCESS_READ && i->region_id == TISA_REGION_FRAME;
+    if (!frame) {
+        for (uint8_t r = 0; r < TISA_NUM_VREGS; ++r)
+            NEED(!(reads & bit(r)) || typed(t, r), "%s reads untyped v%u", op->name, (unsigned)r);
+    }
+    bool writes = op->result != TISA_RESULT_NONE;
+    TcIsaValType result = op->result == TISA_RESULT_POINTER ? TISA_TYPE_PTR :
+                          op->result == TISA_RESULT_BOOLEAN ? TISA_TYPE_BOOL : i->ty;
+    uint8_t region = op->result == TISA_RESULT_POINTER ? i->region_id : 0;
+    NEED(!writes || (unsigned)result < TISA_LEN(tisa_types), "%s has unknown result type", op->name);
     if (writes)
         NEED(i->dst < TISA_NUM_VREGS && !(locked & bit(i->dst)),
              "instruction writes v%u, which cannot be written here", (unsigned)i->dst);
@@ -160,46 +172,35 @@ static bool admit_instr(Admit *a, const TcIsaInstr *i, Typing *t, uint16_t locke
         NEED(i->ty != TISA_TYPE_BOOL || i->imm64 <= 1, "IMM BOOL value outside {0,1}");
         break;
     case TISA_OP_MOV:
-        NEED(typed(t, i->src1), "MOV reads untyped v%u", (unsigned)i->src1);
-        reads = bit(i->src1);
         if (result == TISA_TYPE_UNINIT) result = t->type[i->src1];
         NEED(result != TISA_TYPE_BOOL || t->type[i->src1] == TISA_TYPE_BOOL, "MOV BOOL needs a BOOL source");
         NEED(result != TISA_TYPE_PTR || t->type[i->src1] == TISA_TYPE_PTR, "MOV PTR needs a PTR source");
         region = t->region[i->src1];
         break;
     case TISA_OP_BIN:
-        NEED(typed(t, i->src1) && (i->bit_width != 0 || typed(t, i->src2)), "BIN reads an untyped register");
-        NEED(i->subop <= TISA_BIN_SREM, "BIN operation %u unknown", (unsigned)i->subop);
+        NEED(i->subop < TISA_NUM_BINS, "BIN operation %u unknown", (unsigned)i->subop);
         if (tisa_bin_checked(i->subop))
             NEED(i->ty == TISA_TYPE_U64, "checked BIN needs U64 type");
         else if (i->ty == TISA_TYPE_BOOL)
-            NEED((i->subop == TISA_BIN_AND || i->subop == TISA_BIN_OR || i->subop == TISA_BIN_XOR) &&
+            NEED(tisa_binaries[i->subop].domain == TISA_DOMAIN_BITWISE &&
                  t->type[i->src1] == TISA_TYPE_BOOL &&
-                 (i->bit_width != 0 ? i->imm64 <= 1 : t->type[i->src2] == TISA_TYPE_BOOL),
+                 (i->bit_width ? i->imm64 <= 1 : t->type[i->src2] == TISA_TYPE_BOOL),
                  "BIN BOOL needs AND, OR or XOR of two BOOL operands");
         else NEED(integer_type(i->ty), "BIN needs an integer or BOOL type");
-        reads = bit(i->src1) | (i->bit_width != 0 ? 0 : bit(i->src2));
         break;
     case TISA_OP_SHIFT:
-        NEED(typed(t, i->src1), "SHIFT reads untyped v%u", (unsigned)i->src1);
         NEED(integer_type(i->ty), "SHIFT needs an integer type");
-        NEED(i->subop <= TISA_SHIFT_SHRS, "SHIFT operation %u unknown", (unsigned)i->subop);
+        NEED(i->subop < TISA_LEN(tisa_shifts), "SHIFT operation %u unknown", (unsigned)i->subop);
         NEED(i->bit_width < (narrow(i->ty) ? 32u : 64u), "SHIFT amount %u too large", (unsigned)i->bit_width);
-        reads = bit(i->src1);
         break;
     case TISA_OP_EXTRACT:
-        NEED(typed(t, i->src1), "EXTRACT reads untyped v%u", (unsigned)i->src1);
         NEED(integer_type(i->ty), "EXTRACT needs an integer type");
         NEED(i->bit_width >= 1 && (unsigned)i->scale_lg2 + i->bit_width <= 64u, "EXTRACT field outside the word");
-        reads = bit(i->src1);
         break;
     case TISA_OP_ADDR:
         NEED(declared(p, i->region_id), "ADDR names undeclared region %u", (unsigned)i->region_id);
         NEED(pointer_to(t, i->src1, i->region_id), "ADDR base v%u is not PTR(%u)", (unsigned)i->src1, (unsigned)i->region_id);
-        NEED(i->src2 == 0xFFu || typed(t, i->src2), "ADDR index is untyped");
         NEED(i->scale_lg2 <= 3u, "ADDR scale above 8");
-        reads = bit(i->src1) | (i->src2 == 0xFFu ? 0 : bit(i->src2));
-        result = TISA_TYPE_PTR; region = i->region_id;
         break;
     case TISA_OP_LOAD:
         if (i->region_id == TISA_REGION_FRAME) {
@@ -217,32 +218,23 @@ static bool admit_instr(Admit *a, const TcIsaInstr *i, Typing *t, uint16_t locke
             NEED(i->subop == TISA_MEM_U8 || i->subop == TISA_MEM_U32 || i->subop == TISA_MEM_U64, "LOAD width must be 1, 4 or 8");
             NEED(integer_type(i->ty) || i->ty == TISA_TYPE_BOOL, "LOAD from a region needs a value type");
         }
-        reads = bit(i->src1);
         break;
     case TISA_OP_STORE:
         NEED(i->region_id < p->nregions && p->regions[i->region_id].mode == TISA_CAP_RW,
              "STORE to region %u, which is not writable", (unsigned)i->region_id);
         NEED(pointer_to(t, i->src1, i->region_id), "STORE base v%u is not PTR(%u)", (unsigned)i->src1, (unsigned)i->region_id);
-        NEED(i->bit_width != 0 || typed(t, i->src2), "STORE value v%u is untyped", (unsigned)i->src2);
         NEED(i->subop == TISA_MEM_U8 || i->subop == TISA_MEM_U32 || i->subop == TISA_MEM_U64, "STORE width must be 1, 4 or 8");
-        reads = bit(i->src1) | (i->bit_width != 0 ? 0 : bit(i->src2));
         break;
     case TISA_OP_CMP:
-        NEED(typed(t, i->src1), "CMP reads untyped v%u", (unsigned)i->src1);
-        NEED(i->bit_width != 0 || typed(t, i->src2), "CMP reads untyped v%u", (unsigned)i->src2);
-        NEED(i->subop <= TISA_CMP_SLE, "CMP condition %u unknown", (unsigned)i->subop);
-        reads = bit(i->src1) | (i->bit_width != 0 ? 0 : bit(i->src2));
-        result = TISA_TYPE_BOOL;
+        NEED(i->subop < TISA_LEN(tisa_comparisons), "CMP condition %u unknown", (unsigned)i->subop);
         break;
     case TISA_OP_SELECT:
         NEED(typed(t, i->src3) && t->type[i->src3] == TISA_TYPE_BOOL, "SELECT condition v%u is not BOOL", (unsigned)i->src3);
-        NEED(typed(t, i->src1) && typed(t, i->src2), "SELECT reads an untyped register");
         NEED(i->ty != TISA_TYPE_UNINIT, "SELECT has no type");
         NEED(i->ty != TISA_TYPE_BOOL || (t->type[i->src1] == TISA_TYPE_BOOL && t->type[i->src2] == TISA_TYPE_BOOL),
              "SELECT BOOL needs BOOL operands");
         NEED(i->ty != TISA_TYPE_PTR || (t->type[i->src1] == TISA_TYPE_PTR && pointer_to(t, i->src2, t->region[i->src1])),
              "SELECT PTR needs two pointers to one region");
-        reads = bit(i->src1) | bit(i->src2) | bit(i->src3);
         region = t->region[i->src1];
         break;
     default:
@@ -250,8 +242,8 @@ static bool admit_instr(Admit *a, const TcIsaInstr *i, Typing *t, uint16_t locke
     }
     if (a->out) {
         a->out->read_regs |= reads;
-        if (i->op == TISA_OP_LOAD && i->region_id != TISA_REGION_FRAME) a->out->read_regions |= bit(i->region_id);
-        if (i->op == TISA_OP_STORE) a->out->written_regions |= bit(i->region_id);
+        if (op->access == TISA_ACCESS_READ && !frame) a->out->read_regions |= bit(i->region_id);
+        if (op->access == TISA_ACCESS_WRITE) a->out->written_regions |= bit(i->region_id);
     }
     if (writes) {
         t->type[i->dst] = result;
@@ -261,23 +253,24 @@ static bool admit_instr(Admit *a, const TcIsaInstr *i, Typing *t, uint16_t locke
     return true;
 }
 
-/* leave is where LEAVE goes from the end of s, with what holds there; NULL
- * where LEAVE cannot stand. */
-static bool admit_stmt(Admit *a, const TcIsaStmt *s, const Typing *in, uint16_t locked, Flow *leave, Flow *f);
+static bool admit_stmt(Admit *a, const TcIsaStmt *s, const Typing *in, uint16_t locked,
+                       LoopExit *exit, Flow *f);
 
 /* The typing at every entry to a loop body: the least typing above the
  * loop's entry typing that the body preserves. Each round can only widen a
  * register's type, at most three times (BOOL, U32Z, U64, none), so this ends
- * within 3 * TISA_NUM_VREGS + 1 rounds. leave, unless NULL, gets what holds
- * where the body leaves the loop, from the last round. */
-static bool loop_invariant(Admit *a, const TcIsaStmt *body, Typing *invariant, uint16_t locked, Flow *leave) {
+ * within 3 * TISA_NUM_VREGS + 1 rounds. */
+static bool loop_invariant(Admit *a, const TcIsaStmt *body, Typing *invariant, uint16_t locked,
+                           LoopExit *exit) {
     uint32_t before = a->out->fund_points;
     for (unsigned round = 0; round <= 3 * TISA_NUM_VREGS; ++round) {
         Flow f;
-        a->out->fund_points = before;        /* each point counts once, not once in every round */
-        if (leave) *leave = (Flow){.returns = true, .after = *invariant};
-        if (!admit_stmt(a, body, invariant, locked, leave, &f)) return false;
-        if (f.returns) return true;          /* the body never comes back to the header */
+        /* Count the body's sites once, independent of widening. Only the
+         * final pass has the invariant needed for a sound exit typing. */
+        a->out->fund_points = before;
+        if (exit) exit->reachable = false;
+        if (!admit_stmt(a, body, invariant, locked, exit, &f)) return false;
+        if (f.stops) return true;          /* the body never comes back to the header */
         Typing next = join(invariant, &f.after);
         if (equal_typing(&next, invariant)) return true;
         *invariant = next;
@@ -285,10 +278,13 @@ static bool loop_invariant(Admit *a, const TcIsaStmt *body, Typing *invariant, u
     return refuse(a, "loop typing did not settle");   /* unreachable: see above */
 }
 
-static bool admit_stmt(Admit *a, const TcIsaStmt *s, const Typing *in, uint16_t locked, Flow *leave, Flow *f) {
-    f->returns = false;
+static bool admit_stmt(Admit *a, const TcIsaStmt *s, const Typing *in, uint16_t locked,
+                       LoopExit *exit, Flow *f) {
+    f->stops = false;
     f->after = *in;
     if (!s) return true;
+    NEED((unsigned)s->kind < TISA_LEN(tisa_controls), "unknown statement kind %d", (int)s->kind);
+    if (tisa_controls[s->kind].charge != TISA_CHARGE_NONE) ++a->out->fund_points;
     switch (s->kind) {
     case TISA_CTRL_INSTR:
 #ifdef TISA_REF_CHECK_TYPES
@@ -300,8 +296,10 @@ static bool admit_stmt(Admit *a, const TcIsaStmt *s, const Typing *in, uint16_t 
         if (!admit_stmt(a, s->u.seq.first, in, locked, NULL, &first)) return false;
         /* A statement after one that always returns is unreachable; it is
            still checked, under the typing the first one ended with. */
-        if (!admit_stmt(a, s->u.seq.second, &first.after, locked, leave, f)) return false;
-        f->returns = first.returns || f->returns;
+        LoopExit unreachable = {0};
+        LoopExit *tail = first.stops && exit ? &unreachable : exit;
+        if (!admit_stmt(a, s->u.seq.second, &first.after, locked, tail, f)) return false;
+        f->stops = first.stops || f->stops;
         return true;
     }
     case TISA_CTRL_IF: {
@@ -309,9 +307,10 @@ static bool admit_stmt(Admit *a, const TcIsaStmt *s, const Typing *in, uint16_t 
         NEED(typed(in, c) && in->type[c] == TISA_TYPE_BOOL, "IF condition v%u is not BOOL", (unsigned)c);
         if (a->out) a->out->read_regs |= bit(c);
         Flow yes, no;
-        if (!admit_stmt(a, s->u.if_cond.then_branch, in, locked, leave, &yes) ||
-            !admit_stmt(a, s->u.if_cond.else_branch, in, locked, leave, &no)) return false;
-        *f = either(&yes, &no);
+        if (!admit_stmt(a, s->u.if_cond.then_branch, in, locked, exit, &yes) ||
+            !admit_stmt(a, s->u.if_cond.else_branch, in, locked, exit, &no)) return false;
+        f->stops = yes.stops && no.stops;
+        f->after = yes.stops ? no.after : no.stops ? yes.after : join(&yes.after, &no.after);
         return true;
     }
     case TISA_CTRL_COUNT_LOOP:
@@ -350,27 +349,28 @@ static bool admit_stmt(Admit *a, const TcIsaStmt *s, const Typing *in, uint16_t 
         NEED(s->u.ret.outcome == TISA_OUTCOME_FIRED || s->u.ret.outcome == TISA_OUTCOME_REFUSED ||
              s->u.ret.outcome == TISA_OUTCOME_UNSUPPORTED, "RETURN outcome %d not allowed", (int)s->u.ret.outcome);
         if (a->out) a->out->read_regs |= bit(s->u.ret.ret_reg);
-        f->returns = true;
+        f->stops = true;
         return true;
     case TISA_CTRL_FUND:
         NEED(s->u.fund.units >= 1, "FUND of zero units");
-        if (a->out) a->out->fund_points += 1;
         return true;
     case TISA_CTRL_FUNDED_LOOP: {
-        NEED(s->u.funded_loop.units >= 1, "funded loop with entries of zero units");
-        Typing invariant = *in;
-        Flow left, paused;
-        /* The body runs, or the pause, from the same typing: that of every entry. */
-        if (!loop_invariant(a, s->u.funded_loop.body, &invariant, locked, &left) ||
-            !admit_stmt(a, s->u.funded_loop.pause, &invariant, locked, NULL, &paused)) return false;
-        if (a->out) a->out->fund_points += 1;
-        *f = either(&left, &paused);
+        NEED(s->u.funded_loop.units, "funded loop entry has zero price");
+        Typing header = *in;
+        LoopExit left = {0};
+        if (!loop_invariant(a, s->u.funded_loop.body, &header, locked, &left)) return false;
+        if (!admit_stmt(a, s->u.funded_loop.pause, &header, locked, NULL, f)) return false;
+        if (left.reachable) {
+            f->after = f->stops ? left.at : join(&left.at, &f->after);
+            f->stops = false;
+        }
         return true;
     }
     case TISA_CTRL_LEAVE:
-        NEED(leave, "LEAVE stands elsewhere than at the end of a funded loop's body");
-        *leave = either(leave, &(Flow){.after = *in});
-        f->returns = true;
+        NEED(exit, "LEAVE requires the tail of a funded loop body");
+        exit->at = exit->reachable ? join(&exit->at, in) : *in;
+        exit->reachable = true;
+        f->stops = true;
         return true;
     }
     return refuse(a, "unknown statement kind %d", (int)s->kind);
@@ -378,13 +378,14 @@ static bool admit_stmt(Admit *a, const TcIsaStmt *s, const Typing *in, uint16_t 
 
 /* A bound on what one run can add to the receipt, as a natural number:
  * false when it exceeds 64 bits. A loop that cannot iterate pays nothing,
- * whatever its body. A funded loop has no bound but the allowance. */
+ * whatever its body. */
 static bool max_receipt(const TcIsaStmt *s, uint64_t *out) {
     uint64_t x = 0, y = 0;
     *out = 0;
     if (!s) return true;
     switch (s->kind) {
     case TISA_CTRL_FUND: *out = s->u.fund.units; return true;
+    case TISA_CTRL_FUNDED_LOOP: return false; /* only the caller's allowance bounds the run */
     case TISA_CTRL_SEQ:
         return max_receipt(s->u.seq.first, &x) && max_receipt(s->u.seq.second, &y) && !__builtin_add_overflow(x, y, out);
     case TISA_CTRL_IF:
@@ -397,7 +398,6 @@ static bool max_receipt(const TcIsaStmt *s, uint64_t *out) {
     case TISA_CTRL_EARLY_EXIT_LOOP:
         if (!s->u.early_exit_loop.max_iters) return true;
         return max_receipt(s->u.early_exit_loop.body, &x) && !__builtin_mul_overflow((uint64_t)s->u.early_exit_loop.max_iters, x, out);
-    case TISA_CTRL_FUNDED_LOOP: return false;
     default: return true;
     }
 }
@@ -434,7 +434,7 @@ bool tisa_admit(const TcIsaProgram *prog, TcIsaAdmission *out, char *err, size_t
     entry.region[TISA_V0] = 0;
     Flow f;
     if (!admit_stmt(a, prog->root, &entry, bit(TISA_V0), NULL, &f)) return false;
-    NEED(f.returns, "a path ends without RETURN");
+    NEED(f.stops, "a path ends without RETURN");
     uint64_t bound;
     a->out->max_receipt_fits = max_receipt(prog->root, &bound);
     a->out->max_receipt = a->out->max_receipt_fits ? bound : UINT64_MAX;
@@ -450,7 +450,7 @@ typedef struct {
     TcIsaRuntimeFrame  *frame;
     uint64_t           *v;          /* registers v0..v11 */
     TcIsaOutcome        outcome;
-    bool                left;       /* LEAVE ran, and its loop has not ended yet */
+    bool                leaving;    /* intercepted by the nearest funded body */
 } Run;
 
 /* Section 7: a failure leaves its code in status and ret_val. */
@@ -462,14 +462,6 @@ static bool fail(Run *r, TcIsaOutcome o) {
 }
 
 #define CHECK_BOOL(r, w) do { if ((w) > 1) return fail((r), TISA_OUTCOME_INVALID_INPUT); } while (0)
-
-/* Section 8. False, with nothing paid, when the allowance has less than u left. */
-static bool pay(Run *r, uint32_t u) {
-    uint64_t allowance = r->frame->fuel_budget, receipt = r->frame->fuel_used;
-    if (allowance - receipt < u) return false;
-    r->frame->fuel_used = receipt + u;
-    return true;
-}
 
 /* The address of [e, e + width) when it lies inside region; e computed exactly. */
 static bool inside(Run *r, uint8_t region, wide e, unsigned width, uint64_t *at) {
@@ -543,7 +535,7 @@ static bool instruction(Run *r, const TcIsaInstr *i) {
         out = norm(i->ty, v[i->src1]);
         break;
     case TISA_OP_BIN: {
-        uint64_t x = v[i->src1], y = i->bit_width != 0 ? i->imm64 : v[i->src2];
+        uint64_t x = v[i->src1], y = i->bit_width ? i->imm64 : v[i->src2];
         if (i->ty == TISA_TYPE_BOOL) { CHECK_BOOL(r, x); CHECK_BOOL(r, y); }
         switch ((TcIsaBinOp)i->subop) {
         case TISA_BIN_ADD:   out = x + y; break;
@@ -618,15 +610,22 @@ static bool instruction(Run *r, const TcIsaInstr *i) {
     case TISA_OP_STORE:
         if (!inside(r, i->region_id, (wide)v[i->src1] + i->disp32, i->subop, &at))
             return fail(r, TISA_OUTCOME_INVALID_INPUT);
-        store_le(at, i->subop, i->bit_width != 0 ? i->imm64 : v[i->src2]);
+        store_le(at, i->subop, i->bit_width ? i->imm64 : v[i->src2]);
         return true;
     }
     v[i->dst] = out;
     return true;
 }
 
-/* Sections 3, 7 and 8. False when the run does not come to the end of s: it
- * stopped, or left the funded loop in whose body s stands (r->left). */
+/* Keep the receipt on a failed payment. Entry validation and each
+ * successful payment ensure used <= budget, so neither expression wraps. */
+static bool debit(TcIsaRuntimeFrame *f, uint32_t units) {
+    if (units > f->fuel_budget - f->fuel_used) return false;
+    f->fuel_used += units;
+    return true;
+}
+
+/* Sections 3, 7 and 8. False on a terminal result or transfer out of a body. */
 static bool statement(Run *r, const TcIsaStmt *s) {
     uint64_t *v = r->v;
     if (!s) return true;
@@ -680,17 +679,17 @@ static bool statement(Run *r, const TcIsaStmt *s) {
         r->frame->ret_val = v[s->u.ret.ret_reg];
         return false;
     case TISA_CTRL_FUND:
-        return pay(r, s->u.fund.units) || fail(r, TISA_OUTCOME_EXHAUSTED);
+        return debit(r->frame, s->u.fund.units) || fail(r, TISA_OUTCOME_EXHAUSTED);
     case TISA_CTRL_FUNDED_LOOP:
-        while (pay(r, s->u.funded_loop.units)) {
+        while (debit(r->frame, s->u.funded_loop.units)) {
             if (statement(r, s->u.funded_loop.body)) continue;
-            bool left = r->left;             /* else the run stopped */
-            r->left = false;
-            return left;
+            if (!r->leaving) return false;
+            r->leaving = false;
+            return true;
         }
         return statement(r, s->u.funded_loop.pause);
     case TISA_CTRL_LEAVE:
-        r->left = true;
+        r->leaving = true;
         return false;
     }
     return fail(r, TISA_OUTCOME_UNSUPPORTED);

@@ -20,6 +20,7 @@
 (ACT shared-pattern-activation "(= (qshared (quote $x) $x) $x) " "(let $d (catch (Error origin (Forbidden reason))) (let $r (qshared (quote $d) $d) reached))" "(Error origin (Forbidden reason))")
 (ACT original-value-unmodified "(= (qshared (quote $x) $x) $x) " "(let $d (catch (Error origin (Forbidden reason))) (let $r (catch (qshared (quote $d) $d)) (Box $d)))" "(Box (Error origin (Forbidden reason)))")
 
+(ACTSource "petta" root-metta "" "(let $d (catch (Error origin (Forbidden reason))) (let $v (evalc $d &self) reached))")
 (ACTSource "petta" standard-opener "(: unquote (-> Atom %Undefined%)) (= (unquote (quote $x)) (eval $x)) " "(let $d (catch (Error origin (Forbidden reason))) (let $v (unquote (quote $d)) reached))")
 (ACTSource "petta" user-opener "(= (qopen (quote $x)) $x) " "(let $d (catch (Error origin (Forbidden reason))) (let $v (qopen (quote (quote $d))) reached))")
 (ACTSource "petta" quoted-data-pattern "" "(let $d (catch (Error origin (Forbidden reason))) (let (quote $a) (quote (quote $d)) (Box $a)))")

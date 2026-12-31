@@ -1041,12 +1041,10 @@ bool tc_private_issuance(TcProgram *p, const TcInterpretation *how) {
         if (p->check[i] == TC_CHECK_PROJECT) return false;
         if (p->check[i] == TC_CHECK_ISSUE) issues = true;
     }
-    if (!issues || tc_dynamic_program(p, p->atom, p->atoms)) return false;
+    if (!issues) return false;
     for (size_t i = 0; i < p->rules; ++i)
         if (p->rule[i].selects || p->rule[i].assembles || p->rule[i].tell_choices) return false;
     walk_begin(p->terms);
-    for (size_t i = 0; i < p->atoms; ++i)
-        if (!tc_ground(p->terms, p->atom[i]) || !private_literals(p->terms, p->atom[i])) return false;
     for (size_t i = 0; i < p->terms_len; ++i)
         if (!private_literals(p->terms, p->term[i])) return false;
     for (size_t i = 0; i < p->checks_len; i += 4)
@@ -1054,6 +1052,14 @@ bool tc_private_issuance(TcProgram *p, const TcInterpretation *how) {
             !private_literals(p->terms, (TcTerm)p->check[i+2])) return false;
     for (size_t i = 0; i < p->halts; ++i)
         if (!private_literals(p->terms, p->halt[i])) return false;
+    return true;
+}
+
+bool tc_private_atoms(TcTerms *terms, const TcTerm *atoms, size_t count) {
+    if (!atoms) return count == 0;
+    walk_begin(terms);
+    for (size_t i = 0; i < count; ++i)
+        if (!tc_ground(terms, atoms[i]) || !private_literals(terms, atoms[i])) return false;
     return true;
 }
 
@@ -1194,6 +1200,10 @@ static bool constructor_room(TcProgram *p) {
 }
 
 TcDecision tc_program_add_context_port(TcProgram *p, TcContextPort port) {
+    /* The permission concerns the member places of this whole carrier.
+     * A numbered port, binder body or congruence cannot grant it. */
+    if (port.once && (port.port != UINT32_MAX || port.equational || port.body || port.binder_sort || port.sort))
+        return TC_DECIDED_DECLINED;
     for (uint32_t i = p->port_slots ? p->port_slot[tc_head_place(port.head, p->port_slots)] : 0; i; i = p->port_link[i - 1]) {
         TcContextPort known = p->port[i - 1];
         if (known.head != port.head || known.equational != port.equational) continue;
@@ -1203,7 +1213,7 @@ TcDecision tc_program_add_context_port(TcProgram *p, TcContextPort port) {
          * ports selected by 'each'. A plain context can separately
          * license a descent into the body or into the whole field. */
         if (known.body != port.body && !port.equational) continue;
-        if (known.body != port.body || known.sort != port.sort ||
+        if (known.body != port.body || known.once != port.once || known.sort != port.sort ||
             (known.binder_sort != port.binder_sort &&
              (port.equational || (known.binder_sort && port.binder_sort))))
             return TC_DECIDED_DECLINED;

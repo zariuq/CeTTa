@@ -1,5 +1,9 @@
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #define _POSIX_C_SOURCE 200809L
 #include "internal.h"
+#include "../open_memstream_v1.h"
 #include "tcalc_cli.h"
 #include "tcalc_formation.h"
 #include "../../src/utf8.h"
@@ -43,12 +47,20 @@ typedef struct TargetSearch {
     struct TargetSearch *next;
 } TargetSearch;
 
+typedef struct InverseSource {
+    Node *node;
+    const char *status;
+    size_t count;
+    struct InverseSource *next;
+} InverseSource;
+
 typedef struct {
     bool asked, complete, enumerated;
     Edge *edges;
     Node *equality_source;
     const char *status, *provider, *parameters, *representative, *program;
     TargetSearch *searches;
+    InverseSource *sources;
 } Listing;
 
 struct Node {
@@ -80,6 +92,7 @@ typedef struct {
     CeArena arena, predicate_terms;
     ObligationSite *outstanding;
     Quantifier *parameters;
+    struct Formula *contexts;
     Constructor *carriers;
     Node *nodes;
     Node **table;
@@ -93,6 +106,7 @@ typedef struct {
     struct Conversion *conversions;
     struct Valuation *valuation;
     struct Proof *proof;
+    struct FixCache *fixed_cache;
     struct TreeBasis *bases;
     struct Advance *advance;
     const struct OfferedStep *offers;
@@ -116,7 +130,7 @@ enum {
     LIMIT_INVERSE=1u<<4, LIMIT_LABEL=1u<<5, LIMIT_STRUCTURE=1u<<6, LIMIT_DOMAIN=1u<<7,
     LIMIT_RELATION=1u<<8, LIMIT_FORM=1u<<9, LIMIT_SPLITS=1u<<10, LIMIT_REPEAT=1u<<11,
     LIMIT_JUDGMENT=1u<<12, LIMIT_EQUATION=1u<<13, LIMIT_TERM=1u<<14,
-    LIMIT_NUMBER=1u<<15, LIMIT_MEMORY=1u<<16
+    LIMIT_NUMBER=1u<<15, LIMIT_MEMORY=1u<<16, LIMIT_INTERFACE=1u<<17
 };
 
 static Truth suspended(Graph *g, unsigned reason) {
@@ -142,7 +156,7 @@ static void limits(Graph *g, FILE *out) {
         {LIMIT_FORM,"constructor-presentations"}, {LIMIT_SPLITS,"scope-factorization"},
         {LIMIT_REPEAT,"replication-prefix"},{LIMIT_JUDGMENT,"judgment-search"},
         {LIMIT_EQUATION,"equation-class"},{LIMIT_TERM,"term-size"},
-        {LIMIT_NUMBER,"number-size"},{LIMIT_MEMORY,"memory"}
+        {LIMIT_NUMBER,"number-size"},{LIMIT_MEMORY,"memory"},{LIMIT_INTERFACE,"operation-interface"}
     };
     if (g->incomplete) g->limits|=LIMIT_STRUCTURE;
     if (!g->remaining || !g->canonical) g->limits|=LIMIT_WORK;
@@ -356,6 +370,15 @@ static Node *instance(Graph *g, Node *term) {
 typedef struct Scope { const char *sort; struct Scope *outer; const char *hint; } Scope;
 typedef struct { const char *name; Node *value; size_t uses; } Hole;
 
+/* During formation a hole is a parameter. If the enclosing operator
+ * changes sorts, the port supplies the first known type of that hole. */
+static bool uses_hole(Hole *hole, const char *expected) {
+    if (hole->uses++) return false;
+    if (!hole->value->sort && hole->value->parameter)
+        hole->value->sort=expected?expected:"";
+    return !expected || same(expected,hole->value->sort);
+}
+
 /* The explicitly named atoms of a binding domain are additional
  * parameters in an open presentation. Its fibre is not enumerated. */
 static bool binding_sort(const Theory *t, const char *sort) {
@@ -462,6 +485,14 @@ static const char *concrete_sort(Theory *t, const char *name) {
 
 static const char *structural_type(Graph *g, CeAtom *x) {
     Theory *t=&g->o->guest;
+    if (x->len==2) {
+        Collection kind=collection_kind(atom_text(x->items[0]),true);
+        if (kind) {
+            const char *element=structural_type(g,x->items[1]);
+            for (Constructor *c=t->carriers;c;c=c->next_carrier)
+                if (c->kind==kind && same(c->element,element)) return c->sort;
+        }
+    }
     if (form(x,"arrow",2) || form(x,"Arrow",2)) {
         const char *from=structural_type(g,x->items[1]), *to=structural_type(g,x->items[2]);
         return from && to?ce_format(&g->arena,"(%s -> %s)",from,to):NULL;
@@ -469,7 +500,12 @@ static const char *structural_type(Graph *g, CeAtom *x) {
     return concrete_sort(t,sort_code_name(t,atom_text(x)));
 }
 
-static const char *query_sort(Graph *, CeAtom *, Node **);
+typedef struct DomainLayer {
+    Collection kind;
+    struct DomainLayer *outer;
+} DomainLayer;
+
+static const char *query_sort(Graph *, CeAtom *, Node **, DomainLayer **);
 
 /* Public query terms and closed Transform answers use the same signature.
  * Interned subjects erase binder spelling and sort bag elements, retaining
@@ -480,7 +516,7 @@ static Node *read_term(Graph *g, CeAtom *x, const char *expected, Scope *scope, 
     expected=object_sort(g,expected);
     if (!wire && form(x,"as",2) && x->items[0]->kind==CE_ATOM_SYMBOL && !constructor(t,"as")) {
         Node *index=NULL;
-        const char *sort=query_sort(g,x->items[1],&index);
+        const char *sort=query_sort(g,x->items[1],&index,NULL);
         if (!sort || (index && index->parameter) || (expected && !same(expected,sort))) return NULL;
         return read_term(g,x->items[2],sort,scope,hole,false);
     }
@@ -533,8 +569,7 @@ static Node *read_term(Graph *g, CeAtom *x, const char *expected, Scope *scope, 
         return only?read_abstraction(g,x,*only,scope,hole,false):NULL;
     }
     if (hole && form(x,"fvar",1) && same(atom_text(x->items[1]),hole->name)) {
-        ++hole->uses;
-        return (!expected || same(expected,hole->value->sort)) ? plugged(g,hole,scope) : NULL;
+        return uses_hole(hole,expected) ? plugged(g,hole,scope) : NULL;
     }
     if (!wire && x->kind==CE_ATOM_SYMBOL) {
         size_t k=0;
@@ -611,10 +646,10 @@ static Node *read_term(Graph *g, CeAtom *x, const char *expected, Scope *scope, 
         CeAtom *part=x->items[i+1];
         const char *word=atom_text(part);
         if (c->element && hole && word && !strncmp(word,"...",3) && same(word+3,hole->name)) {
-            if (i+1!=n || !same(hole->value->sort,c->sort)) return NULL;
-            ++hole->uses;
+            if (i+1!=n || !uses_hole(hole,c->sort)) return NULL;
             Node *value=plugged(g,hole,scope);
-            if (value->head==c)
+            if (value->parameter) parts[used++]=value;
+            else if (value->head==c)
                 for (size_t j=0;j<value->n;++j) parts[used++]=value->parts[j];
             else if (c->flatten || (c->unit && value->head && same(value->head->name,c->unit)))
                 parts[used++]=value;
@@ -723,7 +758,7 @@ static bool trace_of(Graph *g, CeAtom *type, CeAtom *source, CeAtom *witness, St
     for (size_t i=1;i<witness->len;++i) {
         CeAtom *part=witness->items[i];
         if (!trace->rule && part->len>=4 &&
-            (same(atom_text(part->items[0]),"forward") || same(atom_text(part->items[0]),"backward")))
+            (same(atom_text(part->items[0]),"forward") || same(atom_text(part->items[0]),"reverse")))
             trace->source=part->items[3];
         if (part->len<4 || !same(atom_text(part->items[0]),"rewrite")) continue;
         trace->rule=atom_text(part->items[1]);
@@ -778,11 +813,17 @@ static bool add_claim(Graph *g, Listing *listing, CeAtom *claim, const char *lin
 
 #include "memo.inc"
 
+static size_t listing_bytes(size_t work, size_t rate) {
+    return work>(SIZE_MAX-3)/rate?SIZE_MAX-3:work*rate;
+}
+
 static char *run_listing(Graph *g, const char *text, size_t allowance, bool check_direct) {
     char *profile=ce_format(&g->arena,"budget=%zu",allowance);
     char *data=NULL,*errors=NULL;
     size_t bytes=0, len=0;
-    FILE *out=open_memstream(&data,&bytes), *err=open_memstream(&errors,&len);
+    size_t prefix=listing_bytes(allowance,64)+1;
+    FILE *out=cetta_open_prefix_v1(&data,&bytes,prefix,NULL);
+    FILE *err=cetta_open_memstream_v1(&errors,&len,NULL);
     if (!out || !err) {
         if (out) fclose(out);
         if (err) fclose(err);
@@ -795,8 +836,10 @@ static char *run_listing(Graph *g, const char *text, size_t allowance, bool chec
     const TcalcRunOptions options={.rigid_free_collections=true};
     int status=check_direct ? tcalc_checked_listing(text,strlen(text),allowance,g->replay_work,out,err) :
                             tcalc_run_text_options(text,strlen(text),"tcalc",profile,&options,out,err);
+    bool damaged=ferror(out) || ferror(err);
     int end=fclose(out), diagnostics=fclose(err);
-    if (status || end || diagnostics) fail(g,len?errors:"step request failed");
+    if (status || damaged || end || diagnostics) fail(g,len && errors?errors:"step request failed");
+    if (bytes>prefix && data) data[prefix]=0;
     free(errors);
     return data;
 }
@@ -905,17 +948,26 @@ static Listing *read_listing(Graph *g, Listing *l, const char *text, bool back) 
      * long ones together for 256. A replay reads the same listings in the
      * same order, so it cuts them at the same places. */
     size_t length=report?strlen(report):0;
-    bool cut=length/64>g->work;
-    if (cut) length=whole_observations(report,g->work*64);
+    size_t limit=listing_bytes(g->work,64);
+    bool cut=length>limit;
+    if (cut) length=whole_observations(report,limit);
     if (length>4096) {
-        if ((g->reading+length)/256>g->work) { cut=true; length=0; }
+        size_t total=listing_bytes(g->work,256);
+        if (length>total-g->reading) { cut=true; length=0; }
         else g->reading+=length;
     }
     /* A quoted value can span physical lines. Parse the sequence once
      * and retain the original bytes of each complete observation. */
     CeAtom *rows=NULL;
-    char *sequence=report?ce_format(&g->arena,"(%.*s)",(int)length,report):NULL;
-    size_t size=sequence?strlen(sequence):0;
+    size_t size=length+2;
+    char *sequence=NULL;
+    if (report) {
+        sequence=ce_alloc(&g->arena,size+1);
+        sequence[0]='(';
+        memcpy(sequence+1,report,length);
+        sequence[length+1]=')';
+        sequence[size]=0;
+    }
     if (sequence && !ce_atom_read(&g->arena,(CeText){(unsigned char *)sequence,size},
                                   &rows,&g->o->error)) g->failed=true;
     for (size_t i=0;rows && i<rows->len && !g->failed;++i) {
@@ -943,6 +995,17 @@ static Listing *read_listing(Graph *g, Listing *l, const char *text, bool back) 
     remember_result(g,saved,report,l->enumerated);
     free(fresh);
     return l;
+}
+
+/* The console request copies the guest program. Only the resulting
+ * terms, proofs and coverage survive the call, even on a large class. */
+static void read_at(Graph *g, Listing *l, Node *source, bool back) {
+    CeArena tmp={0};
+    const char *request=l->equality_source?"representatives":"derivations";
+    const char *sort=wire_sort(&tmp,&g->o->guest,source->sort);
+    const char *text=ce_format(&tmp,"%s(%s %s %s)\n",l->program,request,sort,source->text);
+    read_listing(g,l,text,back);
+    ce_arena_free(&tmp);
 }
 
 #include "conversions.inc"
@@ -1026,13 +1089,13 @@ static Listing *steps(Graph *g, Node *n, bool back) {
     }
     Node *source=t->laws && !back ? expose(g,n) : n;
     if (source!=n) l->representative=source->text;
-    char *text=ce_format(&g->arena,"%s(derivations %s %s)\n",program,wire_sort(&g->arena,t,n->sort),source->text);
     l->program=program;
     if (g->selected) {
         selected_steps(g,n,source,l,back);
         return l;
     }
-    read_listing(g,l,text,back);
+    if (back && t->explicit_equations) inverse_class(g,n,l);
+    else read_at(g,l,source,back);
     if (t->explicit_equations) for (Edge *e=l->edges;e && !g->failed;e=e->next)
         e->target=class_representative(g,e->target);
     return l;
@@ -1083,13 +1146,15 @@ static void seek_target(Graph *g, Node *source, Node *target) {
 typedef struct Formula {
     const char *op, *name, *hole;
     size_t count, n;
-    struct Formula **args, *parent, *binder, *object, *block;
+    struct Formula **args, *parent, *binder, *object, *block, *next_context;
     Quantifier *scope, *quantifier;
     size_t level, proof_id, inner_binders, test_index;
     bool negative, backward, universal, group;
     Node **targets;
     Node *point, *index;
+    DomainLayer *layers;
     bool checked_point;
+    unsigned memo_scope;
     Judgment *judgment;
     Node *claim;
     Slot *focus;
@@ -1128,8 +1193,27 @@ static const char *fibre_sort(Graph *g, Node *code) {
 
 /* Quantification over a fibre needs an actual family application.
  * Earlier law variables may occur among its indices. */
-static const char *query_sort(Graph *g, CeAtom *x, Node **index) {
+static const char *query_sort(Graph *g, CeAtom *x, Node **index, DomainLayer **layers) {
     Theory *t=&g->o->guest;
+    /* A structural type can wrap an indexed family without being
+     * a term in the language's universe. Keep the wrappers outside
+     * the code of the element while a law variable is still open. */
+    if (t->indexed && x->len==2 && x->items[0]->kind==CE_ATOM_SYMBOL) {
+        Collection kind=collection_kind(atom_text(x->items[0]),true);
+        if (kind) {
+            DomainLayer *outer=layers?*layers:NULL;
+            if (layers) {
+                *layers=ce_alloc(&g->arena,sizeof(**layers));
+                **layers=(DomainLayer){kind,outer};
+            }
+            const char *element=query_sort(g,x->items[1],index,layers);
+            if (!element) return NULL;
+            const char *sort=structural_sort(&g->arena,t,kind,element);
+            if (*index && (*index)->parameter) return sort;
+            Constructor *c=collection_for(g,kind,sort);
+            return c?c->sort:NULL;
+        }
+    }
     const char *name=concrete_sort(t,structural_type(g,x));
     if (name) {
         Constructor *head=constructor(t,name);
@@ -1157,7 +1241,12 @@ static const char *query_sort(Graph *g, CeAtom *x, Node **index) {
 
 static const char *queried_sort(Graph *g, const Formula *f) {
     if (!f->index) return f->name;
-    return fibre_sort(g,instance(g,f->index));
+    const char *sort=fibre_sort(g,instance(g,f->index));
+    for (DomainLayer *p=f->layers;sort && p;p=p->outer) {
+        sort=structural_sort(&g->arena,&g->o->guest,p->kind,sort);
+        if (!collection_for(g,p->kind,sort)) return NULL;
+    }
+    return sort;
 }
 
 static bool modal(const char *op) {
@@ -1252,6 +1341,8 @@ static Formula *formula(Graph *g, CeAtom *x, Formula *parent, bool negative) {
                 if (form(l,"in",3)) {
                     if (f->backward || !(f->hole=atom_text(l->items[1]))) return NULL;
                     f->context=l->items[2];
+                    f->next_context=g->contexts;
+                    g->contexts=f;
                     l=l->items[3];
                 }
                 if (!check_label(g,l)) return NULL;
@@ -1269,12 +1360,12 @@ static Formula *formula(Graph *g, CeAtom *x, Formula *parent, bool negative) {
                     collection_kind(atom_text((*v)->items[0]),true):COLLECTION_NONE;
                 if (arrow) {
                     if (!(f->name=structural_type(g,*v))) return NULL;
-                } else if (group) {
+                } else if (group && !t->indexed) {
                     const char *member=atom_text((*v)->items[1]);
                     if (!known_sort(t,member)) return NULL;
                     f->name=ce_format(&g->arena,"(%s %s)",collection_type(group),quote(&g->arena,member));
                 } else if (same(type,"Sort")) {
-                    if (!(f->name=query_sort(g,*v,&f->index))) return NULL;
+                    if (!(f->name=query_sort(g,*v,&f->index,&f->layers))) return NULL;
                 } else if (!(f->name=atom_text(*v))) return NULL;
                 if (same(type,"Count") && !natural(f->name,&f->count)) return NULL;
                 if (same(type,"Kind") && !collection_kind(f->name,true)) return NULL;
@@ -1324,6 +1415,7 @@ static Truth fixed(Graph *g, Env *env, Node *n, size_t depth, size_t stack) {
 #include "reachability.inc"
 #include "progress.inc"
 #include "proof.inc"
+#include "fixed_cache.inc"
 
 static Truth term_equality(Graph *, Node *, Node *);
 static Truth reaches(Graph *, Formula *, Node *, Node *, Visit *, bool, size_t);
@@ -1352,10 +1444,38 @@ static Truth reaches(Graph *g, Formula *f, Node *n, Node *goal, Visit *seen, boo
     return result;
 }
 
+/* A single outer reach has precisely the test of μX.(is goal or ◇X).
+ * Use the same breadth-first cut before considering a backwards search.
+ * The test is a real formula occurrence retained for evidence and replay. */
+static Formula *reach_point(Graph *g, Formula *f) {
+    Formula *test=ce_alloc(&g->arena,sizeof(*test));
+    *test=(Formula){.op="is",.n=1,.targets=f->targets,.parent=f};
+    return test;
+}
+
+/* The constructor algebra in a one-variable context has one extra
+ * generator at the variable's sort. Open nodes are shared with other
+ * queries in this formula. Only admit the indicated variable, including
+ * in a compound body. A further binder needs its own context. */
+typedef struct Domain {
+    const char *sort;
+    struct Domain *outer;
+    Node *local;
+} Domain;
+
+static bool fits_context(const Node *n, const Node *local) {
+    if (!n->open) return true;
+    if (!local || n->open!=1) return false;
+    if (!n->head) return n==local;
+    for (size_t i=0;i<n->n;++i)
+        if (!fits_context(n->parts[i],local)) return false;
+    return true;
+}
+
 /* Enumerate a finite sort by sums of constructor products. A cycle,
  * binding slot, external carrier or exhausted account leaves an open
  * domain. A discovered inhabitant still supplies existential evidence. */
-static bool products(Graph *g, Constructor *c, Node **args, size_t pos) {
+static bool products(Graph *g, Constructor *c, Node **args, size_t pos, Node *local) {
     if (!g->remaining) return false;
     --g->remaining;
     if (pos==c->arity) {
@@ -1366,14 +1486,14 @@ static bool products(Graph *g, Constructor *c, Node **args, size_t pos) {
     }
     const char *sort=c->wrapped?c->wrapped->sort:c->args[pos].sort;
     for (Node *n=g->nodes;n;n=n->next) {
-        if (n->open || !same(n->sort,sort)) continue;
+        if (!same(n->sort,sort) || !fits_context(n,local)) continue;
         args[pos]=n;
-        if (!products(g,c,args,pos+1)) return false;
+        if (!products(g,c,args,pos+1,local)) return false;
     }
     return true;
 }
 
-static bool enumerate(Graph *, const char *, Scope *);
+static bool enumerate(Graph *, const char *, Domain *);
 
 #include "fibres.inc"
 #include "words.inc"
@@ -1381,19 +1501,29 @@ static bool enumerate(Graph *, const char *, Scope *);
 /* A set over a covered finite domain is finite too. The empty set is
  * always available, even if a recursive type prevents full enumeration.
  * The table holds one node per member, regardless of its derivations. */
-static bool collection_domain(Graph *g, Constructor *c, Scope *scope) {
+static bool collection_domain(Graph *g, Constructor *c, Domain *scope) {
     application(g,c,NULL,0);
-    if (!enumerate(g,c->element,scope)) return false;
+    bool covered=enumerate(g,c->element,scope);
     size_t count=0;
-    for (Node *n=g->nodes;n;n=n->next) if (!n->open && same(n->sort,c->element)) ++count;
-    if (!count) return true;
-    if (c->kind!=SET || count>=sizeof(size_t)*8) return false;
-    size_t size=(size_t)1<<count;
-    if (size-1>g->remaining) return false;
+    for (Node *n=g->nodes;n;n=n->next) if (same(n->sort,c->element) && fits_context(n,scope->local)) ++count;
+    if (!count) return covered;
+    size_t size=c->kind==SET && covered && count<sizeof(size_t)*8?(size_t)1<<count:0;
+    if (!size || size-1>g->remaining) {
+        /* Even in an unbounded collection a known member witnesses a
+         * singleton. This never certifies exhaustion of the domain. */
+        for (Node *n=g->nodes;n && g->remaining>1;n=n->next) {
+            if (!same(n->sort,c->element) || !fits_context(n,scope->local)) continue;
+            --g->remaining;
+            Node **member=ce_alloc(&g->arena,sizeof(*member));
+            *member=n;
+            application(g,c,member,1);
+        }
+        return false;
+    }
     Node **values=ce_alloc(&g->arena,count*sizeof(*values));
     size_t k=0;
     for (Node *n=g->nodes;n;n=n->next)
-        if (!n->open && same(n->sort,c->element)) values[k++]=n;
+        if (same(n->sort,c->element) && fits_context(n,scope->local)) values[k++]=n;
     for (size_t mask=1;mask<size;++mask) {
         --g->remaining;
         size_t used=0;
@@ -1406,19 +1536,16 @@ static bool collection_domain(Graph *g, Constructor *c, Scope *scope) {
     return true;
 }
 
-static bool enumerate(Graph *g, const char *sort, Scope *outer) {
+static bool enumerate(Graph *g, const char *sort, Domain *outer) {
     Theory *t=&g->o->guest;
     size_t height=0;
-    for (Scope *p=outer;p;p=p->outer)
+    for (Domain *p=outer;p;p=p->outer)
         if (same(sort,p->sort) || ++height>1024) return false;
     if (!g->remaining) return false;
     --g->remaining;
-    Scope current={.sort=sort,.outer=outer};
+    Domain current={.sort=sort,.outer=outer,.local=outer?outer->local:NULL};
     Slot function;
-    if (arrow_slot(g,sort,&function)) {
-        arrow_witnesses(g,sort,function,&current);
-        return false;
-    }
+    if (arrow_slot(g,sort,&function)) return arrow_members(g,function,&current);
     for (Constructor *c=t->carriers;c;c=c->next_carrier)
         if (same(sort,c->sort)) return collection_domain(g,c,&current);
     for (Constructor *c=g->carriers;c;c=c->next_carrier)
@@ -1452,14 +1579,14 @@ static bool enumerate(Graph *g, const char *sort, Scope *outer) {
         bool finite=true;
         for (size_t j=0;finite && j<c->arity;++j)
             finite=!c->args[j].levels && enumerate(g,c->wrapped?c->wrapped->sort:c->args[j].sort,&current);
-        if (!finite || !products(g,c,ce_alloc(&g->arena,c->arity*sizeof(Node *)),0)) complete=false;
+        if (!finite || !products(g,c,ce_alloc(&g->arena,c->arity*sizeof(Node *)),0,current.local)) complete=false;
     }
     /* Each normal form is a value from a different constructor or a
      * single application of the involution to such a value. Applying
      * it again returns the original. Other recursive constructors
      * retain their own coverage obligations. */
     if (involution) for (Node *n=g->nodes;n;n=n->next) {
-        if (n->open || !same(n->sort,sort) || n->head==involution) continue;
+        if (!same(n->sort,sort) || !fits_context(n,current.local) || n->head==involution) continue;
         if (!g->remaining) return false;
         --g->remaining;
         unary(g,involution,n);
@@ -1612,7 +1739,7 @@ static Truth unary_relation(Graph *g, Formula *f, Node *n) {
     External *base=rel->negative?rel->negative:rel;
     Truth in=NO;
     if (same(n->sort,base->sorts[0])) {
-        in=related(g,base,&n,0,"");
+        in=related(g,base,&n,ce_format(&g->arena," %s",n->text));
         if (in==OPEN) return base->closed?suspended(g,LIMIT_EQUATION):waiting_for(g,site);
         if (rel->negative) in=negate(in);
     }
@@ -1665,12 +1792,31 @@ static Truth constructor_test(Graph *g, Formula *f, Node *n, Env *env, size_t de
     return arguments(g,f,n,env,depth,stack);
 }
 
+/* A missing canonical presentation prevents a structural observation.
+ * It says nothing about a propositional constant or a Boolean connective.
+ * Check every requested premise separately. This permits e.g. an unknown
+ * disjunct and a proved one, without certifying the unknown premise. */
+static bool needs_presentation(Graph *g, Formula *f, Node *n) {
+    if (!g->incomplete) return false;
+    if (f->binder) return true;
+    const char *op=f->op;
+    if (same(op,"top") || same(op,"bot") || same(op,"and") || same(op,"or") || same(op,"not"))
+        return false;
+    /* A missing structural law leaves reflexivity intact. If building
+     * the two representatives ran out of work, their interned identity
+     * alone cannot certify that comparison. */
+    if (same(op,"is") || same(op,"isNot")) return !g->canonical || n!=f->targets[0];
+    if (modal(op)) return f->count && !plain(f->args[0],f->universal?"top":"bot");
+    return true;
+}
+
 static Truth meaning(Graph *g, Formula *f, Node *n, Env *env, size_t depth, size_t stack) {
     if (!g->remaining || g->failed || stack>1024)
         return suspended(g,stack>1024?LIMIT_STACK:LIMIT_WORK);
     --g->remaining;
     ++g->visits;
     const char *op=f->op;
+    if (needs_presentation(g,f,n)) return suspended(g,LIMIT_STRUCTURE);
     if (f->binder) {
         while (env && env->fix!=f->binder &&
                (!f->binder->block || env->fix->block!=f->binder->block)) env=env->outer;
@@ -1722,7 +1868,9 @@ static Truth meaning(Graph *g, Formula *f, Node *n, Env *env, size_t depth, size
         for (size_t i=0;i<f->n;++i) {
             size_t limit=depth<1024?depth:1024;
             Node *target=instance(g,f->targets[i]);
-            Truth q=reaches(g,f,n,target,NULL,false,limit);
+            Truth q=!stack && f->n==1 && !g->selected ?
+                reachable_test(g,n,reach_point(g,f),false,limit) :
+                reaches(g,f,n,target,NULL,false,limit);
             if (q==OPEN && g->o->guest.inverse_complete)
                 q=reaches(g,f,target,n,NULL,true,limit);
             v=either(v,q);
@@ -1766,19 +1914,33 @@ static Truth evaluate(Graph *g, Formula *f, Node *n, Env *env, size_t depth, siz
     Proof *p=g->proof;
     if (!n) return suspended(g,LIMIT_DOMAIN);
     if (p && p->reading) return verify_claim(g,f,n,env,depth,stack);
+    FixKey key={0};
+    if (fix_candidate(f,env)) {
+        Reuse *old=fixed_lookup(g,f,n,env,depth,false,0,&key);
+        if (old) {
+            if (p) proof_append(&p->stack,old->claim);
+            if (old->truth==OPEN) {
+                if (old->open) return waiting_for(g,*old->open);
+                return suspended(g,LIMIT_ROUNDS);
+            }
+            return old->truth;
+        }
+    }
     ObligationSite *prior=g->outstanding;
     g->limits=0;
     if (p) proof_label(p,f,n);
     size_t start=p?p->stack.n:0;
     Truth v=meaning(g,f,n,env,depth,stack);
+    if (v!=OPEN && needs_presentation(g,f,n)) v=suspended(g,LIMIT_STRUCTURE);
     if (p) proof_record(p,f,n,depth,v,start);
+    if (v==OPEN && g->limits && g->outstanding==prior)
+        waiting_for(g,(ObligationSite){.why=g->limits,.op=f->op,.sort=n->sort,
+                                       .term=n->sort && *n->sort?n->text:NULL});
+    if (key.use) fixed_remember(g,&key,v,p?p->stack.v[start]:0);
     if (v!=OPEN) {
         g->limits=previous;
         g->outstanding=prior;
     } else {
-        if (g->limits && g->outstanding==prior)
-            waiting_for(g,(ObligationSite){.why=g->limits,.op=f->op,.sort=n->sort,
-                                           .term=n->sort && *n->sort?n->text:NULL});
         g->limits|=previous;
     }
     return v;
@@ -1814,6 +1976,16 @@ static void evidence(Graph *g, FILE *out) {
         if (g->selected) { fputs(",\"source_sort\":",out); oslf_json(out,n->sort); }
         if (l->provider) { fputs(",\"provider\":",out); oslf_json(out,l->provider); }
         if (l->parameters) { fputs(",\"parameters\":",out); oslf_json(out,l->parameters); }
+        if (l->sources) {
+            fputs(",\"inverse_sources\":[",out);
+            for (InverseSource *p=l->sources;p;p=p->next) {
+                if (p!=l->sources) fputc(',',out);
+                fputs("{\"term\":",out); oslf_json(out,p->node->text);
+                fputs(",\"status\":",out); oslf_json(out,p->status);
+                fprintf(out,",\"count\":%zu}",p->count);
+            }
+            fputc(']',out);
+        }
         if (l->searches) {
             fputs(",\"endpoint_searches\":[",out);
             for (TargetSearch *p=l->searches;p;p=p->next) {

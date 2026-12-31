@@ -82,6 +82,16 @@ bool cetta_relational_plan_prepare(
     Space *space, Arena *scratch, Atom *const *patterns, size_t pattern_count,
     const Bindings *seed, CettaRelationalAdmission admission,
     CettaRelationalPlan **out);
+/* An enumeration whose visitor reads the values of these variables alone.
+ * One that no other pattern has and the visitor does not read is no plan
+ * variable: tuples that differ in it alone are one solution with their weight. */
+typedef struct {
+    const VarId *ids;
+    size_t len;
+} CettaRelationalView;
+bool cetta_relational_plan_prepare_view(
+    Space *space, Arena *scratch, Atom *const *patterns, size_t pattern_count,
+    const CettaRelationalView *view, CettaRelationalPlan **out);
 bool cetta_relational_plan_valid_for(
     const CettaRelationalPlan *plan, const Space *live_space);
 const CettaRelationalPlanInfo *cetta_relational_plan_info(

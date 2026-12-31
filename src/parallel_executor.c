@@ -17,7 +17,9 @@
  * and Hyperpose are clients.
  */
 
+#include "deep_call.h"
 #include "parallel_executor.h"
+#include "thread_signals.h"
 #include "stats.h"
 #include "native_memory.h"
 
@@ -33,6 +35,8 @@
 
 #define PARALLEL_WORKER_ARENA_RESERVE (4u * ARENA_BLOCK_SIZE)
 #define PERSISTENT_WORKER_STACK_BYTES (16u * 1024u * 1024u)
+/* Of a limited address space, the part that one worker's stack may take. */
+#define PARALLEL_STACK_SHARE 256u
 
 typedef struct { CettaRuntimeStatsOwner *previous; } ParallelStatsScope;
 static void parallel_stats_restore(ParallelStatsScope *scope) {
@@ -791,15 +795,9 @@ static bool persistent_worker_pool_grow(CettaPersistentWorkerPool *pool) {
         pool->threads = threads;
         pool->thread_capacity = capacity;
     }
-    pthread_attr_t attr;
-    if (pthread_attr_init(&attr) != 0)
-        return false;
-    bool made =
-        pthread_attr_setstacksize(&attr, (size_t)PERSISTENT_WORKER_STACK_BYTES) == 0 &&
-        pthread_create(&pool->threads[pool->thread_count], &attr,
-                       persistent_worker_pool_main, NULL) == 0;
-    pthread_attr_destroy(&attr);
-    if (!made)
+    if (cetta_deep_thread_create(&pool->threads[pool->thread_count],
+                                 PARALLEL_STACK_SHARE, persistent_worker_pool_main,
+                                 NULL) != 0)
         return false;
     pool->thread_count++;
     pool->free++;
@@ -984,39 +982,16 @@ static bool parallel_join_one_shot(CettaParallelExecutor *executor, bool admitte
 
 static bool parallel_launch(CettaParallelExecutor *executor, bool asynchronous) {
     bool ok = true;
-    pthread_attr_t attr;
-    pthread_attr_t *attrp = NULL;
-    bool attr_initialized = false;
-
-    if (executor->config.stack_size_bytes > 0) {
-        size_t stack_size = executor->config.stack_size_bytes;
-#ifdef PTHREAD_STACK_MIN
-        if (stack_size < (size_t)PTHREAD_STACK_MIN)
-            stack_size = (size_t)PTHREAD_STACK_MIN;
-#endif
-        if (pthread_attr_init(&attr) != 0) {
-            cetta_parallel_executor_fail(
-                executor, "could not configure parallel worker stack");
-            ok = false;
-        } else {
-            attr_initialized = true;
-        }
-        if (ok && pthread_attr_setstacksize(&attr, stack_size) != 0) {
-            cetta_parallel_executor_fail(
-                executor, "could not configure parallel worker stack");
-            ok = false;
-        }
-        if (ok) {
-            attrp = &attr;
-        }
-    }
     if (asynchronous)
         pthread_mutex_lock(&executor->completion_mutex);
     for (uint32_t i = 0u; ok && i < executor->thread_count; i++) {
-        if (pthread_create(&executor->threads[i], attrp,
-                           asynchronous ? parallel_admitted_worker_main
-                                        : parallel_one_shot_worker_main,
-                           parallel_executor_place(executor)) != 0) {
+        void *(*body)(void *) = asynchronous ? parallel_admitted_worker_main
+                                              : parallel_one_shot_worker_main;
+        void *place = parallel_executor_place(executor);
+        if ((executor->config.stack_size_bytes
+                 ? cetta_deep_thread_create(&executor->threads[i],
+                                            PARALLEL_STACK_SHARE, body, place)
+                 : cetta_thread_create(&executor->threads[i], NULL, body, place)) != 0) {
             executor->come--;
             /* Only a synchronous group may drain the queue short-handed. */
             if (!asynchronous && executor->come > 0u)
@@ -1030,8 +1005,6 @@ static bool parallel_launch(CettaParallelExecutor *executor, bool asynchronous) 
             CETTA_RUNTIME_COUNTER_PARALLEL_ONE_SHOT_THREAD_START);
     }
 
-    if (attr_initialized)
-        pthread_attr_destroy(&attr);
     if (asynchronous) {
         executor->joining = ok;
         pthread_mutex_unlock(&executor->completion_mutex);

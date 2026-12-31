@@ -1,7 +1,8 @@
 /* Runs each case of a program once for every request for memory, which is
  * then refused. The goal succeeds or raises resource_error(memory), and the
  * session then answers the same goal. Everything else is reported with a
- * backtrace. If there is a clause for them, the goal before(NAME) prepares the
+ * backtrace. The program and the libraries are loaded once; each run has a
+ * process of its own, which begins with this session. If there is a clause for them, the goal before(NAME) prepares the
  * session of case(NAME), and after(NAME) looks at what the two queries have
  * left behind. A request can also be refused between two queries, which loses
  * no value of a global variable.
@@ -83,20 +84,26 @@ static bool asked(PlSession *p, const char *when, const char *goal) {
     cetta_prolog_close(p);
     return ok;
 }
-/* With REFUSE_ONE=n only that request is refused, in this process, for a debugger. */
-/* 0: nothing was left to refuse, 1: answered, 2: refused with the right error, others are faults */
-static int once(const char *text, const char *goal, bool grow, size_t n) {
+/* The session with the libraries and the program, from which every run begins. */
+static PlSession *loaded(const char *text) {
+    static CettaTermDomainScope scope;
     CettaTermDomain *d = cetta_term_domain_new_default(false);
-    CettaTermDomainScope scope = {0};
-    if (!d || !cetta_term_domain_enter(d, &scope)) return 79;
+    if (!d || !cetta_term_domain_enter(d, &scope)) return NULL;
     PlSession *p = cetta_prolog_new_in_domain(d, stdin, stdout, stderr, CETTA_PROFILE_PROLOG_SWI);
-    if (!p || pl_swi_libraries(p, libraries) || cetta_prolog_load(p, NULL, text)) return 80;
+    return p && !pl_swi_libraries(p, libraries) && !cetta_prolog_load(p, NULL, text) ? p : NULL;
+}
+/* 0: nothing was left to refuse, 1: answered, 2: refused with the right error, others are faults.
+ * As in SWI-Prolog the loader reports an error in a sentence and reads on. The goal then lacks what
+ * the sentence says, and may fail or miss a procedure. */
+static int once(PlSession *p, const char *goal, bool grow, size_t n) {
     if (!asked(p, "before", goal) || cetta_prolog_query(p, goal)) return 81;
+    p->load_status = 0;
     if (grow) refuse_growth_at = n; else refuse_malloc_at = n;
     PlStatus s = cetta_prolog_next(p, -1);
     bool fired = grow ? !refuse_growth_at : !refuse_malloc_at;
     if (fired) refuse_growth_at = refuse_malloc_at = 0;
-    int r = s == PL_ANSWER ? fired : s == PL_EXCEPTION && fired && out_of_memory(p) ? 2 : s == PL_DONE ? 82 : 83;
+    bool reported = fired && p->load_status == 2;
+    int r = s == PL_ANSWER ? fired : reported || (s == PL_EXCEPTION && fired && out_of_memory(p)) ? 2 : s == PL_DONE ? 82 : 83;
     cetta_prolog_close(p);
     fired = grow ? !refuse_growth_at : !refuse_malloc_at;
     refuse_growth_at = refuse_malloc_at = 0;
@@ -111,14 +118,14 @@ static int once(const char *text, const char *goal, bool grow, size_t n) {
     return r;
 }
 /* In a process of its own, which gets SECONDS, or as long as it takes. */
-static int apart(const char *text, const char *goal, bool grow, size_t n, unsigned seconds) {
+static int apart(PlSession *p, const char *goal, bool grow, size_t n, unsigned seconds) {
     fflush(NULL);
     pid_t c = fork();
     if (!c) {
         struct sigaction a = {.sa_sigaction = died, .sa_flags = SA_SIGINFO | SA_ONSTACK};
         sigaction(SIGSEGV, &a, NULL), sigaction(SIGABRT, &a, NULL), sigaction(SIGBUS, &a, NULL);
         alarm(seconds);
-        int r = once(text, goal, grow, n);
+        int r = once(p, goal, grow, n);
         fflush(NULL);
         _exit(r);
     }
@@ -145,8 +152,11 @@ int main(int argc, char **argv) {
     sigaltstack(&st, NULL);
     int faults = 0;
     size_t total = 0;
+    PlSession *session = loaded(text);
+    if (!session) { fprintf(stderr, "%s cannot be loaded\n", argv[1]); return 2; }
+    /* With REFUSE_ONE=n only that request is refused, in this process, for a debugger. */
     if (getenv("REFUSE_ONE")) {
-        int r = once(text, goals[0], getenv("REFUSE_GROWTH") != NULL, strtoul(getenv("REFUSE_ONE"), NULL, 10));
+        int r = once(session, goals[0], getenv("REFUSE_GROWTH") != NULL, strtoul(getenv("REFUSE_ONE"), NULL, 10));
         fflush(NULL);
         printf("result %d\n", r);
         return 0;
@@ -156,7 +166,7 @@ int main(int argc, char **argv) {
     for (int g = 0; g < count; g++) {
         /* A run that takes far longer than this one hangs. */
         time_t began = time(NULL);
-        int whole = apart(text, goals[g], false, SIZE_MAX, 0);
+        int whole = apart(session, goals[g], false, SIZE_MAX, 0);
         unsigned seconds = 4 + 20 * (unsigned)(time(NULL) - began);
         if (whole) {
             printf("FAULT %d  %s  without a refusal\n", whole, goals[g]);
@@ -166,13 +176,13 @@ int main(int argc, char **argv) {
         for (int grow = 0; grow < 2; grow++) {
             size_t runs = 0, bad = 0;
             for (size_t n = 1;; n += 1 + n / 400) {
-                int r = apart(text, goals[g], grow, n, seconds);
+                int r = apart(session, goals[g], grow, n, seconds);
                 runs++;
                 if (r > 2) {
                     bad++;
                     if (bad <= 6) printf("FAULT %d  %s  %s %zu\n", r, goals[g], grow ? "growth" : "malloc", n);
                 }
-                if (!r || r == 80 || r == 81 || bad > 8) break;
+                if (!r || r == 81 || bad > 8) break;
             }
             total += runs, faults += bad != 0;
         }

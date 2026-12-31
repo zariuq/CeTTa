@@ -1,0 +1,30 @@
+; Preserve the exact C bodies in the ownership examples. The native
+; compiler consumes the .cesta file, the reference compilers consume C.
+!(import! &self "cesta_test.metta")
+
+(= (ow:document $code $contract)
+   (str:join "" ("(cesta native-c/1 compact-c/2 (unit (ownership (check-all) "
+                 $contract ") (native " (json:stringify $code) ")))\n")))
+(= (ow:authored $case $code $contract)
+   (let* (($path (ct:file (str:concat $case ".cesta")))
+          ($_ (ct:write $path (ow:document $code $contract))))
+     $path))
+(= (ow:strict) ("-std=c11" "-Wall" "-Wextra" "-Wpedantic" "-Werror"))
+(= (ow:compilers) ("gcc" "clang"))
+(= (ow:modes) ("O0" "O2" "SAN"))
+(= (ow:flags $mode $fixed)
+   (if (== $mode "SAN")
+       (append ("-O1" "-fsanitize=address,undefined" "-fno-sanitize-recover=all")
+               (if $fixed ("-fno-pie" "-no-pie") ()))
+       ((str:concat "-" $mode))))
+(= (ow:driver $cc) ((ct:cesta) "cc" "--cc" $cc))
+(= (ow:export $source $cc $c $plan)
+   ((ct:cesta) "export-c" $source "--std=c11" "--cc" $cc "-o" $c "--plan" $plan))
+(= (ow:plan $path)
+   (let $records (sread (str:join "" ("(" (ct:read $path) ")")))
+      (case $records
+        ((((cons Ownership (cons $_schema $_parts))) (car-atom $records))
+         ($_ (ct:fail (ExpectedOneOwnershipPlan $path)))))))
+(= (ow:record $name $compiler $mode $extra)
+   (JsonObject (append ((JsonPair "case" $name) (JsonPair "compiler" $compiler) (JsonPair "mode" $mode)) $extra)))
+(= (ow:flatten $rows) (foldl-atom $rows () $out $next (append $out $next)))

@@ -109,6 +109,9 @@ typedef struct {
     SymbolId head; /* exact head if the hash bucket is homogeneous */
     bool mixed_heads; /* true when distinct exact heads share this bucket */
     bool subst_safe; /* all LHS atoms are safe for the subst-tree fast path */
+    /* Only writers set this flag. The first ordered reader publishes both
+     * refreshed indexes together under the space's maintenance lock. */
+    _Atomic bool pending_order;
 } EqBucket;
 
 typedef struct {
@@ -132,6 +135,7 @@ typedef struct {
      * the unifying equation projection. */
     SpaceHeadChains *directional;
     bool directional_present;
+    uint32_t retired; /* coordinate retirements since the last complete build */
 } EqIndex;
 
 /* ── Type Annotation Index (: subject type) by subject head ─────────────── */
@@ -1964,6 +1968,21 @@ bool space_equation_occurrence_resolve(SpaceEquationOccurrenceId id,
 bool space_rule_occurrence_resolve(SpaceEquationOccurrenceId id,
     unsigned admitted_forms, SpaceEquationOccurrence *out);
 
+/* Borrow possible ordinary rules for a closed call from a native
+ * discrimination index. True returns all candidates in source order,
+ * including duplicate occurrences. Zero means no candidate. On false,
+ * ignore the output array and use ordinary selection. In particular,
+ * exceeding capacity never returns a truncated answer.
+ *
+ * A closed pattern has passed exact equality. An open one still needs
+ * the ordinary matcher, including its repeated-variable and scope checks.
+ * Callers hold the space observation and decide demand, effects and type. */
+bool space_rule_few_candidates(Space *s, Atom *call, unsigned admitted_forms,
+    CettaRuleDescriptor *selected, size_t capacity, size_t *count);
+/* The single-candidate inquiry leaves its output untouched on false. */
+bool space_rule_single_candidate(Space *s, Atom *call, unsigned admitted_forms,
+    CettaRuleDescriptor *selected);
+
 /*
  * Revision-pinned, declaration-order cursor over equations whose left-hand
  * side may match a known call head.  Native spaces merge the exact-head and
@@ -2308,6 +2327,10 @@ bool space_occurrence_cursor_lends_kept(const SpaceOccurrenceCursor *cursor);
 /* Identity of the most recently delivered occurrence. Zero when no
  * number is available. The read token separately guards publication. */
 uint64_t space_occurrence_cursor_number(const SpaceOccurrenceCursor *cursor);
+/* The same publication number at a native logical position. A rule
+ * compiler copies this while it holds the source read. Zero means
+ * that this view cannot identify the occurrence across rebuilds. */
+uint64_t space_occurrence_number_at64(const Space *space, CettaIndex index);
 /* At most how many atoms CURSOR lends from its start, counted without reading
  * them; UINT64_MAX where its index does not know (an order, a head's atoms). */
 CettaCount space_occurrence_cursor_offer(const SpaceOccurrenceCursor *cursor);
@@ -2543,6 +2566,10 @@ bool space_entry_removed_each(const SpaceEntry *entry, Atom *pattern,
  * a consistent view must propagate the refusal. */
 bool space_entry_candidates(const SpaceEntry *entry, Atom *pattern,
                             Atom ***out, CettaCount *out_len);
+/* Keep any opaque images in the reader's arena for the life of its
+ * snapshot, including after a subsequent removal from the space. */
+bool space_entry_candidates_in(const SpaceEntry *entry, Atom *pattern,
+                               Arena *reader, Atom ***out, CettaCount *out_len);
 /* The same by their ids in UNIVERSE.  The first HELD are those it holds now, and the
  * others have been removed since. */
 bool space_entry_candidate_ids(const SpaceEntry *entry, Atom *pattern,
@@ -2830,9 +2857,11 @@ void query_equations(Space *s, Atom *query, Arena *a, QueryResults *out);
  * the static checker finds them: in he and extended, where `*limited` says
  * that there are more than HE_TYPE_SEARCH_LIMIT allows, and in he-dtt. */
 uint32_t space_he_call_types(Space *s, Arena *a, Atom *call, Atom *signature,
-                             Atom ***types, bool *limited);
+                             Atom ***types, bool *limited,
+                             Atom ***errors, uint32_t *error_count);
 uint32_t space_he_dtt_call_types(Space *s, Arena *a, Atom *call, Atom *signature,
-                                 Atom ***types);
+                                 Atom ***types,
+                                 Atom ***errors, uint32_t *error_count);
 /* Whether an equation may answer a call of HEAD: one that stands in S or in a
  * module it imports, or, for a name derived from another relation, one of that
  * relation's (symbol_names_derived_relation). */
@@ -2882,6 +2911,12 @@ CettaGsltQueryEffect space_query_effect_for_head(
 CettaGsltQueryEffect space_query_static_effect_for_head(
     Space *s, SymbolId head, unsigned admitted_forms,
     bool *out_defined, bool *out_dynamic);
+/* Admission only. A reachable write settles this inquiry immediately.
+ * Otherwise report the complete static read effect. Full effect and
+ * dynamic-call observers use the queries above. */
+CettaGsltQueryEffect space_preparation_effect(Space *s, SymbolId head,
+    unsigned admitted_forms, bool *out_defined);
+
 /* Eagerly drops this thread's derived entries.  Revision tokens remain the
  * cross-thread authority, so a mutation cannot revive stale analysis even
  * when it originates on another evaluator thread. */

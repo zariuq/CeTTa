@@ -88,7 +88,14 @@ TERMS = r'''
    (let* (($q (between (at (sig:old) "T" $x) (at (sig:old) "T" $y)))
           ($source (fixed (sig:one (sig:old))))
           ($edge (sig:cross (sig:old) (sig:derived) $m))
-          ($r (gslt:search-transform-family $source $q LNil (rounds 0 0 150000)))
+          ((found $at $question $object (at-probe $probe $_))
+            (gslt:search-transform-family $source $q LNil (rounds 0 0 150000)))
+          ; Parent numbers belong to the declaration reader. Keep the
+          ; original probe and ask that reader for the path to replay.
+          ((Ok (StageProgram $_1 $_2 $program)) (gslt:compile-inference-stage (sig:old) LNil))
+          (($proof (proof proved (work $_3)))
+            (gslt:run-stage-goal $program (prove "T" $x ~>* $y) "budget=150000"))
+          ($r (found $at $question $object (at-probe $probe (prove "T" $x ~>* $y $proof))))
           ($carried (gslt:transport-transform-family $source $q $r $edge LNil 150000)))
      (gslt:check-transform-family (postcompose $source $edge) $q $carried LNil 150000)))
 (= (sig:q) (stage (sig:file) "Quiet"))
@@ -194,7 +201,7 @@ def images(evaluate):
     collapsed, direct, moved, changed, denied = evaluate("written",
         send(zero), send(single), send(two),
         send(two.replace('rewrite "Close"', 'rewrite "Short"')), send(route(empty)))
-    assert collapsed.startswith("(found ") and '(prove "T" ("A") ~>* ("A") (witness))' in collapsed, collapsed
+    assert collapsed.startswith("(found ") and '(prove "T" ("A") ~>* ("A") (recorded (steps (0 "stage.enter") (0 "stage.accept"))))' in collapsed, collapsed
     assert direct.startswith("(found ") and 'rewrite "Short"' in direct, direct
     assert moved.startswith("(found ") and moved.count('rewrite "Open"') >= 2, moved
     assert moved.count('rewrite "Close"') >= 2 and 'rewrite "Short"' not in moved, moved

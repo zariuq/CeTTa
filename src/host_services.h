@@ -78,6 +78,7 @@ void cetta_host_scope_leave(CettaHostScope *);
 void cetta_host_fail(CettaHostFailure);
 CettaHostFailure cetta_host_failure(void);
 bool cetta_host_poll(void) __attribute__((weak));
+bool cetta_host_has_poll(void) __attribute__((weak));
 bool cetta_host_poll_immediate(void) __attribute__((weak));
 bool cetta_host_output_open(CettaHostOutput *, unsigned) __attribute__((weak));
 bool cetta_host_output_close(CettaHostOutput *) __attribute__((weak));

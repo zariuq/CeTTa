@@ -314,6 +314,27 @@ def check_kept(binary, steps=60):
         assert run(binary, f"{program}(read-judgment {line})\n").startswith("(judgment-proof checked"), line
 
 
+def check_supplied(binary):
+    """A missing operand needs search. Deferring it cannot certify absence."""
+    page = """(result-sort "A" "T")
+(result-sort "B" "T")
+(object-signature)
+(mode find (in 0) (out) (sorts "T") (first supplied))
+(mode item (in 0) (out) (sorts "T"))
+(mode missing (in 0) (out) (sorts "T") (first supplied))
+(infer Any (($x "T")) (item $x) --- (find ("A")))
+(infer One --- (item ("B")))
+(infer Negative (($x "T")) (absent (find $x)) --- (missing $x))
+"""
+    questions = '(query find ("A"))\n(query missing ("A"))\n(query missing ("B"))\n'
+    for program in (page, page.replace("(first supplied)", "(first supplied (Any 900))", 1)):
+        for again, expected in ((0, ["undecided", "undecided", "answered"]),
+                                (10000, ["answered", "refused", "answered"])):
+            results = ask(binary, f"(budget 100000 (again {again}))\n{program}{questions}")
+            assert [status for status, _ in results] == expected, results
+    assert one(binary, page.replace("(first supplied)", "(first)"), '(query find ("A"))')[0] == "answered"
+
+
 def check_syntax(binary):
     """`(first)` stands once, at the end of the mode of a judgment that has inferences here."""
     for mode, right in [("(mode J (in $i) (out $o) (first))", True), ('(mode J (in 0) (sorts "S") (first))', True),
@@ -451,6 +472,7 @@ def main():
     check_again(binary)
     check_absences(binary)
     check_kept(binary)
+    check_supplied(binary)
     check_syntax(binary)
     check_random(binary)
     check_growth(binary)

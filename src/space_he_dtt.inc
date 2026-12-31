@@ -92,6 +92,7 @@ typedef struct {
 /* While set, a valid application typing is the function type its bindings
  * give, for the interpreter's check of the call. */
 static _Thread_local bool g_dtt_call_signatures;
+static _Thread_local bool *g_dtt_call_deferred;
 static _Thread_local DttVarType *g_dtt_var_types;
 static _Thread_local uint32_t g_dtt_var_types_len, g_dtt_var_types_cap;
 static _Thread_local uint32_t g_dtt_queries;
@@ -2158,9 +2159,11 @@ static Atom *dtt_evaluate_argument(Dtt *d, Atom *arg, Atom *demand) {
     /* The evaluation checks its own calls as the interpreter does: the
      * views of the query that asked for it do not reach it. */
     bool signatures = g_dtt_call_signatures;
+    bool *deferred = g_dtt_call_deferred;
     bool applications = g_space_he_dtt_applications;
     bool exact = g_dtt_exact;
     g_dtt_call_signatures = false;
+    g_dtt_call_deferred = NULL;
     g_space_he_dtt_applications = false;
     g_dtt_exact = false;
     g_dtt_argument_depth++;
@@ -2168,6 +2171,7 @@ static Atom *dtt_evaluate_argument(Dtt *d, Atom *arg, Atom *demand) {
     bool found = space_session_argument_value(d->space, d->arena, arg, demand, &value);
     g_dtt_argument_depth--;
     g_dtt_call_signatures = signatures;
+    g_dtt_call_deferred = deferred;
     g_space_he_dtt_applications = applications;
     g_dtt_exact = exact;
     return found ? value : NULL;
@@ -2533,6 +2537,8 @@ static void dtt_check_args(DttCheck *c, uint32_t index, const Bindings *b,
                          .argument = dtt_instantiate_context_type(a, typ->type, &bound) };
         he_match_with_pending(&eq, &at, &bound, c->pending, &later, &ways);
         for (uint32_t w = 0u; w < ways.len; w++) {
+            if (g_dtt_call_deferred && ways.pending[w] != c->pending)
+                *g_dtt_call_deferred = true;
             Bindings merged;
             if (!dtt_merge(d, &ways.bindings[w], &typ->vars, &merged)) continue;
             Atom *joined = dtt_join_tuple_heads(a, heads, typ->tuple_heads);
@@ -3602,8 +3608,11 @@ uint32_t space_he_dtt_unfinished(Arena *a, Atom ***errors) {
  * its tuple reading give no candidate. The view holds for the asked atom,
  * not for the queries its typing makes. */
 uint32_t space_he_dtt_call_types(Space *s, Arena *a, Atom *call, Atom *signature,
-                                 Atom ***types) {
+                                 Atom ***types,
+                                 Atom ***errors, uint32_t *error_count) {
     *types = NULL;
+    if (errors) *errors = NULL;
+    if (error_count) *error_count = 0u;
     if (!call || call->kind != ATOM_EXPR || call->expr.len == 0u || !signature)
         return 0u;
     dtt_query_begin();
@@ -3617,9 +3626,13 @@ uint32_t space_he_dtt_call_types(Space *s, Arena *a, Atom *call, Atom *signature
     DttTypings funcs = {0}, out = {0};
     dtt_typings_push(&funcs, signature, DTT_VALUE, NULL, NULL);
     bool saved = g_dtt_call_signatures;
+    bool *saved_deferred = g_dtt_call_deferred;
+    bool deferred = false;
     g_dtt_call_signatures = true;
+    g_dtt_call_deferred = &deferred;
     dtt_application_types(&d, call, &funcs, parts + 1u, &out);
     g_dtt_call_signatures = saved;
+    g_dtt_call_deferred = saved_deferred;
     uint32_t found = 0u;
     for (uint32_t i = 0u; i < out.len; i++) {
         if (!dtt_valid(&out.items[i])) continue;
@@ -3627,6 +3640,19 @@ uint32_t space_he_dtt_call_types(Space *s, Arena *a, Atom *call, Atom *signature
         (*types)[found++] = out.items[i].type;
     }
     dtt_record_unfinished(&out);
+    if (!found && deferred && errors && error_count &&
+        g_space_he_dtt_unfinished_len == 0u) {
+        uint32_t err_found = 0u;
+        for (uint32_t i = 0u; i < out.len; i++) {
+            if (dtt_valid(&out.items[i]) || !out.items[i].error ||
+                dtt_error_is_search_limit(out.items[i].error))
+                continue;
+            if (!*errors) *errors = cetta_malloc(sizeof(Atom *) * out.len);
+            if (!*errors) break;
+            (*errors)[err_found++] = out.items[i].error;
+        }
+        *error_count = err_found;
+    }
     dtt_typings_free(&out);
     dtt_typings_free(&funcs);
     for (CettaExprLen i = 0u; i < len; i++) dtt_typings_free(&parts[i]);

@@ -16,6 +16,8 @@ typedef struct CettaLibraryContext CettaLibraryContext;
 /* Cooperatively poll the active execution's interruption at a blocking
  * native boundary. A true result must release owned host work and unwind. */
 bool eval_native_interrupted(void);
+/* Some cancellation sources have no descriptor that a native wait can watch. */
+bool eval_native_needs_poll(void);
 /* No part of the value is a call where it is asked: evaluating it in `space`,
  * or any part of it, runs nothing. Variables are not looked into. */
 bool eval_value_is_inert(Space *space, const Atom *value);
@@ -325,7 +327,7 @@ typedef struct EvalOutcome {
     bool completion_consumed;
     /* Owns retained top-level results or an Observation; released by free. */
     struct CettaPrimeObservationReturn *prime_observation;
-    /* A failed Relay contract was reported as a root answer. */
+    /* A failed Relay type check was reported as a root answer. */
     bool relay_contract_error;
     /* A host can need the map from its own scoped variables to the
      * variables in a suspended proof, even for a ground projection. */
@@ -499,6 +501,10 @@ const char *eval_completion_reason(CettaEvalCompletion completion);
  * The first cause remains authoritative through catches and later entries. */
 void eval_mark_interrupted(CettaEvalCompletion completion);
 uint64_t eval_current_c_stack_budget_bytes(void);
+/* Whether what is left of this thread's stack is no more than the evaluator
+ * needs to go on.  A walk that calls itself for each level of a term asks it
+ * and stops then. */
+bool eval_native_stack_low(void) __attribute__((weak));
 typedef struct {
     uintptr_t anchor;
     uint64_t budget_bytes;

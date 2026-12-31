@@ -119,6 +119,9 @@ typedef struct {
     void *apply_context;
     /* Only the number of answers is wanted. */
     bool count_only;
+    /* When not 0, a run that only counts declines after reading more atoms
+     * than this, so that a caller with another way loses no more than that. */
+    uint64_t read_limit;
     /* The source reads everything before making anything: every effect
      * waits for the end of the run. */
     bool snapshot;
@@ -235,11 +238,18 @@ bool cetta_native_query_fixed_join(const Atom *pattern);
 bool cetta_native_query_present(Space *space, Arena *arena, Atom *pattern,
                                  bool *present);
 
+/* Whether an atom besides its head selects one of these patterns. The loops
+ * over the space's indexes then read what the bindings reach, as a rule far
+ * less than every atom of the patterns' heads. */
+bool cetta_native_query_selective(Atom *const *patterns, size_t pattern_count);
+
 /* The number of answers of a conjunction over SPACE, its patterns under
- * SEED, by the native path; false when the native path declines. */
+ * SEED, by the native path; false when the native path declines, also after
+ * reading more than READ_LIMIT atoms if that is not 0. */
 bool cetta_native_query_count(Space *space, Arena *scratch,
                               Atom *const *patterns, size_t pattern_count,
-                              const Bindings *seed, uint64_t *count_out);
+                              const Bindings *seed, uint64_t read_limit,
+                              uint64_t *count_out);
 
 /* Whether native queries are enabled: CETTA_NATIVE_QUERY_REFERENCE=1 sends
  * every query down the ordinary path, the reference the native one must

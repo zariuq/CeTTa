@@ -165,9 +165,22 @@ bool ce_token_matches(const CeGrammar *grammar, int production, int expected, co
 typedef struct { CeToken *data; size_t len; } CeTokens;
 bool ce_lex(const CeGrammar *grammar, CeText source, CeTokens *out, CeError *error);
 void ce_tokens_free(CeTokens *tokens);
+/* The tag of a token definition is its position in rules. The payload
+   (a grammar symbol) need not distinguish two definitions. */
+typedef struct {
+    CeNfaState *states;
+    size_t len;
+    CeLexRule *rules;
+    size_t count;
+} CeLexicon;
+bool ce_lexicon(CeArena *arena, const CeGrammar *grammar, CeLexicon *out, CeError *error);
+#ifdef CE_EXTERNAL_LEXER
+typedef struct { struct CeLexPlan *plan; size_t len; } CeDFA;
+#else
 void ce_lex_rewrite(const CeGrammar *grammar, CeTokens *tokens);
 typedef struct { int transitions[256], symbol; } CeDfaState;
 typedef struct { CeDfaState *states; size_t len; } CeDFA;
+#endif
 bool ce_dfa_prepare(const CeGrammar *grammar, CeDFA *out, CeError *error);
 void ce_dfa_free(CeDFA *lexer);
 bool ce_dfa_lex(const CeGrammar *grammar, const CeDFA *lexer, CeText source,
@@ -323,6 +336,7 @@ typedef struct {
     CeArena arena;
     const CeGrammar *syntax;
     CeLR syntax_lr;
+    CeDFA syntax_dfa;
     bool syntax_prepared, deterministic_syntax;
     CeModule **modules;
     size_t len;

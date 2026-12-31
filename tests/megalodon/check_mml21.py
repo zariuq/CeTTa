@@ -22,7 +22,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('megalodon', type=Path, help='Megalodon checkout with bin and examples')
     parser.add_argument('--cetta', type=Path, default=ROOT / 'cetta')
-    parser.add_argument('--program', type=Path, default=ROOT / 'runtime/checkers/megalodon.tcalc')
+    parser.add_argument('--program', type=Path, default=ROOT / 'runtime/checkers/megalodon.inferences.tcalc')
     args = parser.parse_args()
     producer = (args.megalodon / 'bin/megalodon').resolve(strict=True)
     examples = (args.megalodon / 'examples').resolve(strict=True)

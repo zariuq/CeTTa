@@ -1,0 +1,22 @@
+#include "api.h"
+Read identity(Read input){return input;}
+Write writer(Write input){return input;}
+Event capture(Read input){Event e={.firing={.bytes=input}};return e;}
+Read event_view(const Event *e){return e->firing.bytes;}
+size_t count(const Event *e){Read local=e->firing.bytes;return local.len;}
+{ctype} event_at(const Event *e,size_t index){
+  if(index>=e->firing.bytes.len)return 0;
+  return whole_access_get(e->firing.bytes,index);
+}
+void store(Read input,Event *out){out->firing.bytes=input;}
+int checked_client(void){
+  {ctype} data[4]={1,0,1,0};Event e=capture((Read){data,4});
+  {Read temporary=identity((Read){data,4});Event copy=capture(temporary);e=copy;}
+  Read got=event_view(&e);store(got,&e);
+  return count(&e)==4 && event_at(&e,0)==1 ? 0 : 1;
+}
+int checked_write_client(void){
+  {ctype} data[4]={0};
+  {Write source={data,4};{Write child=writer(source);whole_access_set(child,0,1);}}
+  return data[0]==1 ? 0 : 1;
+}

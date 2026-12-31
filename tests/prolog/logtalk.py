@@ -41,7 +41,7 @@ def extension(name):
     group, _, unit = name.partition("/")
     if group == "unicode":
         return unit not in ("builtins", "case_variables")
-    return group == "unbounded" or unit in EXTENSIONS.get(group, ())
+    return unit in EXTENSIONS.get(group, ())
 
 
 def digest(data):

@@ -17,10 +17,12 @@ $(GSLT_MODULE_DIR)/module_grammar.h: langdef/parsers/module_v1.cf native/gslt/em
 	@mkdir -p $(@D)
 	python3 -B native/gslt/embed.py module_source=$< identifiers=$(GSLT_IDENTIFIERS) >$@
 GSLT_JUDGMENTS = lib/gslt/compilation/judgments.metta
+GSLT_PROFILES = lib/gslt/presentation/profile_data.metta
 $(GSLT_MODULE_DIR)/structural.h: native/gslt/Structural.module native/gslt/embed.py \
-		$(GSLT_JUDGMENTS) tools/gslt2parse_schema_v1.py
+		$(GSLT_JUDGMENTS) $(GSLT_PROFILES) tools/gslt2parse_schema_v1.py
 	@mkdir -p $(@D)
-	python3 -B native/gslt/embed.py structural_module=$< premises=$(GSLT_JUDGMENTS) >$@.new && mv $@.new $@
+	python3 -B native/gslt/embed.py structural_module=$< premises=$(GSLT_JUDGMENTS) \
+		profile_signatures=$(GSLT_PROFILES) >$@.new && mv $@.new $@
 
 $(GSLT_MODULE_DIR)/native/gslt/parse.o: $(GSLT_MODULE_DIR)/module_grammar.h
 $(GSLT_MODULE_DIR)/native/gslt/module.o: $(GSLT_MODULE_DIR)/structural.h

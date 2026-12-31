@@ -147,15 +147,17 @@ def fixtures(cases,path):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("--work",type=Path,required=True)
-    p.add_argument("--cases",type=int,default=800);p.add_argument("--cetta",default="cetta");args=p.parse_args()
+    p.add_argument("--cases",type=int,default=800);p.add_argument("--cetta",default="cetta")
+    p.add_argument("--tisarun",type=Path);args=p.parse_args()
     here=Path(__file__).resolve().parent;repo=here.parent;work=args.work.resolve();work.mkdir(parents=True,exist_ok=False)
-    runner=repo/"tisa/text/build/tisarun"
+    runner=(args.tisarun or repo.parents[1]/"runtime/tisarun").resolve()
     def run(label,command,status=0):
         result=subprocess.run(list(map(str,command)),cwd=repo,text=True,capture_output=True)
         (work/(label+".log")).write_text(result.stdout+result.stderr)
         assert result.returncode==status,(label,result.returncode,(result.stdout+result.stderr)[-5000:])
         return result.stdout+result.stderr
-    program=work/"emit_prog.txt";run("author",[args.cetta,"--no-results",here/"emit.metta",program,work/"notes"])
+    program=work/"emit_prog.txt";run("author",[args.cetta,"--lang","petta","--no-results",here/"emit.metta",program,work/"notes"])
+    assert program.read_bytes()==(here/"native_emit_prog.txt").read_bytes(), "stale packaged program"
     rng=random.Random(29);cases=fixed()+[random_case(rng,i) for i in range(args.cases)]
     runs=fixtures(cases,work/"cases.runs")
     result=run("native",[runner,"--image",work/"native_emit.hol","native_emit",program,work/"cases.runs"])
@@ -191,7 +193,7 @@ def main():
         text=source.replace(old,new).replace('"../tisa/text/tisa.metta"',json.dumps(str(repo/"tisa/text/tisa.metta")))
         text=text.replace('"emit_layout.metta"',json.dumps(str(here/"emit_layout.metta")))
         authored=work/(name+".metta");authored.write_text(text);mutant=work/(name+".txt")
-        run(name+"-author",[args.cetta,"--no-results",authored,mutant,work/(name+".notes")])
+        run(name+"-author",[args.cetta,"--lang","petta","--no-results",authored,mutant,work/(name+".notes")])
         caught[name]=run(name,[runner,"--quiet",mutant,work/"controls.runs"],1).splitlines()[-1]
     encoded=re.findall(r'"([0-9a-f]{64,})"',(work/"native_emit.hol").read_text());assert len(encoded)==1
     image=bytes.fromhex(encoded[0])

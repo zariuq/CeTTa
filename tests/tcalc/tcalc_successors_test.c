@@ -288,7 +288,109 @@ static void joint_width(void) {
     }
 }
 
+/* Dynamic plans survive cuts between taking the first occurrence and
+ * deciding the second. The supplied state differs from the program's
+ * initial state. No later expansion of a successor belongs to this step. */
+static void probe_join(void) {
+    const char *rules = "(unrelated) (transform later (take (P 1 1)) (make (lost)))";
+    const char *facts = "(whenever (x. (y. (clauses (take (L x) (R y)) "
+                        "(check (< (+ x y) 4)) (make (P x y)))))) (L 1) (L 2) (R 1) (R 2)";
+    TcTerms *terms = tc_terms_new();
+    TcDeclarations d;
+    TcSyntaxError error;
+    TcProgram *program = tc_read_program(terms, rules, strlen(rules), &d, &error);
+    free(d.region);
+    TcProgram *state = tc_read_program(terms, facts, strlen(facts), &d, &error);
+    free(d.region);
+    check(program && state, "separate state and program");
+    if (program && state) {
+        size_t n;
+        const TcTerm *input = tc_program_atoms(state, &n);
+        TcInterpretation how = interpretation(TC_STEP_ONE, TC_STORE_MULTISET);
+        const uint64_t budgets[] = {0, 1, 1000};
+        for (size_t pass = 0; pass < sizeof budgets / sizeof *budgets; ++pass) {
+            how.budget = budgets[pass];
+            TcOutcomes *whole = tc_successors(program, &how, input, n);
+            TcExploration *s = tc_exploration_open(program, &how, true, state);
+            check(s && whole, "open a step at the supplied state");
+            if (s && whole) {
+                size_t visits = 0;
+                uint64_t previous = 0;
+                do {
+                    ++visits;
+                    bool more = tc_exploration_visit(s);
+                    const TcOutcomes *v = tc_exploration_view(s);
+                    uint64_t met = tc_outcomes_atoms_met(v);
+                    check(met >= previous && met - previous <= 1, "one candidate per probe");
+                    previous = met;
+                    if (!more) break;
+                    check(!tc_outcomes_finished(v), "no premature completion");
+                } while (visits < 200);
+                const TcOutcomes *v = tc_exploration_view(s);
+                check(pass ? visits > 4 && visits < 200 : visits == 1, "progress inside the join");
+                check(tc_outcomes_work(v) == (pass ? 1u : 0u), "one charge for an expansion");
+                check(tc_outcomes_finished(v) == tc_outcomes_finished(whole) &&
+                      tc_outcomes_work(v) == tc_outcomes_work(whole), "same guest charge");
+                size_t count = tc_outcomes_count(v);
+                check(count == (pass ? 3u : 0u) && count == tc_outcomes_count(whole),
+                      "three ordered pairs only with enough guest budget");
+                check(tc_outcomes_finished(v) == (pass != 0), "guest cutoff differs from a host pause");
+                for (size_t i = 0; i < count && i < tc_outcomes_count(whole); ++i) {
+                    size_t m, k;
+                    const TcTerm *a = tc_outcome_atoms(v, i, &m);
+                    const TcTerm *b = tc_outcome_atoms(whole, i, &k);
+                    check(m == k && !memcmp(a, b, m * sizeof *a), "same immediate successor");
+                }
+            }
+            if (s) { tc_exploration_release(s); free(s); }
+            tc_outcomes_free(whole);
+        }
+    }
+    tc_program_free(state);
+    tc_program_free(program);
+    tc_terms_free(terms);
+}
+
+/* A step that can pause and one taken at once agree on which successors are the
+ * same. A name that only this step has issued tells nobody anything: with one
+ * issued and forgotten, or none, one state is left. It is different when the
+ * supplied state holds a collection, whose order can show names; the program's
+ * own atoms say nothing about that. */
+static void one_identity(void) {
+    const char *forget = "(transform forget (take (go)) (fresh $x) (make (k))) (transform skip (take (go)) (make (k)))";
+    const struct { const char *state; size_t successors; } cases[] = {{"(go)", 1}, {"(go) (held (bag 1 2))", 2}};
+    for (size_t c = 0; c < sizeof cases / sizeof cases[0]; ++c) {
+        TcTerms *terms = tc_terms_new();
+        TcDeclarations d;
+        TcSyntaxError error;
+        TcProgram *program = tc_read_program(terms, forget, strlen(forget), &d, &error);
+        free(d.region);
+        TcProgram *state = tc_read_program(terms, cases[c].state, strlen(cases[c].state), &d, &error);
+        free(d.region);
+        check(program && state, "a program and a state of its own");
+        if (program && state) {
+            TcInterpretation how = interpretation(TC_STEP_ONE, TC_STORE_MULTISET);
+            size_t n;
+            const TcTerm *atoms = tc_program_atoms(state, &n);
+            TcOutcomes *whole = tc_successors(program, &how, atoms, n);
+            TcExploration *s = tc_exploration_open(program, &how, true, state);
+            while (s && tc_exploration_visit(s)) {}
+            size_t paused = s ? tc_outcomes_count(tc_exploration_view(s)) : 0, at_once = whole ? tc_outcomes_count(whole) : 0;
+            if (paused != cases[c].successors || at_once != cases[c].successors)
+                printf("  from %s: %zu successors with pauses, %zu at once, %zu expected\n", cases[c].state, paused, at_once, cases[c].successors);
+            check(paused == cases[c].successors && at_once == cases[c].successors, "one identity of states in both ways to take a step");
+            if (s) { tc_exploration_release(s); free(s); }
+            tc_outcomes_free(whole);
+        }
+        tc_program_free(state);
+        tc_program_free(program);
+        tc_terms_free(terms);
+    }
+}
+
 int main(void) {
+    one_identity();
+    probe_join();
     joint_budget();
     joint_width();
     check_run_changes(true);

@@ -3,6 +3,7 @@
 ; it, and each member has values of its own. The proofs of a member are
 ; the choices of one proof for each of its premises.
 !(import! &self tcalc)
+!(import! &self str)
 
 ; The sort Empty has no value.
 (= (several:words)
@@ -138,9 +139,14 @@
                   ($five (several:holds two-steps $apart)) ($six (several:holds two-steps $more)))
   (written-proofs $one $two $three $four $five $six)))
 
+; The message begins with a place in the text that the library writes for these
+; forms. Numbers of variables stand in that text, so the place is left out here.
+(= (several:message $reason)
+   (let* (($placed (str:byte-slice $reason 7 (str:byte-length $reason))) ($at (str:find-index ": " $placed)))
+     (str:byte-slice $placed (+ $at 2) (str:byte-length $placed))))
 (= (several:refused $name)
    (case (several:outcomes $name (prove "T" ("A") ~> ("B")))
-     (((Error $call $reason) (refused $name $reason)) ($other (unexpected $name $other)))))
+     (((Error $call $reason) (let $message (several:message $reason) (refused $name $message))) ($other (unexpected $name $other)))))
 !(println! (several:refused nothing))
 !(println! (several:refused too-early))
 !(println! (several:refused no-member))

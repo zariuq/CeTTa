@@ -317,10 +317,12 @@
          (conversion:declarations $lang $services $codes $prefix $formed $rest)))
       ($error $error))))
 
-(= (conversion:program $prefix $lang $terms $codes $equations $formed $scope $layer $issuers $locals $carriers)
+; All readings share one equation theory. Its premises may use earlier
+; conversions, even when a rewrite must inspect its child literally.
+(= (conversion:program $prefix $lang $terms $codes $equations $formed $scope (Requests $_mode $observed) $issuers $locals $carriers)
    (let* (($entry (obligation:entry "exchange" $locals))
           ($base (str:concat $prefix "equality."))
-          ($services (Services $scope $layer $issuers $base $entry)))
+          ($services (Services $scope (Requests equational $observed) $issuers $base $entry)))
      (case (conversion:declarations $lang $services $codes $base $formed $equations)
        (((Laws $laws $needs)
          (let* (($ambient (conversion:calling $locals))
@@ -328,7 +330,7 @@
                 ($bound (conversion:binders $ambient))
                 ($collections (conversion:collections $g (gslt:tuple-list (bag set vec)) $bound))
                 ($inside (conversion:contexts $g $codes $terms $collections))
-                ($lines (gslt:step-lines $base (gslt:append (conversion:steps (let (Requests $_mode $observed) $layer (not (== $observed none))) $ambient) $inside) $laws)))
+                ($lines (gslt:step-lines $base (gslt:append (conversion:steps (not (== $observed none)) $ambient) $inside) $laws)))
            (ProgramEntry $carriers "redex" $lines $needs)))
         ((gslt:bad $why $part) (gslt:invalid $why $part))
         ($error $error)))))

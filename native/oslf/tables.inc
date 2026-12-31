@@ -36,10 +36,9 @@ static External *table_signature(Oslf *o, const char *name, const char **sorts, 
     return r;
 }
 
-static void provide_row(Oslf *o, External *r, const char *values, Node *first) {
+static void provide_row(Oslf *o, External *r, const char *values, const char **columns) {
     Tuple *row=ce_alloc(&o->arena,sizeof(*row));
-    row->values=ce_format(&o->arena,"%s",values);
-    if (r->arity==1) row->first=ce_format(&o->arena,"%s",first->text);
+    *row=(Tuple){.values=ce_format(&o->arena,"%s",values),.columns=columns};
     if (r->last) r->last->next=row;
     else r->first=row;
     r->last=row;
@@ -59,34 +58,36 @@ static bool read_row(Graph *g, char *line) {
     if (r && (provider_taken(o,r) || r->arity!=n)) return fail(g,"wrong table arity or competing providers");
     const char **sorts=r?r->sorts:ce_alloc(&o->arena,n*sizeof(*sorts));
     const char *values="";
-    Node *first=NULL;
+    const char **columns=ce_alloc(&o->arena,n*sizeof(*columns));
     for (size_t i=0;i<n;++i) {
         Node *item=read_term(g,app->items[i+1],sorts[i],NULL,NULL,false);
         if (!item || item->open || item->lambda || g->incomplete)
             return fail(g,"expected a well-sorted closed value in a relation table");
         if (!r) sorts[i]=item->sort;
-        if (!i) first=item;
+        columns[i]=ce_format(&o->arena,"%s",item->text);
         values=ce_format(&g->arena,"%s %s",values,item->text);
     }
     if (!r) r=table_signature(o,name,sorts,n);
-    provide_row(o,r,values,first);
+    provide_row(o,r,values,columns);
     return true;
 }
 
 /* Materialize a complement used as a rule premise only on sorts that
  * are exhaustively enumerable. A unary observation alone can just test
  * membership of the given argument, including in an infinite sort. */
-static bool complement_rows(Graph *g, External *r, size_t index, const char *values, Node *first) {
+static bool complement_rows(Graph *g, External *r, size_t index, const char *values) {
     if (!g->remaining) return false;
     --g->remaining;
     if (index==r->arity) {
         for (Tuple *row=r->negative->first;row;row=row->next) if (same(row->values,values)) return true;
-        provide_row(g->o,r,values,first);
+        /* These rows implement a written premise. Observations of the
+         * complement always consult the columns of the original table. */
+        provide_row(g->o,r,values,NULL);
         return true;
     }
     for (Node *n=g->nodes;n;n=n->next)
         if (!n->open && same(n->sort,r->sorts[index]) &&
-            !complement_rows(g,r,index+1,ce_format(&g->arena,"%s %s",values,n->text),index?first:n))
+            !complement_rows(g,r,index+1,ce_format(&g->arena,"%s %s",values,n->text)))
             return false;
     return true;
 }
@@ -117,7 +118,7 @@ static bool close_relation(Graph *g, char *line) {
     for (size_t i=0;i<other->arity;++i)
         if (!enumerate(g,other->sorts[i],NULL))
             return fail(g,"a complement used by a rule needs enumerable arguments");
-    if (!complement_rows(g,other,0,"",NULL)) return fail(g,"complement enumeration exhausted its allowance");
+    if (!complement_rows(g,other,0,"")) return fail(g,"complement enumeration exhausted its allowance");
     return true;
 }
 
@@ -151,7 +152,8 @@ static bool install_providers(Graph *g) {
     size_t bytes=0;
     FILE *out=open_memstream(&data,&bytes);
     if (!out) return fail(g,"cannot open relation stream");
-    fputs(t->program,out);
+    bool control=t->control && t->control->before_tables;
+    fputs(control?t->control->before_tables:t->program,out);
     for (Node *n=g->nodes;n;n=n->next) if (n->literal) ++t->nliterals;
     t->literals=ce_alloc(arena,t->nliterals*sizeof(*t->literals));
     size_t count=0;
@@ -173,6 +175,7 @@ static bool install_providers(Graph *g) {
             fputs(")\n",out);
         }
     }
+    if (control) gslt_control_tables(t,out);
     if (fclose(out)) { free(data); return fail(g,"cannot finish relation stream"); }
     t->program=(char *)ce_text(arena,data,bytes).data;
     free(data);

@@ -115,7 +115,7 @@ status is that of the worst line:
 
   0  (Accepted N)              all N lines are right
 
-  1  (Refused LINE WHY)        this line is wrong. WHY is
+  1  (Invalid LINE WHY)        this line is wrong. WHY is
      (NotAdmitted (ProofOf ID))
                                the steps do not show the theorem ID
      (NotAdmitted (Axiom NAME))

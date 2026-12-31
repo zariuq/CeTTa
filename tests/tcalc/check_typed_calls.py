@@ -82,8 +82,8 @@ def controls(binary, program, work, budget):
 def shifts(binary, program, budget):
     """Distinguish a policy that selects one answer from all answers of the same clauses."""
     mode = next(line for line in program.splitlines() if line.startswith("(mode gives "))
-    assert mode.endswith(" (first))")
-    exhaustive = program.replace(mode, mode.removesuffix(" (first))") + ")")
+    assert mode.endswith(" (first supplied))")
+    exhaustive = program.replace(mode, mode.removesuffix(" (first supplied))") + ")")
     zero = '("Zero")'
     one = f'("Odd" {zero})'
     two = f'("Even" {one})'
@@ -121,7 +121,7 @@ def main():
     synthesize, _ = compile_views(binary, module, work)
     controls(binary, synthesize, work, args.budget)
     build = module.parents[3] / "lean/mettapedia"
-    checker = Checker(binary, module.parent, work, args.lean, build)
+    checker = Checker(binary, work, args.lean, build)
     shifts(binary, checker.program.read_text(), args.budget)
     text = Path(__file__).with_name("lean_typed_calls.lean").read_text()
     text += "\nnamespace CallExamples\n" + "\n".join(statements(build, args.operation)) + "\nend CallExamples\n"

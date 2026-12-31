@@ -260,7 +260,7 @@ def judgment_checks(binary, folder):
     assert short["answer"] == "suspended" and "judgment-search" in short["limits"]
     for bad in ["(judges (has Zero Nat))", "(judges (missing ?))",
                 "(judges (has ? Here))", "(judges (infer ? ? Nat))"]:
-        assert "refused" in run(*binary, dep, bad, "Zero", ok=False)
+        assert "at byte" in run(*binary, dep, bad, "Zero", ok=False)
     for entry, verdict in [("Application", "established"), ("ChangeType", "refuted")]:
         result = json.loads(run(*binary, f"examples/oslf/TypedReduction.module#{entry}",
                                 f"(nu P (and {typed} (box P)))", f"(App {identity} Zero)", "4",
@@ -574,8 +574,8 @@ def module_checks(binary, folder):
 
     verify(dispatch, "(Poll Visitor Off)", "(dia (rule Queue) top)", "refuted")
     verify(dispatch, "(Poll Timer Off)", "(dia (rule Queue) top)", "suspended", "work=1")
-    # A negative question cannot establish itself, even via the rule
-    # whose applicability the computed judgment is observing.
+    # A source theory cannot ask for absence on a cycle, even via the
+    # rule whose applicability the computed judgment is observing.
     cyclic = folder / "Cyclic.module"
     for conditions in [
         "Judgments { can(A); } Inferences { Loop(a:A): if not can(a) then can(a); }",
@@ -587,8 +587,8 @@ def module_checks(binary, folder):
         cyclic.write_text('Module Cycle { Theory T { Types { A; } Terms { A ::= "Go" | "Stop"; } '
                           + conditions + ' } theory T }')
         for question in ("(judges (can ?))", "(not (judges (can ?)))"):
-            record = verify(cyclic, "Go", question, "suspended", "work=1600")
-            assert "judgment-search" in record["limits"]
+            message = run(*binary, cyclic, question, "Go", "work=1600", ok=False)
+            assert "depends on its caller" in message, message
     step = verify(dispatch, "(Poll Timer Off)", "(dia (rule Queue) top)", "established")
     [edge] = step["observations"][0]["edges"]
     assert "(derivation " in edge and "(computed " in edge and "(judgment " in edge
@@ -686,7 +686,7 @@ def main():
     assert len(partial["observations"][0]["edges"]) == 1
     for q, p in [("top", "(Show Z)"), ("top", "(bvar 0)"), ("(dia (rule Bogus) top)", "H"),
                  ("(mu X (not X))", "Toss"), ("(mu X Y)", "Toss"), ("(and top)", "H")]:
-        assert "refused" in run(*binary, coins, q, p, ok=False)
+        assert "at byte" in run(*binary, coins, q, p, ok=False)
     reach = "(mu X (or (is High) (dia X)))"
     resumed = ask(levels, reach, "Low", "0", "1", "2")
     assert [r["answer"] for r in resumed] == ["suspended", "suspended", "established"]

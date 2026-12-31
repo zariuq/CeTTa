@@ -357,7 +357,18 @@
                                (said (str:join $new (str:split $old $text))))))
           ($_usual (change-state! &checker:second-budget 100000)))
      $wrong))
-!(test (with-second-budget 100000 "a proof assumes something else") ((Undecided 11)))
+; Compare the same bad proof through both executable images. The
+; declaration search can finish within the usual confirmation budget.
+!(test (with-second-budget 10 "a proof assumes something else") ((Undecided 11)))
+!(test (with-second-budget 100000 "a proof assumes something else") ((Invalid 11 kernel)))
+!(test (let* (($usual (get-state &definition))
+              ($path (str:concat (get-state &checker:beside) ".tcalc"))
+              ((typed $code $ports) (checker:definition $path))
+              ($_install (change-state! &definition (typed $code $ports)))
+              ($status (with-second-budget 100000 "a proof assumes something else"))
+              ($_restore (change-state! &definition $usual)))
+         $status)
+       ((Undecided 11)))
 !(test (with-second-budget 0 "a theorem says something else than its proof shows") ((Undecided 17)))
 !(test (with-second-budget 10 "a theorem says something else than its proof shows") ((Undecided 17)))
 ; A question that meets the budget is no verdict on the document, and a program of another logic is none.

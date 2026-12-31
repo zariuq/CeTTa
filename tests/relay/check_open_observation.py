@@ -1,14 +1,89 @@
 """Suspension is neither failure nor a complete bag. Test the public drivers."""
 import argparse
 from pathlib import Path
+import re
 import subprocess
+
+
+def saved_work(binary):
+    """Compare the returned data and checked graph sizes independently of timing."""
+    root = Path(__file__).resolve().parents[2] / "benchmarks/relay"
+    def run(file, *args):
+        trial = subprocess.run([binary, "--quiet", "--lang", "relay", root / file, *map(str, args)],
+                               capture_output=True, text=True, timeout=30, check=True)
+        if trial.stderr or len(trial.stdout.splitlines()) != 1:
+            raise AssertionError(trial)
+        return re.sub(r"\(Work [1-9]\d* \(ElapsedNs \d+\)\)", "work", trial.stdout.strip())
+
+    tests = 0
+    last_bytes = 0
+    for n in (0, 8, 32):
+        result = run("reopen.metta", n)
+        if result != (f"[(Trial {n} (Initial work) (Repair work) (Fresh work) "
+                      f"(Calls (Kept {n}) (New 1)) (SameRecord True) (Occurrences 2) (SameRows True))]"):
+            raise AssertionError(result)
+        report = run("optional_history.metta", n, "both")
+        if report != (f"[(HistoryCost {n} (Plain work) (Recorded work) (Explain work) "
+                      f"(SameRows True) (Occurrences 2) (Events {n+5}) "
+                      "(Replay (Replayed (Result (succ zero))) (Replayed (Result (succ zero)))))]"):
+            raise AssertionError(report)
+        actions = run("optional_history.metta", n, "actions")
+        events = 2 * n + 2
+        usage = re.search(rf"\(HistoryUsage {events} ([1-9]\d*)\)", actions)
+        if not usage or int(usage[1]) <= last_bytes:
+            raise AssertionError(actions)
+        last_bytes = int(usage[1])
+        if actions != (f"[(Transactions {n} (Run Checked ((Pulse)) work (HistoryUsage 0 0) Off) "
+                       f"(Run Checked ((Pulse)) work {usage[0]} (Events {events} (Ancestors {events}))))]"):
+            raise AssertionError(actions)
+        compact = run("retained_replies.metta", n)
+        sizes = re.fullmatch(
+            rf"\[\(Retained {n} \(Bytes \(Full (\d+)\) \(Selected (\d+)\)\) "
+            r"\(Build work\) \(Repair work\) \(Projection True\) \(SameRecord True\) \(SameRows True\)\)\]",
+            compact)
+        if not sizes or (int(sizes[1]) > int(sizes[2])) != (n != 0):
+            raise AssertionError(compact)
+        tests += 4
+    return tests
+
+
+def direct_example(binary, name, expected, *args):
+    """Run the actual client in a fresh session without loading any guest definition."""
+    file = Path(__file__).resolve().parents[2] / "examples/relay" / name
+    result = subprocess.run([binary, "--quiet", "--lang", "relay", *args, file],
+                            capture_output=True, text=True, check=True)
+    if result.stderr or result.stdout.splitlines() != expected:
+        raise AssertionError((name, expected, result))
+
+
+def everyday(binary):
+    note = Path(__file__).resolve().parents[2] / "examples/relay/math/residues.json"
+    direct_example(binary, "everyday.metta", [
+        "[(if (visible north) lit dark)]", "[(Residual unknown (type:infer (visible north)))]",
+        "[(Page () paused)]", "[lit]", "[dark]",
+        "[2]", "[(Sample 2 (LookingFor 5))]", "[True]", "[(size unknown)]",
+        "[(Readings True False (7 10 10) 24)]", "[(Summary 3 (8 8 5) 8 True)]", "[yes]",
+        r'["{\"modulus\": 3, \"domain\": [0, 1, 2]}\n"]',
+    ], "--relay-fs", "note", str(note))
+
+
+def scoped_demand(binary):
+    diagonal = "[(Pair red red), (Pair blue blue)]"
+    draws = "[(Pair red red), (Pair red blue), (Pair blue red), (Pair blue blue)]"
+    direct_example(binary, "scoped_demand.metta", [
+        draws, diagonal, diagonal, "[(Pair 1 3), (Pair 2 4)]",
+        "[(Pair 1 3), (Pair 1 4), (Pair 2 3), (Pair 2 4)]",
+        "[(Summary held held), (Summary held held)]", "[(Pair (+ 1 2) (+ 1 2))]",
+        "[0]", "[1]", "[1]", "[(Pair red red)]", "[1]", "[(Pair red red)]", "[3]", draws,
+        "[(AtEntry 1 7)]", "[(AtEntry 0 7)]", "[(AtEntry 0 7)]",
+    ])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True, type=Path)
     binary = parser.parse_args().binary.resolve(strict=True)
-    tests = 0
+    tests = saved_work(binary)
 
     def check(source, expected, *flags, waiting=False, repl=False):
         nonlocal tests
@@ -22,6 +97,20 @@ def main():
             raise AssertionError((source, expected, result))
         tests += 1
 
+    check("""
+!(bind! &hall (world:recorded (quote ((Waiting)))))
+!(bind! &watch (world:history &hall usage))
+!(world:history (quote forged) usage)
+!(== &watch (world:history &hall usage))
+!(bind! &g (world:grant &hall (quote (Rule (take (Waiting)) (Arrived)))))
+!(world:history &g usage)
+!(bind! &before (world:history &hall usage))
+!(let (HistoryUsage $old $bytes) &watch
+   (let (HistoryUsage $new $more) &before (Compare $old $new (> $more $bytes))))
+!(let $_ (world:history &hall) (== &before (world:history &hall usage)))
+!(let $copy (world:fork &hall)
+   (let (HistoryUsage $events $size) (world:history $copy usage) $events))
+""", ["[unauthorized]", "[True]", "[unauthorized]", "[(Compare 1 2 True)]", "[True]", "[1]"])
     pending = "(let 3 (+ $x 1) $x)"
     mixed = f"!(+ 1 2)\n!(amb one one {pending})\n!(+ 4 5)"
     for repl in (False, True):
@@ -273,14 +362,8 @@ def main():
     indented = subprocess.run([binary, "--quiet", "--lang", "relay", "--print-syntax", "indent", "-e", goal_cases],
                               check=True, capture_output=True, text=True, timeout=15)
     check(indented.stdout, results, "--syntax", "indent")
-    note = example.parent / "math/residues.json"
-    check(example.with_name("everyday.metta").read_text(), [
-        "[(if (visible north) lit dark)]", "[(Residual unknown (type:infer (visible north)))]",
-        "[(Page () paused)]", "[lit]", "[dark]",
-        "[2]", "[(Sample 2 (LookingFor 5))]", "[True]", "[(size unknown)]",
-        "[(Readings True False (7 10 10) 24)]", "[(Summary 3 (8 8 5) 8 True)]", "[yes]",
-        r'["{\"modulus\": 3, \"domain\": [0, 1, 2]}\n"]',
-    ], "--relay-fs", "note", str(note))
+    everyday(binary)
+    tests += 1
     # Value order is different from the order on serialized syntax.
     check("""!(import! &self relay (sort))
         !(sort (quote (5/7 -1.5 0 4/7 -4/3 1 -11)))
@@ -337,13 +420,8 @@ def main():
         (= (above-zero $n) (> $n 0))
         !(let $q &later (run $q))
     """, ["[True]", "[False]", "[Expression]", "[True]"])
-    diagonal = "[(Pair red red), (Pair blue blue)]"
-    check(example.with_name("scoped_demand.metta").read_text(), [
-        "[(Pair red red), (Pair red blue), (Pair blue red), (Pair blue blue)]",
-        diagonal, diagonal, "[(Pair 1 3), (Pair 2 4)]",
-        "[(Pair 1 3), (Pair 1 4), (Pair 2 3), (Pair 2 4)]",
-        "[(Summary held held), (Summary held held)]", "[(Pair (+ 1 2) (+ 1 2))]",
-    ])
+    scoped_demand(binary)
+    tests += 1
     check(example.read_text(), [
         "[(Waiting (succ zero) Nat ((zero zero)))]",
         "[(Answered (succ zero) (((succ zero) (succ zero)) (zero zero)))]",
@@ -352,15 +430,102 @@ def main():
         "[(Answered zero ()), (Waiting zero Nat ())]",
         "[(Answered zero ((zero zero)))]",
         "[(Answered zero ()), (Answered zero ((zero zero)))]",
+        "[(Answered zero ()), Invalidated]",
+        "[(Answered zero ()), (Answered zero ((zero zero)))]",
+        "[(Answered zero ()), (Answered zero ((zero zero)))]",
     ])
     prelude = example.read_text().split("!(open:view", 1)[0]
     check(prelude + "!(open:view (open:resume ((zero zero) ((succ (succ zero)) zero)) (paused)))",
           ["[(Waiting (succ zero) Nat ((zero zero)))]"])
     check(prelude + "!(open:resume () (Answered zero ()))", ["[NotPending]"])
+    check(prelude + """
+!(open:revise () (Answered zero ((zero zero))))
+!(open:revise ((zero zero) (zero (succ zero))) (Answered zero ((zero zero))))
+!(open:revise ((zero zero) (zero zero)) (Answered zero ((zero zero))))
+!(open:revise () (Answered zero (malformed)))
+!(open:revise ((zero $hole)) (Answered zero ()))
+!(open:revise ((zero (succ zero))) (paused))
+!(open:view (open:revise ((zero zero)) (paused)))
+""", ["[Invalidated]", "[Invalidated]", "[(Answered zero ((zero zero)))]",
+      "[InvalidTable]", "[InvalidTable]", "[Invalidated]", "[(Waiting (succ zero) Nat ((zero zero)))]"])
     check(prelude + "!(open:resume () (Pending (quote (Return Nat (fn n Nat Nat) Nat zero)) ()))",
           ["[NotPending]"])
     check(prelude + "!(open:run ((zero $hole)) (demand))", ["[InvalidTable]"])
     check(prelude + "!(open:run ((zero zero) malformed) (demand))", ["[InvalidTable]"])
+    check(Path(__file__).with_name("saved_requests.metta").read_text(),
+          ["[(Cases 729 (Errors ()))]"])
+    short = example.parent / "observations/retained_replies.metta"
+    result = subprocess.run([binary, "--quiet", "--lang", "relay", short],
+                            capture_output=True, text=True, timeout=30, check=True)
+    if result.stderr or result.stdout.splitlines() != [
+        "[(Same True True True)]", "[(NeedsContinuation zero)]", "[(Earlier True True)]",
+        "[(Answered (succ zero) ((zero (succ zero)))), (NeedsContinuation (succ zero))]",
+        "[MissingCode]", "[(Answer (succ zero)), (Question (succ zero))]", "[(Question zero)]",
+        "[(Answer (succ zero)), (NeedsContinuation (succ zero))]",
+        "[(Answer (succ zero)), (Answer (succ zero))]", "[True]",
+    ]:
+        raise AssertionError(("selective requests", result))
+    tests += 1
+    check("""!(import! &self open)
+!(open:retain () (Answered zero ()))
+!(open:retain (quote ($open)) Failed)
+!(open:save () (quote zero) Bad)
+!(open:save () (quote zero) ())
+!(count (reify (open:view () (Fork Failed Failed))))
+!(count (reify (open:view () (Fork Failed (Returned Empty)))))
+!(open:view () (Fork (Returned zero) (Returned zero)))
+!(open:view (bad) Failed)
+!(open:resume () (Question zero))
+""", ["[(Outside saved)]", "[InvalidKeys]", "[InvalidKeys]", "[(NotAProgram Nat)]",
+      "[0]", "[1]", "[(Answer zero), (Answer zero)]", "[InvalidTable]", "[NotPending]"])
+    graph = example.parent / "observations/reply_history.metta"
+    result = subprocess.run([binary, "--quiet", "--lang", "relay", graph],
+                            capture_output=True, text=True, timeout=30, check=True)
+    if result.stderr or result.stdout.splitlines() != [
+        "[(History (Event 1 () (Saw zero (succ zero))) (Event 2 (1) direction::Left) "
+        "(Event 3 (2) (Result (succ zero))) (Event 4 (1) direction::Right) "
+        "(Event 5 (4) (Saw (succ zero) zero)) (Event 6 (5) Failed))]",
+        "[(1 2 3)]", "[(1 4 5 6)]", "[(Replayed Failed)]",
+        "[(Prefix ((Saw zero (succ zero)) direction::Right) (Awaiting (succ zero)))]",
+        "[(Replayed (Result (succ zero)))]", "[(ChangedOutcome (Result (succ zero)))]",
+    ]:
+        raise AssertionError(("saved request history", result))
+    tests += 1
+    check("""!(import! &self history)
+!(history:path (quote (History (Event 1 (1) Failed))) 1)
+!(history:path (quote (History (Event 1 () Failed) (Event 2 (1) Failed))) 2)
+!(history:path (quote (History (Event 1 () Failed) (Event 2 (1 1) Failed))) 2)
+!(history:path (quote (History (Event 1 () (Saw zero zero)))) 1)
+!(history:path (quote (History (Event 1 () Failed))) 2)
+!(history:graph (Answered zero ()))
+""", ["[InvalidParents]", "[WrongEvent]", "[MultipleParents]", "[NotLeaf]",
+      "[UnknownEvent]", "[(Outside saved)]"])
+    common = (example.parent / "observations/shared_frontier.metta").read_text()
+    check(common + """
+!(let $other ((zero (succ zero)) ((succ zero) (succ (succ zero))))
+   (agree (front $other) $other))
+!(agree &a &right)
+""", [
+        "[(Waiting (succ zero) Nat ((zero (succ zero)))), (Answered (succ zero) ((zero (succ zero))))]",
+        "[(Answers 1 (SameAsFresh True))]", "[(Answers 2 (SameAsFresh True))]",
+        "[(FromFinished 1 (SameAsFresh False))]",
+        "[(Surprise (SameCut True) (SameRows True) (SameRecord True) (BackAgain True))]",
+        "[(Compare True True True)]",
+        "[(CheckedReuse (Checked RequestReplay) (Checked RequestReplay) (NotDerived RequestReplay))]",
+        "[(Certificate True True (Checked RequestReplay) (Rejected article))]",
+        "[True]", "[False]",
+    ])
+    check("""!(import! &self open)
+!(open:common () ())
+!(open:common ((zero zero)) ((zero (succ zero))))
+!(open:common ((zero zero)) ())
+!(open:common () ((zero zero) (zero (succ zero))))
+!(open:common ((zero zero) (zero (succ zero))) ())
+!(open:common ((zero zero) (zero zero)) ((zero zero)))
+!(open:common ((zero $hole)) ())
+!(open:common () (malformed))
+""", ["[(Common ())]", "[(Common ())]", "[(Common ())]", "[Conflict]", "[Conflict]",
+      "[(Common ((zero zero) (zero zero)))]", "[InvalidTable]", "[InvalidTable]"])
     three = "(succ (succ (succ zero)))"
     check(example.with_name("chair_request.metta").read_text(), [
         "[(Waiting zero Nat ())]",
@@ -368,6 +533,44 @@ def main():
         "[Invalidated]", f"[(BadReply {three} endpoints)]",
         f"[(Answered {three} (({three} (Refl {three})) (zero {three})))]",
     ])
+    chair = example.with_name("chair_request.metta").read_text().split("!(bind! &initial", 1)[0]
+    check(chair + """
+!(bind! &a ((zero (succ zero)) ((succ zero) (Refl (succ zero)))))
+!(bind! &b ((zero (succ (succ zero))) ((succ (succ zero)) (Refl (succ (succ zero))))))
+!(bind! &wrong ((zero (succ (succ zero))) ((succ (succ zero)) (Refl (succ zero)))))
+!(bind! &idrecord (open:save &a (ask-seat)))
+!(bind! &bad (open:repair &wrong &idrecord))
+!(open:view (open:rows (open:cut &b &idrecord)))
+!(open:rows &bad)
+!(open:rows (open:repair &b &bad))
+!(== (open:repair &b &bad) (open:save &b (ask-seat)))
+!(open:view (open:rows (open:repair ((zero (succ zero))) &idrecord)))
+!(open:view (open:rows (open:cut ((zero (succ zero)) (zero zero)) &idrecord)))
+!(open:repair () (Answered zero ()))
+!(open:rows (Answered zero ()))
+""", [
+        "[(Waiting zero Nat ())]", "[(BadReply (succ (succ zero)) endpoints)]",
+        "[(Answered (succ (succ zero)) (((succ (succ zero)) (Refl (succ (succ zero)))) (zero (succ (succ zero)))))]",
+        "[True]", "[(Waiting (succ zero) (Id Nat (succ zero) (succ zero)) ((zero (succ zero))))]",
+        "[(InvalidWorld zero Conflict)]", "[(Outside saved)]", "[(Outside saved)]",
+    ])
+    check("""
+!(import! &self open)
+!(import! &self effects (AskFor Choose Return Fail))
+!(bind! &type (quote (fn n Nat Nat)))
+!(bind! &lose (let $R &type (quote (Fail Nat $R Nat))))
+!(bind! &ask (let* (($R &type) ($no &lose)) (quote (AskFor Nat $R Nat zero (fn x $no)))))
+!(bind! &once (let* (($R &type) ($no &lose))
+    (quote (AskFor Nat $R Nat zero (fn x (Choose Nat $R Nat $no $no))))))
+!(bind! &twice (let* (($R &type) ($q &ask)) (quote (Choose Nat $R Nat $q $q))))
+!(bind! &h1 (open:save ((zero zero)) &once))
+!(bind! &h2 (open:save ((zero zero)) &twice))
+!(Before (== (reify (open:rows &h1)) (reify (open:rows &h2))) (== &h1 &h2))
+!(After (count (reify (open:rows (open:repair () &h1))))
+        (count (reify (open:rows (open:repair () &h2)))))
+!(== (open:repair () &h1) (open:save () &once))
+!(== (open:repair () &h2) (open:save () &twice))
+""", ["[(Before True False)]", "[(After 1 2)]", "[True]", "[True]"])
     fan = example.with_name("limit_fan.metta").read_text()
     check(fan, ["[(Typed Ord)]", "[(Normal Nat zero)]", "[(Normal Nat (succ (succ zero)))]"])
     check(example.with_name("membership.metta").read_text(), [

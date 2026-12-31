@@ -4695,6 +4695,116 @@ static void test_compiled_dependency_appends(TermUniverse *universe, Arena *aren
     puts("PASS: compiled dependency bookmarks preserve disjoint appends and reject changed reads");
 }
 
+static bool test_shared_body_available(void *context, Space *space,
+                                       SymbolId head, uint32_t arity) {
+    (void)space;
+    (void)arity;
+    return head != *(const SymbolId *)context;
+}
+
+static void test_compiled_shared_bodies(TermUniverse *universe, Arena *arena) {
+    Space space;
+    space_init_with_universe(&space, universe);
+    PettaProgram *program = petta_program_new();
+    assert(program);
+    const char *definitions[] = {
+        "(= (source-row $x) (left $x))",
+        "(= (source-row $x) (right $x))",
+        "(= (read-row $x) (source-row $x))",
+        "(= (read-first $x) (read-row $x))",
+        "(= (read-again $x) (read-row $x))",
+    };
+    for (size_t i = 0u; i < sizeof(definitions) / sizeof(*definitions); ++i)
+        add_compiled_program_equation(program, &space, arena, definitions[i]);
+    SymbolId blocked = SYMBOL_ID_NONE;
+    CettaOpenEquationHost host = {
+        .context = &blocked,
+        .capture_reads = true,
+        .named_program_effects = true,
+        .relation_admitted = test_compiled_guard_body_admitted,
+        .call_protocol_admitted = test_compiled_guard_body_admitted,
+        .body_admitted = test_shared_body_available,
+    };
+    SymbolId first = symbol_intern_cstr(g_symbols, "read-first");
+    SymbolId again = symbol_intern_cstr(g_symbols, "read-again");
+    CettaOpenEquationProgram *base = cetta_open_equation_program_compile(
+        program, &space, first, 1u, &host, NULL);
+    assert(base && cetta_open_equation_program_shareable_size(base) == 3u);
+    host.shared_bodies = base;
+    CettaOpenEquationProgram *linked = cetta_open_equation_program_compile(
+        program, &space, again, 1u, &host, NULL);
+    assert(linked && cetta_open_equation_program_relation_count(linked) == 2u);
+    assert(!cetta_open_equation_program_shareable_size(linked));
+
+    /* A held right side is data. The existence of code for it does not
+     * cause it to run. */
+    host.entry_body_is_data = true;
+    CettaOpenEquationProgram *held = cetta_open_equation_program_compile(
+        program, &space, again, 1u, &host, NULL);
+    assert(held && !cetta_open_equation_program_shareable_size(held));
+    host.entry_body_is_data = false;
+    Arena answers;
+    arena_init(&answers);
+    Atom *args[] = {parse_one(arena, "one")};
+    Atom *result = NULL;
+    CettaOpenEquationCursor *data = cetta_open_equation_cursor_open(
+        held, &answers, args, 1u, NULL, NULL, 0u, NULL);
+    assert(data && test_open_cursor_value_next(data, NULL, &result, NULL) ==
+                   CETTA_OPEN_EQUATION_ANSWER);
+    assert(atom_eq(result, parse_one(&answers, "(read-row one)")));
+    cetta_open_equation_cursor_close(data);
+    cetta_open_equation_program_release(held);
+
+    /* Each call owns its bindings and alternatives after both cache
+     * references have been released. */
+    host.shared_bodies = NULL;
+    cetta_open_equation_program_release(base);
+    CettaOpenEquationCursor *a = cetta_open_equation_cursor_open(
+        linked, &answers, args, 1u, NULL, NULL, 0u, NULL);
+    args[0] = parse_one(arena, "two");
+    CettaOpenEquationCursor *b = cetta_open_equation_cursor_open(
+        linked, &answers, args, 1u, NULL, NULL, 0u, NULL);
+    cetta_open_equation_program_release(linked);
+    assert(a && b);
+    CettaOpenEquationCursor *calls[] = {a, b, b, a};
+    const char *expected[] = {"(left one)", "(left two)", "(right two)", "(right one)"};
+    for (size_t i = 0u; i < 4u; ++i) {
+        assert(test_open_cursor_value_next(calls[i], NULL, &result, NULL) ==
+               CETTA_OPEN_EQUATION_ANSWER);
+        assert(atom_eq(result, parse_one(&answers, expected[i])));
+        cetta_open_equation_cursor_suspend(calls[i]);
+    }
+    assert(test_open_cursor_value_next(a, NULL, &result, NULL) ==
+           CETTA_OPEN_EQUATION_EXHAUSTED);
+    assert(test_open_cursor_value_next(b, NULL, &result, NULL) ==
+           CETTA_OPEN_EQUATION_EXHAUSTED);
+    cetta_open_equation_cursor_close(a);
+    cetta_open_equation_cursor_close(b);
+
+    /* A refusal keeps its observations after dropping all executable
+     * storage. Changing the host answer must invalidate it. */
+    blocked = symbol_intern_cstr(g_symbols, "source-row");
+    CettaOpenEquationProgram *refusal = cetta_open_equation_program_compile_certificate(
+        program, &space, first, 1u, &host, NULL);
+    assert(refusal && !cetta_open_equation_program_admitted(refusal));
+    assert(!cetta_open_equation_program_relation_count(refusal));
+    assert(!cetta_open_equation_cursor_open(
+        refusal, &answers, args, 1u, NULL, NULL, 0u, NULL));
+    assert(cetta_open_equation_program_host_reads_current(refusal, &host));
+    CettaOpenEquationRead reads = cetta_open_equation_program_read(refusal);
+    add_compiled_program_equation(program, &space, arena, "(= (separate $x) untouched)");
+    assert(cetta_open_equation_program_refresh(refusal, &space, &reads));
+    blocked = SYMBOL_ID_NONE;
+    assert(!cetta_open_equation_program_host_reads_current(refusal, &host));
+    add_compiled_program_equation(program, &space, arena, "(= (read-row $x) changed)");
+    assert(!cetta_open_equation_program_refresh(refusal, &space, &reads));
+    cetta_open_equation_program_release(refusal);
+    arena_free(&answers);
+    petta_program_free(program);
+    space_free(&space);
+    puts("PASS: shared equation code keeps private choices and revalidates refusals");
+}
+
 static void test_compiled_type_guard_protocol(TermUniverse *universe, Arena *arena) {
     PettaProgram *program = petta_program_new();
     assert(program);
@@ -8103,6 +8213,48 @@ static void test_program_transferred_roles(TermUniverse *universe, Arena *arena)
     space_free(&target);
     space_free(&later);
     puts("PASS: transported spaces retain occurrence roles, duplicate equations and types after source retirement");
+}
+
+static void test_private_first_use(TermUniverse *universe, Arena *arena) {
+    Space source;
+    space_init_with_universe(&source, universe);
+    PettaProgram *program = petta_program_new();
+    assert(program && petta_program_enable_plan_revalidation(program));
+    space_add(&source, parse_one(arena, "(= (entry-wrap $x) (entry-later $x))"));
+    assert(petta_program_synchronize_space(program, &source));
+    SymbolId head = symbol_intern_cstr(g_symbols, "entry-wrap");
+    const PettaPlanNode *first = NULL;
+    for (unsigned i = 0; i < 3; i++) {
+        Space *copy = space_heap_clone_shallow(&source);
+        assert(copy);
+        TestPrivateProgramImage image = {&source, copy,
+            petta_program_transaction_catalog_new(program, &source, copy, true)};
+        assert(image.catalog);
+        PettaProgramPrivateScope scope = test_private_program_scope(program, &image);
+        petta_program_private_scope_enter(&scope);
+        if (i == 2)
+            add_compiled_program_equation(program, copy, arena, "(= (entry-later $x) $x)");
+        PettaCandidateSnapshotLease lease = {0};
+        assert(petta_program_candidate_snapshot_lease_profiled(program, copy, head, &lease, NULL));
+        assert(lease.len == 1 && lease.items[0].rhs_plan);
+        const PettaPlanNode *rhs = lease.items[0].rhs_plan;
+        assert(rhs->relation_head_admitted == (i == 2));
+        if (i == 0) first = rhs;
+        if (i == 1) assert(first == rhs);
+        petta_program_candidate_snapshot_lease_release(&lease);
+        petta_program_private_scope_leave(&scope);
+        petta_program_transaction_catalog_free(image.catalog);
+        space_free(copy);
+        free(copy);
+    }
+    PettaCandidateSnapshotLease outside = {0};
+    assert(petta_program_candidate_snapshot_lease_profiled(program, &source, head, &outside, NULL));
+    assert(outside.len == 1 && outside.items[0].rhs_plan &&
+           !outside.items[0].rhs_plan->relation_head_admitted);
+    petta_program_candidate_snapshot_lease_release(&outside);
+    petta_program_free(program);
+    space_free(&source);
+    puts("PASS: private first use shares the plan while its reads hold and leaves private definitions behind");
 }
 
 static void test_private_transient_value_isolation(TermUniverse *universe, Arena *arena) {
@@ -16032,9 +16184,10 @@ typedef struct {
     bool stable_refusal;
 } CalleeAdmissionProbe;
 
-static bool callee_admission_declined(void *context, Space *space,
-        SymbolId head, CettaExprLen arity) {
+static uint32_t callee_admission_declined(void *context, Space *space,
+        SymbolId head, CettaExprLen arity, uint32_t most) {
     (void)space;
+    assert(most > 0u);
     CalleeAdmissionProbe *probe = context;
     assert(head == symbol_intern_cstr(g_symbols, "callee-admission-loop") && arity == 2u);
     probe->refusal_queries++;
@@ -16163,6 +16316,7 @@ int main(int argc, char **argv) {
     if (revision_only) {
         test_program_revision_view_transport(&universe, &persistent);
         test_program_private_catalog_scope(&universe, &persistent);
+        test_private_first_use(&universe, &persistent);
         test_program_transferred_roles(&universe, &persistent);
         test_private_transient_value_isolation(&universe, &persistent);
         goto release_owners;
@@ -16253,6 +16407,7 @@ int main(int argc, char **argv) {
     test_entered_service_returns(&universe, &persistent);
     test_compiled_borrowed_suffix(&universe, &persistent);
     test_compiled_dependency_appends(&universe, &persistent);
+    test_compiled_shared_bodies(&universe, &persistent);
     test_compiled_type_guard_protocol(&universe, &persistent);
     test_compiled_builtin_entry(&universe, &persistent);
     test_compiled_comparison_entry(&universe, &persistent);
@@ -16323,6 +16478,7 @@ int main(int argc, char **argv) {
     test_program_revision_view_transport(
         &universe, &persistent);
     test_program_private_catalog_scope(&universe, &persistent);
+    test_private_first_use(&universe, &persistent);
     test_program_transferred_roles(&universe, &persistent);
     test_private_transient_value_isolation(&universe, &persistent);
     test_program_annotation_atoms(&universe, &persistent);

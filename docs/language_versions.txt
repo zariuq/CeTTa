@@ -12,7 +12,10 @@ Unversioned language names retain their existing defaults.
                  its deliberate differences), extended, he-dtt (Rust's
                  dependent-types edition: the repaired release with
                  dependent typing), and he-compat, deprecated (Rust's
-                 release behavior where he differs).
+                 release behavior where he differs, for compatibility
+                 tests). For a comparison identify the CeTTa profile and
+                 the HE-fixed revision. A defect observed in the original
+                 release is a finding to investigate.
                  In he and extended, a failed type match retries after
                  bounded, pure evaluation of the parts of both types that
                  have no variables. A part reduces only when evaluation has

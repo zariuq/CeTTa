@@ -93,6 +93,8 @@ _Static_assert(offsetof(Outcome,delayed)==offsetof(OutcomeAbiBefore,delayed), "O
 #include "petta_type_policy.h"
 #include "match_decision.h"
 #include "prepared_pure_machine.h"
+#include "space_type_evidence.h"
+#include "prepared_pure_retry.h"
 #include "he_occurrence.h"
 #include "prime_need.h"
 #include "prime_regular_pattern.h"
@@ -662,25 +664,28 @@ static void eval_execution_context_adopt_lease(EvalExecutionContext *context,
     atomic_init(&context->lease->references,1u);
 }
 
-static void eval_execution_context_init(
-        EvalExecutionContext *context, Space *root, bool scoped) {
-    eval_execution_context_adopt_lease(context,root,scoped,
-        cetta_malloc(sizeof(*context->lease)),1u);
+/* NULL where memory is refused. */
+static EvalExecutionContext *eval_execution_context_new(Space *root, bool scoped) {
+    EvalExecutionContext *context = cetta_malloc(sizeof(*context));
+    EvalExecutionLease *lease = context ? cetta_malloc(sizeof(*lease)) : NULL;
+    if (!lease) {
+        free(context);
+        return NULL;
+    }
+    eval_execution_context_adopt_lease(context,root,scoped,lease,1u);
+    return context;
 }
 
 static EvalExecutionContext *eval_execution_context(void) {
-    if (!g_eval_execution) {
-        g_eval_execution = cetta_malloc(sizeof(*g_eval_execution));
-        eval_execution_context_init(g_eval_execution,NULL,false);
-    }
+    if (!g_eval_execution)
+        g_eval_execution = eval_execution_context_new(NULL,false);
     return g_eval_execution;
 }
 
 static void eval_execution_scope_enter(EvalExecutionScope *scope, Space *root) {
     scope->previous = g_eval_execution;
-    scope->owner = cetta_malloc(sizeof(*scope->owner));
+    scope->owner = eval_execution_context_new(root,true);
     if (!scope->owner) { scope->root_hold = NULL; return; }
-    eval_execution_context_init(scope->owner,root,true);
     scope->root_hold = space_lifetime_pin(root);
     g_eval_execution = scope->owner;
     scope->entered = true;
@@ -4775,6 +4780,11 @@ static SpacePreparedRegisterStep eval_prepared_register_run(
     return step;
 }
 
+bool eval_native_needs_poll(void) {
+    return g_eval_cancel_requested || g_eval_cancellation_pair ||
+           (cetta_host_poll && (!cetta_host_has_poll || cetta_host_has_poll()));
+}
+
 bool eval_native_interrupted(void) {
     if (eval_unwinding()) return true;
     if (!eval_cancel_check()) return false;
@@ -4893,6 +4903,12 @@ static uint64_t eval_stack_allowance(uintptr_t here, uint64_t budget) {
     }
     return budget < CETTA_DEFAULT_EVAL_C_STACK_BUDGET_BYTES
         ? budget : CETTA_DEFAULT_EVAL_C_STACK_BUDGET_BYTES;
+}
+
+bool eval_native_stack_low(void) {
+    uint64_t remaining = 0u;
+    return !eval_thread_stack_remaining_bytes(cetta_native_stack_here(), &remaining) ||
+        remaining <= CETTA_EVAL_C_STACK_SERVICE_RESERVE_BYTES;
 }
 
 /* Where the thread's first directive or branch began; the watch while no
@@ -5981,6 +5997,8 @@ static TableStore *eval_active_episode_table(void) {
     if (mode == CETTA_TABLE_MODE_NONE)
         return NULL;
     EvalExecutionContext *context = eval_execution_context();
+    if (!context)
+        return NULL;
     if (!context->table_ready) {
         table_store_init(&context->table, mode, eval_active_episode_answer_bank());
         context->table_ready = true;
@@ -6030,6 +6048,8 @@ static VariantBank *eval_active_outcome_variant_bank(void) {
     if (!outcome_variant_sharing_enabled())
         return NULL;
     EvalExecutionContext *context = eval_execution_context();
+    if (!context)
+        return NULL;
     if (!context->variants_ready) {
         variant_bank_init(&context->variants, kOutcomeVariantOptions);
         context->variants_ready = true;
@@ -6302,6 +6322,8 @@ static bool eval_storage_is_persistent(const Arena *arena) {
 
 static Arena *eval_active_episode_survivor_arena(void) {
     EvalExecutionContext *context = eval_execution_context();
+    if (!context)
+        return NULL;
     if (!context->survivor_ready) {
         arena_init(&context->survivor);
         arena_set_hashcons(&context->survivor, NULL);
@@ -26687,9 +26709,70 @@ static bool he_prepared_value_head(Space *space, SymbolId head) {
            eval_prepared_pure_head_admitted(NULL, space, head);
 }
 
+/* The space that a match names: that of the program for &self, the one bound to
+ * another name, or a space itself.  In a transaction a name stands for a space
+ * of its own, which the evaluator finds.  Where the answer stands only as long as
+ * what it reads, the evaluator reads, which tells the pattern of each match. */
+static Space *prepared_pure_question_space(void *context, Space *space, Atom *named,
+                                           SymbolId head) {
+    (void)context;
+    (void)head;
+    if (!space || space->overlay_base || !named || eval_reads_decide_answer())
+        return NULL;
+    Space *found = resolve_runtime_space(g_registry, named);
+    if (!found && atom_has_registry_refs(named) == false &&
+        atom_is_symbol_id(named, g_builtin_syms.self))
+        found = space;
+    return payload_resolve_space_read(found);
+}
+
+/* HE evaluates what a match gives: a stored value is that if it is a number or
+ * another plain value, or a symbol that nothing defines. */
+static bool he_question_value(void *context, Space *space, Atom *value) {
+    (void)context;
+    if (value->kind == ATOM_SYMBOL)
+        return !space_equations_may_match_known_head(space, atom_symbol_current_id(value)) &&
+            !atom_symbol_is_he_return_marker(atom_symbol_current_id(value)) &&
+            !atom_is_registry_token(value);
+    return value->kind == ATOM_GROUNDED &&
+        (value->ground.gkind == GV_INT || value->ground.gkind == GV_FLOAT ||
+         value->ground.gkind == GV_STRING || value->ground.gkind == GV_BOOL);
+}
+
+static const CettaPreparedPureQuestions g_petta_questions = {
+    .space = prepared_pure_question_space,
+    .order = SPACE_MATCH_SCAN_INDEX_ORDER,
+};
+static const CettaPreparedPureQuestions g_he_questions = {
+    .space = prepared_pure_question_space,
+    .order = SPACE_MATCH_SCAN_INDEX_ORDER,
+    .value = he_question_value,
+};
+
+/* Whether the words of a question stand for what the language means by them:
+ * no equation is about one, and no import gives it another sense. */
+static bool prepared_pure_question_plain(Space *space, const Atom *expression,
+                                         const CettaPreparedPureExpressionView *view) {
+    const Atom *word = expression;
+    for (uint8_t i = 0u; ; i++) {
+        SymbolId head = atom_head_symbol_id(word);
+        if (space_equations_may_match_known_head(space, head) ||
+            (eval_current_language_id() == CETTA_LANGUAGE_PETTA && g_library_context &&
+             petta_eval_extension_named_arity(head, word->expr.len - 1u).exact))
+            return false;
+        if (i == view->match_depth)
+            return true;
+        word = word->expr.elems[view->match_path[i]];
+    }
+}
+
 static CettaPreparedPureSourceView prepared_pure_source_view_for_language(
         CettaLanguageId language_id, const Atom *source) {
     CettaPreparedPureSourceView view = {0};
+    if (language_id == CETTA_LANGUAGE_PETTA)
+        view.questions = &g_petta_questions;
+    else if (language_id == CETTA_LANGUAGE_HE && !eval_he_dtt_active())
+        view.questions = &g_he_questions;
     view.result_policy = cetta_language_call_result_policy(language_id);
     view.head_admitted = eval_prepared_pure_head_admitted;
     if (language_id == CETTA_LANGUAGE_HE)
@@ -30293,7 +30376,7 @@ void eval_release_temporary_spaces(void) {
     g_eval_execution = NULL;
     eval_execution_context_destroy(execution);
     eval_prepared_end_invocation();
-    cetta_bindings_frame_storage_pool_drain();
+    cetta_bindings_frame_storage_pool_rest();
     cetta_open_equation_cursor_pool_drain();
     /* Closing an overlay can release its base. Complete the local cascade
      * at request completion; foreign-owner queues alone cannot keep this
@@ -30846,9 +30929,15 @@ static PettaSpaceAtomSnapshotStatus petta_space_atom_snapshot_capture(
     /* A listing answers a bag, in a priority space as in any other: its
      * atoms by position. */
     CettaIndex *listed = NULL;
+    /* An atom with a native handle is read as a view, which this arena holds
+     * until its reset: space_get_at64 would hold it for the universe's life. */
+    const bool images = tu_has_images(space->native.universe);
     for (CettaIndex index = 0u; index < own_len; index++) {
         CettaIndex position = listed ? listed[index] : imported + index;
-        Atom *stored = space_get_at64(space, position);
+        Atom *stored = images && !tu_entry_has_blob_at(space->native.universe,
+                                     space_get_atom_id_at64(space, position))
+            ? space_view_at64(space, position, arena)
+            : space_get_at64(space, position);
         if (!stored) {
             status = PETTA_SPACE_ATOM_SNAPSHOT_MATERIALIZE_FAILED;
             break;
@@ -36663,19 +36752,22 @@ static Atom *he_type_eval_receive(void *context, Arena *arena, Atom *argument,
 
 /* The static checker's result types of a call under one signature. */
 static uint32_t he_type_eval_call_types(void *context, Arena *arena, Atom *call,
-                                        Atom *signature, Atom ***types) {
+                                        Atom *signature, Atom ***types,
+                                        Atom ***errors, uint32_t *error_count) {
     HeTypeEvalApplication *application = context;
     if (!application->dtt) {
         bool limited = false;
         uint32_t count = space_he_call_types(application->space, arena, call,
-                                             signature, types, &limited);
+                                             signature, types, &limited,
+                                             errors, error_count);
         if (limited)
             he_type_eval_search_limit(application);
         return count;
     }
     space_he_dtt_unfinished_reset();
     uint32_t found = space_he_dtt_call_types(application->space, arena, call,
-                                             signature, types);
+                                             signature, types,
+                                             errors, error_count);
     Atom **unfinished = NULL;
     if (!found && space_he_dtt_unfinished(arena, &unfinished))
         application->call_limit = unfinished[0];
@@ -37649,13 +37741,9 @@ enum {
     PREPARED_PURE_CACHE_SCRATCH_RETAIN_BYTES = 256u * 1024u,
 };
 
-/* A pause after uncertified compile refusals of one key: the calls still to
- * skip, and the refusals so far.  The r-th refusal skips the next
- * 2^min(r-1, PREPARED_PURE_BACKOFF_CAP) - 1 calls, so a key whose
- * compilations keep being refused is compiled at its 1st, 2nd, 4th, 8th, ...
- * call, then once every 2^PREPARED_PURE_BACKOFF_CAP calls.  `epoch` is the
- * cache's backoff epoch plus one when written, so a slot from before the
- * entries were last cleared never answers; zero ends the pause. */
+/* A pause after uncertified compilation or execution refusals of one key.
+ * The epoch is the cache's backoff epoch plus one when written. Clearing
+ * the cache invalidates every earlier pause. Zero ends a single pause. */
 typedef struct {
     uint64_t epoch;
     SymbolId head;
@@ -37667,12 +37755,10 @@ typedef struct {
     bool entry_arguments_are_values;
     bool total_structural_equality;
     uint8_t profile_key;
-    uint8_t refusals;
-    uint32_t skip;
+    CettaPreparedRetry retry;
 } PreparedPureBackoffSlot;
 
 enum {
-    PREPARED_PURE_BACKOFF_CAP = 16u,
     PREPARED_PURE_BACKOFF_CHUNK = 64u,
 };
 
@@ -37854,8 +37940,7 @@ static PreparedPureBackoffSlot *prepared_pure_backoff_slot(
         if (!create)
             return NULL;
         slot->epoch = now;
-        slot->refusals = 0u;
-        slot->skip = 0u;
+        slot->retry = (CettaPreparedRetry){0};
         return slot;
     }
     if (!create)
@@ -37903,11 +37988,8 @@ static PreparedPureBackoffSlot *prepared_pure_backoff_slot(
 /* An uncertified refusal of the key: the gap to its next compilation
  * doubles, the first being none. */
 static void prepared_pure_backoff_refused(PreparedPureBackoffSlot *slot) {
-    if (!slot)
-        return;
-    if (slot->refusals <= PREPARED_PURE_BACKOFF_CAP)
-        slot->refusals++;
-    slot->skip = (UINT32_C(1) << (slot->refusals - 1u)) - 1u;
+    if (slot)
+        cetta_prepared_retry_refused(&slot->retry, CETTA_PREPARED_RETRY_COMPILE, 0u);
 }
 
 static void prepared_pure_program_cache_unlink_entry(
@@ -38205,15 +38287,16 @@ static bool prepared_pure_program_cache_refusal_current(
         cache->entry_generation == generation;
 }
 
-/* The slot is an admission hint, never a result or a refusal certificate. */
-static bool prepared_pure_backoff_take_pause(PreparedPureProgramCache *cache,
-        Space *space, CettaLanguageId language, PreparedPureBackoffSlot *pause) {
+/* The slot is an admission hint, never a result or a refusal certificate.
+ * Takes at most MOST calls of the pause, and returns how many. */
+static uint32_t prepared_pure_backoff_take_pause(PreparedPureProgramCache *cache,
+        Space *space, CettaLanguageId language, PreparedPureBackoffSlot *pause,
+        uint32_t most) {
     if (!cache || !pause || pause->epoch != cache->backoff_epoch + 1u ||
-        !pause->skip || !prepared_pure_program_cache_refusal_current(
+        !pause->retry.skip || !prepared_pure_program_cache_refusal_current(
             cache, space, language, cache->entry_generation))
-        return false;
-    pause->skip--;
-    return true;
+        return 0u;
+    return cetta_prepared_retry_skip(&pause->retry, most);
 }
 
 /* This bounds optimization metadata, not program admission. Larger keys
@@ -42622,7 +42705,7 @@ typedef struct {
     int fuel;
     const char *refusal;   /* the error a refused mutation answers */
     bool makes;            /* a name that has no space yet gets one */
-    Atom *conditions;      /* restrictions on the caller's open arguments */
+    PettaChecks *conditions; /* restrictions on the caller's open arguments */
     Atom *publication;     /* the template before protecting source operands */
     size_t arity;
 } EvalLibraryHost;
@@ -45090,6 +45173,7 @@ static void eval_transform_producer_close(void *context) {
     if (!producer)
         return;
     cetta_transform_run_close(producer->run);
+    petta_libpl_checks_close(producer->context.conditions);
     if (producer->prepared.program)
         cetta_prepared_pure_program_free(producer->prepared.program);
     bindings_free(&producer->environment);
@@ -82811,6 +82895,18 @@ typedef struct {
     bool made;
 } PettaEvalTransactionClause;
 
+/* A space of the program in which code of a step runs (petta_eval_running_space). */
+typedef struct {
+    uint64_t space;         /* its instance, never that of a copy */
+    size_t runs;            /* how many run there now, not on their own transaction's copy */
+    bool defined;           /* the step defines something there */
+} PettaEvalCodeSpace;
+
+typedef struct {
+    PettaEvalCodeSpace *items;
+    size_t len, cap;
+} PettaEvalCodeSpaces;
+
 typedef struct PettaEvalTransaction {
     uint64_t number;        /* eval_transaction_number */
     struct PettaEvalTransaction *parent;
@@ -82845,8 +82941,9 @@ typedef struct PettaEvalTransaction {
     bool goes_on;           /* its code runs to its end even once it was told */
     bool entered;           /* the thread is inside the step */
     bool settled;           /* it is decided, and hears nothing any more */
-    bool root_copied;       /* the program itself runs on a copy */
     Space *root;            /* the space of the machine that began it */
+    size_t body;            /* 1 + the entry of CODE that its body counts in, or 0 */
+    PettaEvalCodeSpaces code;       /* where code of the step runs */
     CettaLook look;
     CettaEvalCancellationScope stop;
     CettaHeldOutput output; /* what it has printed */
@@ -83232,6 +83329,9 @@ typedef struct {
     CettaOpenEquationEntryKind entry_kind;
     SymbolId head;
     uint32_t arity;
+    /* Zero, or one more than the program's settled epoch at compilation,
+     * which has left out a function that kept changing. */
+    uint64_t left_changing;
     /* A non-admitted program is a dependency-stamped refusal certificate. */
     CettaOpenEquationProgram *program;
 } PettaOpenProgramCacheEntry;
@@ -83248,6 +83348,8 @@ typedef struct {
     size_t cap;
     uint32_t *index_buckets;
     size_t index_cap;
+    /* Index plus one. Recheck the owning entry before each preparation. */
+    uint32_t shared_bodies;
 } PettaOpenProgramCache;
 
 /* What a run remembers of the program's answers to the machine's questions. */
@@ -84587,19 +84689,73 @@ Space *eval_named_space(const Atom *atom, bool writes) {
     return petta_eval_space_filled(writes ? payload_resolve_space_write(space) : space);
 }
 
-/* A copy got a definition.  The program runs on the space itself while a step
- * writes only facts to it; from the first definition on it must run on the
- * copy, so the step begins again there. */
+/* On which copy of SPACE code of TRANSACTION runs.  A transaction that has the
+ * program to itself runs on its own.  In a step code runs on the space as it
+ * stands there, while the step writes only facts to it, which are asked for
+ * where they are.  A definition must be seen by the code that makes it: where
+ * the step defines something, and in a space that it has made, each of its
+ * transactions runs on a copy of its own from the beginning.
+ * *RUNS: for petta_eval_code_ends, when the code has ended. */
+static Space *petta_eval_running_space(PettaEvalTransaction *transaction,
+                                       Space *space, size_t *runs) {
+    *runs = 0u;
+    if (!transaction->step)
+        return petta_eval_transaction_clone_space(transaction, space);
+    for (PettaEvalTransaction *at = transaction; at; at = at->parent) {
+        PettaEvalTransactionSpace *entry =
+            petta_eval_transaction_space_by_working(at, space);
+        if (entry)
+            space = entry->original;
+    }
+    PettaEvalTransaction *step = petta_eval_step_outermost(transaction);
+    PettaEvalCodeSpaces *code = &step->code;
+    const uint64_t instance = space_instance_id(space);
+    size_t at = 0u;
+    while (at < code->len && code->items[at].space != instance)
+        at++;
+    Space *now = petta_eval_step_space(transaction, space);
+    if (petta_eval_transaction_space_by_working(transaction, now))
+        return now;
+    if (instance >= step->next_space || (at < code->len && code->items[at].defined) ||
+        !petta_eval_transaction_reserve((void **)&code->items, &code->cap, at + 1u,
+                                        sizeof(*code->items)))
+        return petta_eval_transaction_clone_space(transaction, space);
+    if (at == code->len)
+        code->items[code->len++] = (PettaEvalCodeSpace){.space = instance};
+    code->items[at].runs++;
+    *runs = at + 1u;
+    return now;
+}
+
+/* A copy got a definition.  Code that runs in the space on another copy does
+ * not see it: the step begins again, and runs there on copies of its own. */
 void eval_note_copied_definitions(Space *copy) {
     PettaEvalTransaction *transaction = petta_eval_active_transaction();
     if (!transaction || !transaction->step)
         return;
     PettaEvalTransaction *step = petta_eval_step_outermost(transaction);
-    if (step->root_copied || step->settled ||
-        petta_eval_step_space(transaction, step->root) != copy)
-        return;
-    step->root_copied = true;
-    atomic_store_explicit(&step->look.told, true, memory_order_release);
+    const uint64_t instance = space_instance_id(petta_eval_original_space(copy));
+    for (size_t i = 0u; i < step->code.len; i++) {
+        PettaEvalCodeSpace *code = &step->code.items[i];
+        if (code->space == instance && code->runs && !code->defined && !step->settled) {
+            code->defined = true;
+            atomic_store_explicit(&step->look.told, true, memory_order_release);
+        }
+    }
+}
+
+/* The spaces that LOST, a try which counted for nothing, has defined something in. */
+static PettaEvalCodeSpaces petta_eval_code_defined(PettaEvalTransaction *lost) {
+    PettaEvalCodeSpaces code = lost->code;
+    size_t kept = 0u;
+    for (size_t i = 0u; i < code.len; i++)
+        if (code.items[i].defined)
+            code.items[kept++] = (PettaEvalCodeSpace){
+                .space = code.items[i].space, .defined = true};
+    code.len = kept;
+    lost->code = (PettaEvalCodeSpaces){0};
+    lost->body = 0u;
+    return code;
 }
 
 /* Shared evaluator callbacks can resolve resources without entering another
@@ -84809,6 +84965,12 @@ static void petta_eval_transaction_settle_files(PettaEvalTransaction *transactio
     transaction->loads = false;
 }
 
+/* Code that TRANSACTION counts among those in entry RUNS - 1 of its step has ended. */
+static void petta_eval_code_ends(PettaEvalTransaction *transaction, size_t runs) {
+    if (runs)
+        petta_eval_step_outermost(transaction)->code.items[runs - 1u].runs--;
+}
+
 static void petta_eval_transaction_destroy(
     PettaEvalTransaction *transaction) {
     if (!transaction)
@@ -84821,6 +84983,8 @@ static void petta_eval_transaction_destroy(
     free(transaction->deeds);
     registry_binding_publication_free(transaction->binding_publication);
 
+    petta_eval_code_ends(transaction, transaction->body);
+    free(transaction->code.items);
     while (transaction->commit_epochs) {
         PettaEvalCommitEpochRequest *request = transaction->commit_epochs;
         transaction->commit_epochs = request->next;
@@ -85161,10 +85325,10 @@ static bool petta_eval_transactions_are_steps(void) {
            eval_current_language_id() == CETTA_LANGUAGE_PETTA;
 }
 
-/* ROOT_COPIED: a try before this one, which counted for nothing, found that
- * the program must run on a copy.  GOES_ON: as the step will. */
+/* CODE: what the tries before this one have found (petta_eval_code_defined),
+ * taken over.  GOES_ON: as the step will. */
 static bool petta_eval_transaction_begin(
-    void *context, Space *space, Arena *arena, bool root_copied, bool goes_on,
+    void *context, Space *space, Arena *arena, PettaEvalCodeSpaces *code, bool goes_on,
     void **handle, Space **transaction_space) {
     if (handle)
         *handle = NULL;
@@ -85194,7 +85358,10 @@ static bool petta_eval_transaction_begin(
     transaction->step = around ? around->step : petta_eval_transactions_are_steps();
     transaction->goes_on = transaction->look.goes_on = goes_on;
     transaction->root = space;
-    transaction->root_copied = root_copied;
+    if (code) {
+        transaction->code = *code;
+        *code = (PettaEvalCodeSpaces){0};
+    }
     /* Transactions run one at a time: a transaction reads what the one
        before it wrote.  Branches outside a transaction write on meanwhile,
        and the spaces they share take the transaction's changes, not its
@@ -85245,9 +85412,7 @@ static bool petta_eval_transaction_begin(
         goto fail;
     }
 
-    Space *working_root = transaction->step && !transaction->root_copied ? space
-        : petta_eval_transaction_clone_space(
-            transaction, space);
+    Space *working_root = petta_eval_running_space(transaction, space, &transaction->body);
     if (!working_root)
         goto fail;
 
@@ -85286,7 +85451,7 @@ fail:
 static bool petta_eval_machine_transaction_begin(
     void *context, Space *space, Arena *arena,
     void **handle, Space **transaction_space) {
-    return petta_eval_transaction_begin(context, space, arena, false, false,
+    return petta_eval_transaction_begin(context, space, arena, NULL, false,
                                         handle, transaction_space);
 }
 
@@ -86420,13 +86585,14 @@ static bool petta_eval_machine_transaction_again(
     CettaClaim *claim = petta_eval_step_claim_again(lost);
     petta_eval_step_leave(lost);
     CettaOutsideRecord outside = petta_eval_step_hand_over(lost);
-    bool root_copied = lost->root_copied;
+    PettaEvalCodeSpaces code = petta_eval_code_defined(lost);
     lost->retry = true;
     petta_eval_transaction_end_tables(eval_context, lost, true);
     petta_eval_transaction_destroy(lost);
     (void)space_claim_wait(claim, NULL);
-    bool began = petta_eval_transaction_begin(context, space, arena, root_copied,
+    bool began = petta_eval_transaction_begin(context, space, arena, &code,
                                               false, handle, transaction_space);
+    free(code.items);
     if (began) {
         petta_eval_step_go_on(*handle, &outside, &claim);
     } else {
@@ -86482,7 +86648,8 @@ typedef struct {
     Space *root, *working;               /* the program, and what it runs on */
     CettaOutsideRecord outside;          /* of the lost tries, for the next */
     CettaClaim *claim;                   /* ... */
-    bool goes_on, root_copied;
+    PettaEvalCodeSpaces code;            /* ... */
+    bool goes_on;
     bool inside;                         /* the thread is, and evaluates there */
 } EvalTransformStep;
 
@@ -86507,7 +86674,7 @@ static bool eval_transform_step_enter(void *opaque) {
     void *begun = NULL;
     if (!step->machine.transaction) {
         if (!petta_eval_transaction_begin(&step->machine, step->root, step->host->arena,
-                                          step->root_copied, step->goes_on, &begun,
+                                          &step->code, step->goes_on, &begun,
                                           &step->working)) {
             petta_eval_machine_scope_leave(&step->scope);
             eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
@@ -86595,7 +86762,8 @@ static void eval_transform_step_again(void *opaque) {
         return;
     if (!step->goes_on || lost->stopped)
         petta_eval_step_was_told(lost);
-    step->root_copied = lost->root_copied;
+    free(step->code.items);
+    step->code = petta_eval_code_defined(lost);
     if (!step->claim)
         step->claim = petta_eval_step_claim_again(lost);
     eval_transform_step_rest(step);
@@ -86631,6 +86799,7 @@ static void eval_transform_step_close(void *opaque) {
         petta_eval_machine_transaction_rollback(&step->machine, transaction);
     cetta_outside_record_end(&step->outside);
     space_claim_end(&step->claim);
+    free(step->code.items);
     petta_eval_machine_context_release(&step->machine);
     free(step);
 }
@@ -88747,6 +88916,33 @@ static bool petta_eval_machine_candidate_snapshot_lease(
         space, head, lease, stats);
 }
 
+static PettaProgram *petta_eval_machine_live_program(void *context) {
+    PettaEvalMachineContext *eval_context = context;
+    return eval_context && eval_context->library_context &&
+            !eval_context->program_projection &&
+            eval_current_language_id() == CETTA_LANGUAGE_PETTA
+        ? eval_context->library_context->petta_program : NULL;
+}
+
+static bool petta_eval_machine_function_changes(
+    void *context, Space *space, SymbolId head) {
+    return petta_program_function_changes(
+        petta_eval_machine_live_program(context), space, head);
+}
+
+static void petta_eval_machine_count_open_call(
+    void *context, Space *space, SymbolId head) {
+    petta_program_count_open_call(
+        petta_eval_machine_live_program(context), space, head);
+}
+
+static bool petta_eval_machine_call_candidate_lease(
+    void *context, Space *space, Atom *call,
+    PettaCandidateSnapshotLease *lease) {
+    return petta_program_call_candidate_lease(
+        petta_eval_machine_live_program(context), space, call, lease);
+}
+
 static const PettaPlanNode *petta_eval_translation_plan_current(
         CettaLibraryContext *library_context,
         Space *space, Atom *expression, const Atom *opened,
@@ -89121,9 +89317,9 @@ static bool petta_eval_machine_execute_prepared_pure_region(
 /* The ordinary machine asks about frontend/worker construction; the open
  * machine can also skip a pure-entry attempt rejected by source policy.
  * Neither inquiry materializes operands or certifies logical failure. */
-static bool petta_eval_machine_prepared_refused(
+static uint32_t petta_eval_machine_prepared_refused(
     void *context, Space *space, SymbolId head, CettaExprLen arity,
-    PreparedPureRefusalInquiry inquiry) {
+    PreparedPureRefusalInquiry inquiry, uint32_t most) {
     PreparedPureProgramCache *program_cache =
         petta_eval_machine_prepared_pure_cache(context);
     if (!program_cache)
@@ -89141,8 +89337,10 @@ static bool petta_eval_machine_prepared_refused(
             program_cache, head, arity, language_id, call_mode, false,
             prepared_pure_source_view_for_language(language_id, NULL).root,
             true, equality, false);
-        if (prepared_pure_backoff_take_pause(program_cache, space, language_id, pause))
-            return true;
+        uint32_t paused = prepared_pure_backoff_take_pause(
+            program_cache, space, language_id, pause, most);
+        if (paused)
+            return paused;
     }
     if (!program_cache->entries)
         return false;
@@ -89154,13 +89352,14 @@ static bool petta_eval_machine_prepared_refused(
 static bool petta_eval_machine_prepared_pure_call_declined(
     void *context, Space *space, SymbolId head, CettaExprLen arity) {
     return petta_eval_machine_prepared_refused(context, space, head, arity,
-        PREPARED_PURE_COMPILE_INQUIRY);
+        PREPARED_PURE_COMPILE_INQUIRY, 1u);
 }
 
-static bool petta_eval_open_pure_relation_declined(
-    void *context, Space *space, SymbolId head, CettaExprLen arity) {
+static uint32_t petta_eval_open_pure_relation_declined(
+    void *context, Space *space, SymbolId head, CettaExprLen arity,
+    uint32_t most) {
     return petta_eval_machine_prepared_refused(context, space, head, arity,
-        PREPARED_PURE_ENTRY_INQUIRY);
+        PREPARED_PURE_ENTRY_INQUIRY, most);
 }
 
 static bool petta_eval_machine_all_grounded_args_are_data(
@@ -89294,6 +89493,15 @@ static bool petta_eval_may_change_program(void *context, Space *space,
     return petta_program_occurrence_may_change_program(
         library ? library->petta_program : NULL, space, source, plan,
         (CettaExprIndex)before_child);
+}
+
+static bool petta_eval_occurrence_is_observable(void *context, Space *space,
+                                                Atom *source,
+                                                const PettaPlanNode *plan) {
+    (void)context;
+    CettaLibraryContext *library = g_library_context;
+    return petta_program_occurrence_is_observable(
+        library ? library->petta_program : NULL, space, source, plan);
 }
 
 /* The decision reads the program's equations and declarations, the library
@@ -91869,18 +92077,36 @@ static Atom *petta_native_query_inline_core(Space *root, Arena *arena,
         call->expr.elems[0]->kind != ATOM_SYMBOL)
         return NULL;
     SymbolId head = atom_symbol_current_id(call->expr.elems[0]);
+    /* The equations and what else could answer are one reading of the space. */
+    CETTA_SCOPED_SPACE_DEFINITIONS(inline_observation, root);
+    /* The equations of a large function that can fit a closed call come from
+     * the space's index; every other one is apart from it. */
+    CettaRuleDescriptor few[4];
+    size_t few_count = 0u, at = 0u;
+    bool looked_up = !atom_has_vars(call) &&
+        eval_current_language_id() == CETTA_LANGUAGE_PETTA && g_library_context &&
+        g_library_context->petta_program &&
+        petta_program_call_rules(g_library_context->petta_program, root, call,
+                                 few, sizeof(few) / sizeof(*few), &few_count);
     SpaceEquationCursor cursor;
-    if (!petta_equation_cursor_init(root, head, &cursor))
+    if (!looked_up && !petta_equation_cursor_init(root, head, &cursor))
         return NULL;
     SpaceEquationOccurrence only = {0};
     size_t meeting = 0u;
     for (;;) {
-        SpaceEquationOccurrence occurrence;
-        SpaceEquationCursorStep step = space_rule_cursor_read(&cursor, &occurrence);
-        if (step == SPACE_EQUATION_CURSOR_END)
-            break;
-        if (step != SPACE_EQUATION_CURSOR_ITEM)
-            return NULL;
+        SpaceEquationOccurrence occurrence = {0};
+        if (looked_up) {
+            if (at == few_count)
+                break;
+            occurrence.lhs = few[at].head;
+            occurrence.rhs = few[at++].body;
+        } else {
+            SpaceEquationCursorStep step = space_rule_cursor_read(&cursor, &occurrence);
+            if (step == SPACE_EQUATION_CURSOR_END)
+                break;
+            if (step != SPACE_EQUATION_CURSOR_ITEM)
+                return NULL;
+        }
         PettaNativeHeadMeet meets =
             petta_native_query_head_meets(occurrence.lhs, call);
         if (meets == PETTA_NATIVE_HEAD_APART ||
@@ -93195,6 +93421,7 @@ static bool petta_region_equations(Space *root, SymbolId head, Atom **lhs,
                                    Atom **rhs, size_t max, size_t *count) {
     SpaceEquationCursor cursor;
     *count = 0u;
+    CETTA_SCOPED_SPACE_DEFINITIONS(region_observation, root);
     if (!petta_equation_cursor_init(root, head, &cursor))
         return false;
     for (;;) {
@@ -96065,8 +96292,7 @@ static int petta_transform_refine(void *context, Arena *arena, BindingsBuilder *
      * Only the original template determines what leaves the firing. */
     if (scope && publication && host->publication)
         scope = host->publication;
-    int decision = petta_libpl_delay_refine(arena, builder, host->conditions, scope,
-                                           publication, error);
+    int decision = petta_libpl_checks_refine(host->conditions, arena, builder, scope, publication);
     if (decision == 2)
         *error = petta_semantics_constrained_term_error(arena, "transform", host->arity);
     return decision;
@@ -96093,7 +96319,7 @@ static bool petta_eval_machine_transform_open(void *context, Space *space,
         static const CettaTransformLogic logic = {.refine = petta_transform_refine};
         producer->context.arity = call->expr.len - 1u;
         producer->context.publication = producer->prepared.body;
-        producer->context.conditions = petta_libpl_delay_checks(&producer->source, conditions);
+        producer->context.conditions = petta_libpl_checks_open(conditions);
         if (!producer->context.conditions) {
             eval_transform_producer_close(producer);
             eval_mark_interrupted(CETTA_EVAL_INCOMPLETE_CAPACITY);
@@ -96228,8 +96454,8 @@ static Atom *petta_operands_apart(
     return apart ? atom_expr(arena, apart, len) : operation;
 }
 
-/* metta, evalc and capture run an element of their call as code: the values
- * in it are text.  In the space that the machine runs in, `eval` does that. */
+/* evalc and capture run an element of their call as code: the values in it
+ * are text.  In the space that the machine runs in, `eval` does that. */
 static Atom *petta_eval_machine_code_here(
     void *context, Space *space, Arena *arena, Atom *operation) {
     /* A direct eval of an expression value can leave its children inert.
@@ -96240,8 +96466,6 @@ static Atom *petta_eval_machine_code_here(
     CettaExprLen len = operation->expr.len;
     Atom **elements = operation->expr.elems;
     if (!(head == g_builtin_syms.evalc && len == 3u) &&
-        !(head == g_builtin_syms.metta && len == 4u &&
-          atom_is_symbol_id(elements[2], g_builtin_syms.undefined_type)) &&
         !(head == g_builtin_syms.capture && len == 2u &&
           active_builtin_allowed("capture")))
         return NULL;
@@ -97629,6 +97853,9 @@ static bool prime_relation_requires_native_handlers(Space *space, Atom *root) {
         .admitted_rule_forms =
             CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL,
         .include_graded = true,
+        /* A call that only a run brings up is judged by the machine when it
+         * meets it: a relation that reads another space stays with it. */
+        .allow_dynamic_calls = true,
     };
     SpaceTheoryReachResult r = (simple_operands && root_head != SYMBOL_ID_NONE)
         ? space_theory_head_reaches(space, root_head, &target)
@@ -98770,6 +98997,10 @@ static PettaMachineHost petta_eval_machine_host(
         .candidate_snapshot_lease = context->library_context &&
             context->library_context->petta_program
             ? petta_eval_machine_candidate_snapshot_lease : NULL,
+        .function_changes = petta_eval_machine_function_changes,
+        .occurrence_is_observable = petta_eval_occurrence_is_observable,
+        .count_open_call = petta_eval_machine_count_open_call,
+        .call_candidate_lease = petta_eval_machine_call_candidate_lease,
         .begin_relation_call =
             eval_current_language_id() == CETTA_LANGUAGE_PRIME
                 ? petta_eval_machine_prime_begin_relation_call : NULL,
@@ -99418,6 +99649,28 @@ static __attribute__((noinline)) bool petta_eval_machine_run(
         CETTA_EAGER_DECLINED);
 }
 
+/* A run in a step, on the copy of its space that code of the step runs on. */
+typedef struct {
+    PettaEvalTransaction *transaction;
+    size_t runs;
+} PettaEvalCodeRun;
+
+static Space *petta_eval_code_run_begin(PettaEvalCodeRun *run, Space *space) {
+    PettaEvalTransaction *transaction = petta_eval_active_transaction();
+    *run = (PettaEvalCodeRun){0};
+    if (!transaction || !transaction->step)
+        return space;
+    run->transaction = transaction;
+    Space *on = petta_eval_running_space(transaction, space, &run->runs);
+    if (!on)
+        eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
+    return on ? on : space;
+}
+
+static void petta_eval_code_run_end(PettaEvalCodeRun *run) {
+    petta_eval_code_ends(run->transaction, run->runs);
+}
+
 static __attribute__((noinline)) bool petta_eval_machine_observe(
     Space *space, Arena *arena, Atom *expression, Atom *etype,
     int fuel, const Bindings *outer_environment,
@@ -99430,6 +99683,9 @@ static __attribute__((noinline)) bool petta_eval_machine_observe(
      * backtrack undoes goes back at once, the rest until the run ends, and
      * then its results may carry them (term_universe_decode_holder_pop). */
     TERM_UNIVERSE_DECODE_RUN_SCOPE(decode_run);
+    __attribute__((cleanup(petta_eval_code_run_end)))
+    PettaEvalCodeRun code;
+    space = petta_eval_code_run_begin(&code, space);
     eval_observe_machine_program(space);
     return petta_eval_machine_run_held(
         space, arena, expression, etype, fuel, outer_environment,
@@ -101613,21 +101869,22 @@ static bool prepared_pure_program_cache_publish_report(
     if (!report || !report->refusals ||
         !prepared_pure_program_cache_refusal_current(cache, space, language, generation))
         return false;
+    static const struct {
+        uint8_t refusal;
+        PreparedPureProgramKind kind;
+    } demands[] = {
+        {CETTA_PREPARED_PURE_REFUSE_SCALAR, PREPARED_PURE_PROGRAM_SINGLE_VALUE},
+        {CETTA_PREPARED_PURE_REFUSE_ANSWERS, PREPARED_PURE_PROGRAM_ANSWERS},
+        {CETTA_PREPARED_PURE_REFUSE_OPTIONAL, PREPARED_PURE_PROGRAM_OPTIONAL_VALUE},
+    };
     bool answered = false;
-    for (unsigned demand = 0u; demand < 2u; demand++) {
-        if (cetta_prepared_pure_compile_refused(report, space, demand != 0u) &&
+    for (unsigned i = 0u; i < sizeof demands / sizeof *demands; i++) {
+        if (cetta_prepared_pure_compile_refused(report, space, demands[i].refusal) &&
             prepared_pure_program_cache_insert_decline(cache, space, call,
-                source_identity, language, mode, demand != 0u, entry_values, equality,
+                source_identity, language, mode, demands[i].kind, entry_values, equality,
                 reads_prolog_live_table, prolog_live_table_revision))
-            answered |= requested == (PreparedPureProgramKind)(demand != 0u);
+            answered |= requested == demands[i].kind;
     }
-    if (requested == PREPARED_PURE_PROGRAM_OPTIONAL_VALUE &&
-        cetta_prepared_pure_compile_refused(report, space, false) &&
-        cetta_prepared_pure_compile_refused(report, space, true))
-        answered |= prepared_pure_program_cache_insert_decline(
-            cache, space, call, source_identity, language, mode,
-            PREPARED_PURE_PROGRAM_OPTIONAL_VALUE, entry_values, equality,
-            reads_prolog_live_table, prolog_live_table_revision);
     return answered;
 }
 
@@ -101791,15 +102048,16 @@ static bool prepared_pure_mod_register_view(
     return true;
 }
 
-/* HE and Prime preserve the core `%` operation's truncating-remainder
- * semantics. */
+/* `%` as the running language and its profile compute it. */
 static bool cetta_prepared_pure_register_view(
     SymbolId head, CettaExprLen arity,
     CettaGsltRegisterResultKind *result_kind,
     CettaGsltRegisterInstruction *instruction) {
     return prepared_pure_mod_register_view(
         head, arity,
-        CETTA_GSLT_REGISTER_INSTRUCTION_INTEGER_REMAINDER,
+        grounded_remainder_floors()
+            ? CETTA_GSLT_REGISTER_INSTRUCTION_INTEGER_FLOOR_MODULO
+            : CETTA_GSLT_REGISTER_INSTRUCTION_INTEGER_REMAINDER,
         result_kind, instruction);
 }
 
@@ -101899,7 +102157,17 @@ petta_prepared_pure_expression_view(
     CettaPreparedPureExpressionView *view) {
     if (g_ai_experiments_allowed && atom_is_error((Atom *)expression))
         return CETTA_PREPARED_PURE_EXPRESSION_CANONICAL_ONLY;
-    if (atom_has_registry_refs(expression) ||
+    if (expression && view &&
+        cetta_prepared_pure_question(
+            expression, (CettaPreparedPureAskWords){.once = g_builtin_syms.once}, view) &&
+        prepared_pure_question_plain(space, expression, view) &&
+        !prepared_pure_requires_native_handler(space, expression))
+        return CETTA_PREPARED_PURE_EXPRESSION_ASK;
+    /* The name of a space or a state is a symbol like any other: the word that
+     * uses it finds what it names.  As a head it is the evaluator's. */
+    if ((expression && expression->kind == ATOM_EXPR && expression->expr.len > 0u &&
+         expression->expr.elems[0]->kind == ATOM_SYMBOL &&
+         atom_has_registry_refs(expression->expr.elems[0])) ||
         prepared_pure_requires_native_handler(space, expression))
         return CETTA_PREPARED_PURE_EXPRESSION_CANONICAL_ONLY;
     if (!expression || !view || expression->kind != ATOM_EXPR ||
@@ -102092,6 +102360,10 @@ he_prepared_pure_expression_view(
     if (expression && expression->kind == ATOM_EXPR &&
         atom_head_symbol_id(expression) == g_builtin_syms.function)
         return CETTA_PREPARED_PURE_EXPRESSION_CANONICAL_ONLY;
+    if (expression && !eval_he_dtt_active() &&
+        cetta_prepared_pure_question(expression, (CettaPreparedPureAskWords){0}, view) &&
+        prepared_pure_question_plain(space, expression, view))
+        return CETTA_PREPARED_PURE_EXPRESSION_ASK;
     /* A case evaluates its key and asks its arms in turn, whose patterns are
      * data.  An equation of the program for the word answers beside it, and
      * under dependent types its arms have the type of the key: both are the
@@ -102276,6 +102548,7 @@ typedef struct {
     bool cache_entry_arguments_are_values;
     bool total_structural_equality;
     bool cacheable_program;
+    bool asks; /* some definition that the call reaches asks a space */
 } PreparedPureClosedCallPlan;
 
 static bool prepared_pure_reference_enabled(void) {
@@ -102369,7 +102642,11 @@ static inline __attribute__((always_inline)) bool prepared_pure_closed_invocatio
             return prepared_pure_precheck_refuse(
                 CETTA_RUNTIME_COUNTER_PREPARED_PURE_PRECHECK_SHAPE,
                 "held syntax", call);
-        if (atom_has_registry_refs(argument) || hyperpose_atom_has_thread_local_resource(argument))
+        /* A space can be handed on, and asked, and in PeTTa its name too. */
+        if ((atom_has_registry_refs(argument) &&
+             eval_current_language_id() != CETTA_LANGUAGE_PETTA) ||
+            (hyperpose_atom_has_thread_local_resource(argument) &&
+             atom_shared_any(argument, hyperpose_atom_has_nonspace_identity, NULL, NULL)))
             return prepared_pure_precheck_refuse(
                 CETTA_RUNTIME_COUNTER_PREPARED_PURE_PRECHECK_RESOURCE, "external resource", call);
     }
@@ -102411,10 +102688,14 @@ static inline __attribute__((always_inline)) bool prepared_pure_closed_invocatio
         /* A call whose head a variable supplies is admitted when it runs, by the
          * head it then has (prepared_pure_head_index), so it leaves the
          * definition pure here. */
-        CettaGsltQueryEffect effect = space_query_static_effect_for_head(
-            space, atom_symbol_current_id(head), eval_admitted_rule_forms(), &defined, &dynamic);
+        CettaGsltQueryEffect effect = prepared_pure_precheck_debug_enabled()
+            ? space_query_static_effect_for_head(space, atom_symbol_current_id(head),
+                eval_admitted_rule_forms(), &defined, &dynamic)
+            : space_preparation_effect(space, atom_symbol_current_id(head),
+                eval_admitted_rule_forms(), &defined);
         bool inspect_source = effect == CETTA_GSLT_QUERY_EFFECT_RELATIONAL_QUERY &&
-            eval_prepared_pure_source_call_owned(space, atom_symbol_current_id(head), arity);
+            (eval_current_language_id() != CETTA_LANGUAGE_PRIME ||
+             eval_prepared_pure_source_call_owned(space, atom_symbol_current_id(head), arity));
         bool effect_reads_live = track_live_table &&
             petta_libpl_live_table_read_count() != effect_live_reads;
         if ((effect != CETTA_GSLT_QUERY_EFFECT_PURE && !inspect_source) || !defined) {
@@ -102450,6 +102731,7 @@ static inline __attribute__((always_inline)) bool prepared_pure_closed_invocatio
                 CETTA_RUNTIME_COUNTER_PREPARED_PURE_PRECHECK_EFFECT,
                 reason, call);
         }
+        plan->asks = inspect_source;
     }
 
     plan->invocation = *invocation;
@@ -102516,6 +102798,9 @@ CETTA_PREPARED_ENTRY(bool, prepared_pure_closed_invocation_plan,
     (space, destination, invocation, call, fuel, entry_arguments_are_values,
      program_cache, cached_program_verified, plan))
 
+/* For a call whose program does not ask a space: that takes a program that answers
+ * once (prepared_pure_compile_question), which prepared_pure_closed_invocation_plan
+ * plans. */
 static inline __attribute__((always_inline)) bool prepared_pure_closed_call_plan_kernel(
     Space *space, Arena *destination, Atom *call, int fuel,
     bool entry_arguments_are_values, PreparedPureProgramCache *program_cache,
@@ -102525,7 +102810,9 @@ static inline __attribute__((always_inline)) bool prepared_pure_closed_call_plan
     CettaInvocation invocation = {.head = binding_value_from_atom(call->expr.elems[0]),
         .supplied = {.atoms = call->expr.elems + 1u, .count = call->expr.len - 1u}};
     return prepared_pure_closed_invocation_plan_kernel(space, destination, &invocation,
-        call, fuel, entry_arguments_are_values, program_cache, false, plan, observe_boundaries);
+            call, fuel, entry_arguments_are_values, program_cache, false, plan,
+            observe_boundaries) &&
+        !plan->asks;
 }
 
 CETTA_PREPARED_ENTRY(bool, prepared_pure_closed_call_plan,
@@ -103626,8 +103913,7 @@ static PrimeNeedForceProduction *prime_need_force_production_new_in(
     }
     source->reads=ready ? prime_need_read_capture_new(bindings_need_view(common),bindings_need_view(entrance)) : NULL;
     source->reference=ready ? atom_deep_copy(&source->storage,reference) : NULL;
-    source->execution=calloc(1u,sizeof(*source->execution));
-    if (source->execution) eval_execution_context_init(source->execution,space,true);
+    source->execution=eval_execution_context_new(space,true);
     ready=ready && source->reads && source->reference && source->execution;
     PrimeEvalStackDriver *requester=prime_eval_authority_driver();
     PrimeEvalStackDriver *scheduled=requester;
@@ -107218,9 +107504,8 @@ static PrimeNeedForceProduction *prime_need_force_production_clone_at_cut(
     if(!ready && refusal && !*refusal)*refusal=copy.refusal;
     atom_deep_copy_session_free(atoms);
     if(!ready)goto fail;
-    image->execution=calloc(1u,sizeof(*image->execution));
+    image->execution=eval_execution_context_new(image->space,true);
     if(!image->execution)goto fail;
-    eval_execution_context_init(image->execution,image->space,true);
     if(!as_template) {
         image->input_current=prime_need_call_input_current;
         image->state_admitted=prime_need_call_state_in_domain;
@@ -108369,9 +108654,8 @@ static CettaMatchCompletion prime_need_call_sources_prepare(Space *space,Arena *
         receiver->space=control->space;receiver->registry=g_registry;
         receiver->persistent=eval_persistent_arena();receiver->library=g_library_context;
         receiver->request_expression=atom_deep_copy(&receiver->arena,control->source_expression);
-        receiver->execution=cetta_malloc(sizeof(*receiver->execution));
-        eval_execution_context_init(receiver->execution,control->space,true);
-        if(!prime_native_top_episode_attach(&control->storage,receiver)) {
+        receiver->execution=eval_execution_context_new(control->space,true);
+        if(!receiver->execution || !prime_native_top_episode_attach(&control->storage,receiver)) {
             prime_native_top_episode_release(receiver);return CETTA_MATCH_INCOMPLETE;
         }
         control->owned_top_episode=receiver;control->owns_execution_episode=true;
@@ -110855,6 +111139,7 @@ typedef struct {
     uint8_t next_importer_slot;
     bool reads_prolog_live_table;
     bool in_use;
+    CettaPreparedRetry retry;
 } ModulePureProgramEntry;
 
 typedef struct {
@@ -111122,6 +111407,7 @@ static bool prepared_pure_closed_invocation_try(
     PreparedPureCacheLease cache_lease
         __attribute__((cleanup(prepared_pure_cache_lease_release))) = {0};
     CettaPreparedPureProgram *early_program = NULL;
+    bool retrying = false;
     if (program_cache && (program_cache->entries ||
             (entry_arguments_are_values && program_cache->backoff.len))) {
         CettaLanguageId early_language_id =
@@ -111183,15 +111469,16 @@ static bool prepared_pure_closed_invocation_try(
          * It supplies no source or input refusal certificate. Ready operands
          * fix this inquiry's interpretation; syntax inquiries retain the
          * post-preparation lookup below because preparation may make them
-         * ready. Successful compilation clears the same key's pause. */
+         * ready. A previously compiled program can also have declined. */
         if (early_source_cacheable && entry_arguments_are_values &&
-            !early_program && program_cache->backoff.len) {
+            program_cache->backoff.len) {
             PreparedPureBackoffSlot *early_pause = prepared_pure_backoff_slot(
                 program_cache, atom_symbol_current_id(invocation->head.skeleton), arity,
                 early_language_id, early_call_mode, false, early_source_identity,
                 true, early_total_structural_equality, false);
+            retrying = early_pause != NULL;
             if (prepared_pure_backoff_take_pause(program_cache, space,
-                    early_language_id, early_pause)) {
+                    early_language_id, early_pause, 1u)) {
                 cetta_runtime_stats_inc(
                     CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_DECLINE);
                 return false;
@@ -111203,6 +111490,10 @@ static bool prepared_pure_closed_invocation_try(
             space, destination, invocation, call, fuel,
             entry_arguments_are_values, program_cache,
             early_program != NULL, &plan))
+        return false;
+    /* No question would be answered (prepared_pure_question_space). */
+    if ((plan.asks || cetta_prepared_pure_program_asks(early_program)) &&
+        eval_reads_decide_answer())
         return false;
     /* Completing literal fields changes only this invocation. Subsequent
      * entries, including hits, still obtain their own argument evidence. */
@@ -111243,6 +111534,24 @@ static bool prepared_pure_closed_invocation_try(
         cache_entry_arguments_are_values, &cache_source_identity);
     PreparedPureProgramCache *entry_cache =
         source_cacheable ? program_cache : NULL;
+    /* Check syntax entries after preparation but before borrowing any
+     * arguments for a cached program. Ready entries were checked above.
+     * An uncacheable key (an eager call whose arguments are not values yet,
+     * as HE's canonical calls pass them) records no decline, so its pause is
+     * what keeps a failing compilation from running on every call. */
+    SymbolId pause_head = atom_symbol_current_id(invocation->head.skeleton);
+    if (!entry_arguments_are_values && entry_cache && entry_cache->backoff.len) {
+        PreparedPureBackoffSlot *pause = prepared_pure_backoff_slot(
+            entry_cache, pause_head, arity,
+            language_id, call_mode, false, cache_source_identity,
+            cache_entry_arguments_are_values, total_structural_equality, false);
+        retrying = pause != NULL;
+        if (prepared_pure_backoff_take_pause(entry_cache, space, language_id, pause, 1u)) {
+            cetta_runtime_stats_inc(
+                CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_DECLINE);
+            return false;
+        }
+    }
     bool program_is_cached = false;
     bool program_declined = false;
     CettaPreparedPureProgram *program = NULL;
@@ -111275,22 +111584,6 @@ static bool prepared_pure_closed_invocation_try(
         return false;
     }
     program_is_cached = program != NULL;
-    /* A key in a pause after uncertified refusals takes the path a refused
-     * compilation takes, without compiling. */
-    SymbolId pause_head = atom_symbol_current_id(invocation->head.skeleton);
-    /* An uncacheable key (an eager call whose arguments are not values yet,
-     * as HE's canonical calls pass them) records no decline, so its pause is
-     * what keeps a failing compilation from running on every call. */
-    PreparedPureBackoffSlot *pause = program ? NULL :
-        prepared_pure_backoff_slot(entry_cache, pause_head, arity,
-            language_id, call_mode, false, cache_source_identity,
-            cache_entry_arguments_are_values, total_structural_equality, false);
-    if (!entry_arguments_are_values &&
-        prepared_pure_backoff_take_pause(entry_cache, space, language_id, pause)) {
-        cetta_runtime_stats_inc(
-            CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_DECLINE);
-        return false;
-    }
     if (!program && !call) {
         /* Compilation observes source syntax once. A symbolic metadata head
          * can be stack-owned during admission, so materialization gives it
@@ -111409,10 +111702,11 @@ static bool prepared_pure_closed_invocation_try(
             CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_DECLINE);
         return false;
     }
-    if (program_is_cached && cetta_prepared_pure_program_rests(program)) {
+    /* The pauses of this space's own programs were asked for above. */
+    if (module_shared_entry &&
+        cetta_prepared_retry_skip(&module_shared_entry->retry, 1u)) {
         cetta_prepared_pure_program_clear_closed_entry_call(program);
-        if (module_shared_entry)
-            module_shared_entry->in_use = false;
+        module_shared_entry->in_use = false;
         cetta_runtime_stats_inc(
             CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_DECLINE);
         return false;
@@ -111485,9 +111779,6 @@ static bool prepared_pure_closed_invocation_try(
         }
         return false;
     }
-    /* A program that compiles ends its key's pause. */
-    if (pause)
-        pause->epoch = 0u;
     cetta_runtime_stats_inc(
         CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_ADMISSION);
 
@@ -111572,10 +111863,40 @@ static bool prepared_pure_closed_invocation_try(
         cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_PREPARED_OPTIONAL_CALL_EMPTY);
     else if (optional_program && result)
         cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_PREPARED_OPTIONAL_CALL_VALUE);
+    const uint64_t worth = cetta_prepared_pure_program_run_worth(program);
     cetta_prepared_pure_program_release_closed_execution(program);
     cetta_prepared_pure_program_clear_closed_entry_call(program);
-    if (module_shared_entry)
+    /* Completion, including logical failure, ends a run of refusals.
+     * A decline leaves the ordinary evaluator in charge of this call.
+     * Reacquire the hint by key after execution, which can reenter the
+     * cache. Never retain a pause from an interrupted or stale run. */
+    if (entry_cache && (!handled || retrying) && !interrupted &&
+        call_mode == CETTA_GSLT_PURE_CALL_EAGER && !module_shared_entry &&
+        !compiled_reads_live_table &&
+        !(cache_lease.entry && cache_lease.entry->reads_prolog_live_table) &&
+        cetta_prepared_pure_program_is_current(program) &&
+        prepared_pure_program_cache_refusal_current(entry_cache, space,
+                                                     language_id, generation)) {
+        PreparedPureBackoffSlot *hint = prepared_pure_backoff_slot(
+            entry_cache, pause_head, arity, language_id, call_mode, false,
+            cache_source_identity, cache_entry_arguments_are_values,
+            total_structural_equality, !handled);
+        if (hint) {
+            if (handled)
+                hint->epoch = 0u;
+            else
+                cetta_prepared_retry_refused(
+                    &hint->retry, CETTA_PREPARED_RETRY_EXECUTE, worth);
+        }
+    }
+    if (module_shared_entry) {
         module_shared_entry->in_use = false;
+        if (handled)
+            module_shared_entry->retry = (CettaPreparedRetry){0};
+        else if (!interrupted)
+            cetta_prepared_retry_refused(&module_shared_entry->retry,
+                                         CETTA_PREPARED_RETRY_EXECUTE, worth);
+    }
     prepared_pure_cache_lease_release(&cache_lease);
     if (machine_arena_is_local)
         arena_free(machine_arena);
@@ -111590,8 +111911,6 @@ static bool prepared_pure_closed_invocation_try(
             program_cache->execution_scratch_ready = false;
         }
     }
-    if (!handled && !interrupted)
-        cetta_prepared_pure_program_given_back(program);
     /* Reuse the immutable compiled program after an argument-dependent
      * refusal as well as after a completed value or logical failure. The
      * execution state and borrowed entry operands have already been reset;
@@ -112043,7 +112362,7 @@ prepared_pure_closed_answers_execute(
         entry_cache, atom_symbol_current_id(call->expr.elems[0]), call->expr.len - 1u,
         plan.language_id, plan.call_mode, true, cache_source_identity,
         plan.cache_entry_arguments_are_values, plan.total_structural_equality, false);
-    if (prepared_pure_backoff_take_pause(entry_cache, space, plan.language_id, pause)) {
+    if (prepared_pure_backoff_take_pause(entry_cache, space, plan.language_id, pause, 1u)) {
         cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_PREPARED_PURE_ANSWER_PRODUCER_DECLINE);
         return CETTA_PREPARED_PURE_ANSWERS_DECLINED;
     }
@@ -112431,7 +112750,7 @@ static bool petta_eval_machine_closed_answers_declined(
     PreparedPureBackoffSlot *pause = prepared_pure_backoff_slot(program_cache,
         head, arity, CETTA_LANGUAGE_HE, CETTA_GSLT_PURE_CALL_EAGER, true, NULL,
         true, equality, false);
-    if (prepared_pure_backoff_take_pause(program_cache, space, CETTA_LANGUAGE_HE, pause))
+    if (prepared_pure_backoff_take_pause(program_cache, space, CETTA_LANGUAGE_HE, pause, 1u))
         return true;
     if (!program_cache->entries)
         return false;
@@ -112497,8 +112816,12 @@ static bool petta_eval_machine_answer_authority_token(
         token->length + 3u > PETTA_MACHINE_AUTHORITY_WORD_CAPACITY)
         return false;
     CettaLibraryContext *library = eval_context->library_context;
+    /* Code that has left out a changing function looks again when the
+     * function has settled (petta_eval_open_callees_settled). Both counters
+     * only grow, so their sum tells a change of either. */
     uint64_t admission_revision = library
-        ? cetta_library_petta_admission_revision(library) : 0u;
+        ? cetta_library_petta_admission_revision(library) +
+              petta_program_settled_epoch(library->petta_program) : 0u;
 #define PETTA_STORE_ANSWER_WORD(index, value) token->words[index] = (value);
     PETTA_ANSWER_AUTHORITY_WORDS(PETTA_STORE_ANSWER_WORD)
 #undef PETTA_STORE_ANSWER_WORD
@@ -112618,8 +112941,16 @@ static bool petta_eval_open_call_protocol_admitted(
          !is_grounded_op(head) && !grounded_op_is_type_pure(head));
 }
 
+/* Set while a region is compiled that leaves out a changing function. */
+static __thread bool g_petta_open_left_changing;
+
 static bool petta_eval_open_relation_admitted(
     void *context, Space *space, SymbolId head, uint32_t arity) {
+    if (petta_program_function_changes(
+            petta_eval_machine_live_program(context), space, head)) {
+        g_petta_open_left_changing = true;
+        return false;
+    }
     /* The call protocol and the head's declared types are read in one
      * observation of the shared space. */
     CETTA_SCOPED_SPACE_DEFINITIONS(open_relation_admission, space);
@@ -112880,6 +113211,7 @@ static CettaOpenEquationHost petta_eval_open_compile_host(
             ? petta_eval_open_application_waits : NULL,
         .builtin_allowed = petta_eval_machine_builtin_allowed,
         .may_change_program = petta_eval_may_change_program,
+        .named_program_effects = language == CETTA_LANGUAGE_PETTA,
         .builtin_equations = language == CETTA_LANGUAGE_HE ||
             language == CETTA_LANGUAGE_PRIME ||
             (language == CETTA_LANGUAGE_PETTA &&
@@ -112905,6 +113237,7 @@ static CettaOpenEquationHost petta_eval_open_compile_host(
         .call_contracts = petta_eval_contracts(),
         .declared_builtin_protocol = language == CETTA_LANGUAGE_PETTA,
         .known_output_first = language == CETTA_LANGUAGE_PETTA,
+        .let_patterns_are_data = language != CETTA_LANGUAGE_PETTA,
         .once_observes_firing = language == CETTA_LANGUAGE_PETTA,
         .case_switches_on_empty = language == CETTA_LANGUAGE_HE,
         .typed_operations = language == CETTA_LANGUAGE_HE,
@@ -113011,6 +113344,12 @@ static void petta_eval_open_program_cache_index_insert(
     cache->index_buckets[slot] = (uint32_t)(entry_index + 1u);
 }
 
+static inline bool petta_eval_open_callees_settled(
+    const PettaOpenProgramCacheEntry *entry, const CettaLibraryContext *library) {
+    return !entry->left_changing || entry->left_changing ==
+        petta_program_settled_epoch(library->petta_program) + 1u;
+}
+
 static PettaOpenProgramCacheEntry *petta_eval_open_program_lookup_locked(
     PettaEvalMachineContext *eval_context, Space *space, SymbolId head,
     uint32_t arity, CettaOpenEquationEntryKind entry_kind, bool create) {
@@ -113053,6 +113392,7 @@ static PettaOpenProgramCacheEntry *petta_eval_open_program_lookup_locked(
                     entry->symbol_table_instance == symbols &&
                     entry->language == language && entry->profile == profile &&
                     entry->reify_head == reify_head &&
+                    petta_eval_open_callees_settled(entry, library) &&
                     entry->count_fusion == count_fusion) {
                     bool program_same = space_theory_token_eq(entry->token, token);
                     bool foreign_same = true;
@@ -113108,6 +113448,7 @@ static PettaOpenProgramCacheEntry *petta_eval_open_program_lookup_locked(
                 entry->symbol_table_instance == symbols &&
                 entry->language == language && entry->profile == profile &&
                 entry->reify_head == reify_head &&
+                petta_eval_open_callees_settled(entry, library) &&
                 entry->count_fusion == count_fusion) {
                 bool program_same = space_theory_token_eq(entry->token, token);
                 bool foreign_same = true;
@@ -113160,6 +113501,8 @@ static PettaOpenProgramCacheEntry *petta_eval_open_program_lookup_locked(
     bool inserted_new = false;
     size_t inserted_index = 0u;
     if (reusable) {
+        if (cache->shared_bodies == (uint32_t)(reusable - cache->entries) + 1u)
+            cache->shared_bodies = 0u;
         cetta_open_equation_program_release(reusable->program);
     } else {
         /* A session that makes many spaces leaves entries for spaces that
@@ -113171,6 +113514,7 @@ static PettaOpenProgramCacheEntry *petta_eval_open_program_lookup_locked(
                 cetta_open_equation_program_release(
                     cache->entries[index].program);
             cache->len = 0u;
+            cache->shared_bodies = 0u;
             if (cache->index_buckets && cache->index_cap > 0u)
                 memset(cache->index_buckets, 0,
                        cache->index_cap * sizeof(*cache->index_buckets));
@@ -113192,10 +113536,26 @@ static PettaOpenProgramCacheEntry *petta_eval_open_program_lookup_locked(
      * Stable programs retain their original preparation path and cost. */
     CettaOpenEquationHost host = petta_eval_open_compile_host(
         eval_context, space, entry_kind == CETTA_OPEN_ENTRY_BODY_DATA);
+    bool share = language == CETTA_LANGUAGE_PETTA &&
+        entry_kind == CETTA_OPEN_ENTRY_BODY_VALUE;
+    if (share && cache->shared_bodies) {
+        PettaOpenProgramCacheEntry *owner = &cache->entries[cache->shared_bodies - 1u];
+        if (owner != reusable && owner->token.space == space &&
+            petta_eval_open_program_lookup_locked(eval_context, space, owner->head,
+                owner->arity, owner->entry_kind, false) == owner &&
+            cetta_open_equation_program_admitted(owner->program)) {
+            host.shared_bodies = owner->program;
+        } else {
+            cache->shared_bodies = 0u;
+            capture_reads = true;
+        }
+    }
     host.capture_reads = capture_reads;
     host.entry_ready_call = entry_kind == CETTA_OPEN_ENTRY_READY_CALL;
     const char *reason = NULL;
     uint64_t live_reads_before = petta_libpl_live_table_read_count();
+    bool outer_left_changing = g_petta_open_left_changing;
+    g_petta_open_left_changing = false;
     CettaOpenEquationProgram *compiled = capture_reads
         ? cetta_open_equation_program_compile_certificate(
               eval_context->library_context->petta_program, space, head,
@@ -113226,8 +113586,17 @@ static PettaOpenProgramCacheEntry *petta_eval_open_program_lookup_locked(
         .head = head,
         .arity = arity,
         .entry_kind = entry_kind,
+        .left_changing = g_petta_open_left_changing
+            ? petta_program_settled_epoch(library->petta_program) + 1u : 0u,
         .program = compiled,
     };
+    g_petta_open_left_changing = outer_left_changing;
+    /* Late entries of the same family can reuse the largest complete
+     * compilation. Never retain a link chain or an active foreign table. */
+    if (share && !reads_live_table && !reusable->left_changing &&
+        cetta_open_equation_program_shareable_size(compiled) >
+            cetta_open_equation_program_shareable_size(host.shared_bodies))
+        cache->shared_bodies = (uint32_t)(reusable - cache->entries) + 1u;
     reusable->reads = cetta_open_equation_program_read(reusable->program);
     if (inserted_new)
         petta_eval_open_program_cache_index_insert(cache, inserted_index);
@@ -113340,8 +113709,11 @@ static CettaOpenEquationProgram *petta_eval_open_current_program(
     PettaEvalMachineContext *eval_context = context;
     if (!petta_eval_open_relation_ready(eval_context) || !space)
         return NULL;
+    /* A large function that keeps changing is not compiled for this call:
+     * the machine looks up the equations that fit. */
+    bool create = !petta_eval_machine_function_changes(context, space, head);
     return petta_eval_open_program_acquire(eval_context, space, head, arity,
-                                           body_is_data, true, NULL);
+                                           body_is_data, create, NULL);
 }
 
 static CettaOpenEquationProgram *petta_eval_open_current_ready_call(
@@ -117991,9 +118363,9 @@ static __attribute__((noinline)) MettaDispatchResult metta_case_dispatch(
             bindings_apply_if_vars(CURRENT_ENV, a, expr_arg((*call), 0));
         Atom *branches = expr_arg((*call), 1);
         if (head_id == g_builtin_syms.switch_text) {
-            /* Upstream contract: switch evaluates its scrutinee
-             * ((: switch (-> %Undefined% Expression %Undefined%)) then
-             * matches structurally; switch-minimal (Atom-typed) below
+            /* With (: switch (-> %Undefined% Expression %Undefined%)),
+             * switch evaluates its scrutinee and matches the result
+             * structurally. The Atom-typed switch-minimal below
              * matches the raw scrutinee. */
             if (language_id == CETTA_LANGUAGE_HE &&
                 he_canonical_control_schedule(s, a, (*call), (*expected), scrutinee,
@@ -126266,8 +126638,10 @@ petta_lowered_to_shared_form:
         return;
     }
 
-    /* ── metta (self-referential eval with type/space) ─────────────────── */
-    if (head_id == g_builtin_syms.metta && nargs == 3 && g_registry) {
+    /* ── metta (self-referential eval with type/space) ───────────────────
+     * PeTTa has no such operation: there the call is data. */
+    if (head_id == g_builtin_syms.metta && nargs == 3 && g_registry &&
+        language_id != CETTA_LANGUAGE_PETTA) {
         Atom *to_eval = expr_arg(atom, 0);
         if (eval_failure_values())
             to_eval = ai_activation_for_demand(a, CURRENT_ENV, to_eval, expr_arg(atom, 1));
@@ -126285,10 +126659,6 @@ petta_lowered_to_shared_form:
         Space *target = resolve_registry_space_payload(g_registry, space_ref);
         if (!target) target = s;
         Atom *etype = atom_is_symbol_id(type_arg, g_builtin_syms.undefined_type) ? NULL : type_arg;
-        __attribute__((cleanup(petta_source_plan_scope_leave)))
-        PettaSourcePlanScope code = {0};
-        if (language_id == CETTA_LANGUAGE_PETTA)
-            petta_source_plan_scope_enter(&code, NULL, NULL);
         eval_metta_outcomes(target, a, etype, to_eval, fuel, NULL, false, os);
         return;
     }
@@ -126310,6 +126680,9 @@ petta_lowered_to_shared_form:
             return;
         }
         Atom *to_eval = expr_arg(atom, 0);
+        if (eval_failure_values())
+            to_eval = ai_activation_for_demand(a, CURRENT_ENV, to_eval,
+                                               atom_undefined_type(a));
         if (language_id == CETTA_LANGUAGE_PRIME) {
             Atom *code = prime_need_ready_code(a, to_eval, CURRENT_ENV);
             if (code) to_eval = code;
@@ -127980,7 +128353,7 @@ static void metta_eval_one_step(Space *s, Arena *a, Atom *type, Atom *atom,
         }
         if (head_id == g_builtin_syms.switch_text &&
             he_step_rule_on(CETTA_HES_RULE_SWITCH)) {
-            /* Upstream contract: switch evaluates its scrutinee, so the
+            /* Here switch evaluates its scrutinee, so the
              * coarse rule is case-shaped (scrutinee progress, then
              * structural branch selection). */
             if (nargs == 2) {
@@ -128215,6 +128588,8 @@ static CettaContinuationStatus prime_native_owned_top_resume_in_context(
     __attribute__((cleanup(eval_execution_scope_leave)))
     EvalExecutionScope execution = {0};
     eval_execution_scope_enter(&execution, episode->space);
+    if (!execution.owner)
+        return top->owned.status = CETTA_CONTINUATION_CAPACITY;
     CettaCount publication_start = top->destination ? top->destination->len : 0u;
     __attribute__((cleanup(prime_eval_top_leave))) PrimeEvalTopGuard guard;
     prime_eval_top_enter(&guard);
@@ -128451,6 +128826,10 @@ static __attribute__((unused)) CettaContinuationStatus prime_native_owned_top_ca
         return top->owned.status;
     }
     PrimeNativeTopEpisode *episode = cetta_malloc(sizeof(*episode));
+    if (!episode) {
+        top->owned.status = CETTA_CONTINUATION_CAPACITY;
+        return top->owned.status;
+    }
     memset(episode, 0, sizeof(*episode));
     atomic_init(&episode->references, 1u);
     episode->space = space;
@@ -128470,6 +128849,10 @@ void eval_top_one_step(Space *s, Arena *a, Atom *expr, ResultSet *rs) {
     __attribute__((cleanup(eval_execution_scope_leave)))
     EvalExecutionScope execution = {0};
     eval_execution_scope_enter(&execution, s);
+    if (!execution.owner) {
+        eval_mark_incomplete(CETTA_EVAL_INCOMPLETE_CAPACITY);
+        return;
+    }
     PrimeNativeTopStorageScope storage;
     prime_native_top_storage_enter(&storage,NULL,false,s,NULL,NULL,expr);
     CettaCount publication_start = rs->len;
@@ -128578,6 +128961,8 @@ static CettaPrimeObservationReturn *prime_native_registry_observation_prepare_pr
         !persistent || !prime_native_registry_observation_admits_profile(space,arena,expr,scoped,transaction))
         return NULL;
     CettaPrimeObservationReturn *owned = cetta_malloc(sizeof(*owned));
+    if (!owned)
+        return NULL;
     *owned = (CettaPrimeObservationReturn){0};
     arena_init(&owned->holders);
     arena_set_hashcons(&owned->holders, NULL);
@@ -128593,6 +128978,8 @@ static CettaPrimeObservationReturn *prime_native_registry_observation_prepare_pr
     top->owned.status = CETTA_CONTINUATION_CAPACITY;
     outcome->prime_observation = owned;
     PrimeNativeTopEpisode *episode = cetta_malloc(sizeof(*episode));
+    if (!episode)
+        return owned;
     *episode = (PrimeNativeTopEpisode){0};
     atomic_init(&episode->references, 1u);
     episode->space = space;
@@ -128991,9 +129378,8 @@ static void *prime_payload_evaluation_open_fuel(Space *space,Arena *arena,Arena 
     job->arena_identity=arena->identity;job->arena_epoch=arena->reset_epoch;
     arena_init_detached(&job->episode);
     arena_set_runtime_kind(&job->episode,CETTA_ARENA_RUNTIME_KIND_SURVIVOR);
-    job->execution=calloc(1u,sizeof(*job->execution));
+    job->execution=eval_execution_context_new(space,true);
     if (!job->execution) {arena_free(&job->episode);free(job);return NULL;}
-    eval_execution_context_init(job->execution,space,true);
     outcome_set_init(&job->outcomes);result_set_init(&job->direct);
     job->driver=(PrimeEvalStackDriver){.arena=&job->episode,.root_target=&job->outcomes,
         .streaming=true,.nested=true,.heap_phase=true};

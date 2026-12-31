@@ -28,6 +28,10 @@
 (: host:listen (-> %Undefined% %Undefined% Atom))
 (: host:listen-recover (-> %Undefined% %Undefined% Atom))
 (: host:accept (-> %Undefined% Atom))
+; One nonblocking Unix stream connection to an absolute path.
+; (HostConnected owner (HostPeer pid uid gid)) or HostFailure, including
+; when the listener's queue is full. Closing the client never unlinks a path.
+(: host:connect (-> %Undefined% Atom))
 (: host:read (-> %Undefined% %Undefined% Atom))
 (: host:write (-> %Undefined% %Undefined% %Undefined% Atom))
 (: host:wait (-> %Undefined% %Undefined% Atom))
@@ -87,6 +91,7 @@
 (= (host:listen $path $backlog) (function (chain (eval (__cetta_lib_host_io "listen" $path $backlog)) $r (return $r))))
 (= (host:listen-recover $path $backlog) (function (chain (eval (__cetta_lib_host_io "listen-recover" $path $backlog)) $r (return $r))))
 (= (host:accept $owner) (function (chain (eval (__cetta_lib_host_io "accept" $owner)) $r (return $r))))
+(= (host:connect $path) (function (chain (eval (__cetta_lib_host_io "connect" $path)) $r (return $r))))
 (= (host:read $owner $bytes) (function (chain (eval (__cetta_lib_host_io "read" $owner $bytes)) $r (return $r))))
 (= (host:write $owner $text $offset) (function (chain (eval (__cetta_lib_host_io "write" $owner $text $offset)) $r (return $r))))
 (= (host:wait $requests $timeout) (function (chain (eval (__cetta_lib_host_io "wait" $requests $timeout)) $r (return $r))))

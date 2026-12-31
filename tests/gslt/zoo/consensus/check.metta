@@ -148,3 +148,76 @@
       (revisions $a $b $c ("TextUndo" 77 stale $ok))))
 
 !(delivery:one revisions (collapse (revision:square)))
+
+; A name can stand for several outstanding calls. Check the same desk
+; with two different names and then with a single name used twice.
+(= (ticket:start $name $other)
+   (if (== $name "Carried")
+       ("Pool" ("Head" ("Initial") ("Free")) ("Edit")
+               ("Request" ("Alice") ("Red")) ("Request" $other ("Blue")))
+       ("Pool" ("Head" ("Initial") ("Free")) ("Edit") ("Vacant")
+               ("Request" ("Alice") ("Red")) ("Request" $other ("Blue")))))
+
+(= (ticket:program $name)
+   (delivery:compile "tests/gslt/zoo/consensus/Tickets.module" $name))
+(= (ticket:run $p $name $other $count $stale)
+   (let* (($states (delivery:states $p $name (ticket:start $name $other)))
+          ($got (delivery:one $name (collapse (reply:scan $states 0 False False False)))))
+     (if (== $got (runs $count $stale False False)) $states
+         (delivery:fail ($name $other $got expected $count $stale)))))
+(= (ticket:proof $p $name $other $count)
+   (let $states (ticket:run $p $name $other $count True)
+     (delivery:one $name (collapse (revision:first $states)))))
+
+(= (ticket:control $name $n $a $b)
+   (let* (($p (ticket:program $name))
+          ($_a (ticket:run $p $name ("Bob") $n False))
+          ($_b (ticket:run $p $name ("Alice") $n False))
+          ($ca (delivery:recheck $p $name $a invalid-witness))
+          ($cb (delivery:recheck $p $name $b invalid-witness)))
+     ($name $n $ca $cb)))
+
+(= (ticket:square)
+   (let* (($p (ticket:program "SharedOverlap"))
+          ($q (ticket:program "NamedOverlap"))
+          ($a (ticket:proof $p "SharedOverlap" ("Bob") 56))
+          ($b (ticket:proof $q "NamedOverlap" ("Alice") 53))
+          ($aa (delivery:recheck $p "SharedOverlap" $a checked))
+          ($bb (delivery:recheck $q "NamedOverlap" $b checked))
+          ($_ab (ticket:run $p "SharedOverlap" ("Alice") 53 True))
+          ($ab (delivery:recheck $p "SharedOverlap" $b checked))
+          ($_ba (ticket:run $q "NamedOverlap" ("Bob") 54 False))
+          ($ba (delivery:recheck $q "NamedOverlap" $a invalid-witness))
+          ($x (ticket:control "NamedSerial" 32 $a $b))
+          ($y (ticket:control "SharedSerial" 32 $a $b))
+          ($z (ticket:control "Carried" 45 $a $b)))
+     (tickets $x $y ("NamedOverlap" $ba $bb) ("SharedOverlap" $aa $ab) $z)))
+
+!(delivery:one tickets (collapse (ticket:square)))
+
+; Bob replaced Alice's ticket, then withdrew. The same current draft
+; has no move at the empty desk, and can publish with its own revision.
+(= (ticket:published LNil) False)
+(= (ticket:published (LCons $item $xs))
+   (case $item
+     ((("Sent" ("Alice") ("Red") ("Initial") ("Initial")) True)
+      ($_ (ticket:published $xs)))))
+(= (ticket:continue LNil $n $sent) (possible $n $sent))
+(= (ticket:continue (LCons (reached (prove "Net" $s ~>* $t $path)) $more) $n $sent)
+   (ticket:continue $more (+ $n 1) (or $sent (ticket:published (gslt:tuple-list $t)))))
+(= (ticket:after $name $start $expected)
+   (let* (($p (ticket:program $name))
+          ($states (delivery:states $p $name $start))
+          ($got (delivery:one $name (collapse (ticket:continue $states 0 False)))))
+     (if (== $got $expected) ($name $got)
+         (delivery:fail ($name $got expected $expected)))))
+
+!(delivery:one after-withdrawal
+   (collapse
+     (let* (($a (ticket:after "NamedOverlap"
+                  ("Pool" ("Head" ("Initial") ("Free")) ("Vacant")
+                    ("Checking" ("Alice") ("Red") ("Initial"))) (possible 1 False)))
+            ($b (ticket:after "Carried"
+                  ("Pool" ("Head" ("Initial") ("Free"))
+                    ("Checking" ("Alice") ("Red") ("Initial"))) (possible 3 True))))
+       (withdrawal $a $b))))

@@ -14,7 +14,7 @@ units from the remaining budget. Set --retry-budget N to change this
 limit or use zero to disable the retry. Exhaustion leaves a question open.
 
 make proof-checkers builds ./cetta, the compiled logic in
-runtime/checkers/dedukti.tcalc, and its stored readers beside it.
+runtime/checkers/dedukti.inferences.tcalc, and its stored readers beside it.
 
 FILE is a Dedukti file with the ending .dk. A module that it requires, or a
 name of which it uses, is read first, from the folder of the file or from a DIR.
@@ -27,16 +27,16 @@ whose file cannot be found gives (NotRead ... (NoFile MODULE)). The
 default permits implicit imports.
 
 PROGRAM selects a compiled definition of the judgments. The usual one
-is runtime/checkers/dedukti.tcalc, from DeduktiComputation.module and
+is runtime/checkers/dedukti.inferences.tcalc, from DeduktiComputation.module and
 DeduktiLogic.module. DeduktiProfiles.module supplies two alternatives.
 Each uses the same interpretation of typing and conversion. The choice
 of program is explicit because eta changes the equations of the logic.
 The command make dedukti-profiles builds all three and the two readers.
 
   ./cetta --no-results --lang petta tools/check_dedukti.metta \
-        --type-lhs true runtime/checkers/dedukti-patterns.tcalc FILE
+        --type-lhs true runtime/checkers/dedukti-patterns.inferences.tcalc FILE
   ./cetta --no-results --lang petta tools/check_dedukti.metta \
-        runtime/checkers/dedukti-eta.tcalc FILE
+        runtime/checkers/dedukti-eta.inferences.tcalc FILE
 
 The kernel in C
 ---------------
@@ -53,7 +53,20 @@ native/dedukti is a second checker, written by hand. It never asks the one
 that is computed from the definition, and it needs no PROGRAM. It is the
 one for whole libraries. The options have the same meaning and defaults.
 --eta true stands for the eta program, and --type-lhs and --guards need no
-other program. --steps N limits the work for a file.
+other program. --steps N limits the work for a file. Without it there is no
+limit but the memory, and a computation without end has none here either.
+
+Two rules can contradict each other. Then a term is the same as every result
+of theirs, and two terms are the same if a term can be reached from both. Here
+c is the same as 0 and as S 0, but 0 is not the same as S 0:
+
+  def c : N. [] c --> 0. [] c --> S 0.
+
+In the logic itself such rules make 0 and S 0 equal, too, by way of c. Neither
+checker goes this way.
+
+make test-dedukti-kernel also asks about random theories of this kind and
+compares the answers with all the terms that can be reached.
 
 There is one line for each file: (dk:accepted "FILE" N) with the number of
 its entries, or (dk:refused "FILE" "WHY") with the line of the entry that
@@ -78,8 +91,8 @@ What is asked
 
 lib/dk_source.metta reads the entries of a file by the grammar
 langdef/dedukti/DkSyntax.module. make proof-checkers stores it beside
-dedukti.tcalc as a Transform program (dedukti.reader) and as a parser
-(dedukti.parser). If the chosen reader is not beside PROGRAM, the command
+dedukti.inferences.tcalc as a Transform program (dedukti.reader) and as a
+parser (dedukti.parser). If the chosen reader is not beside PROGRAM, the command
 compiles the grammar itself, and begins later. --reader chooses how files are
 read, and the verdicts are the same:
 
@@ -172,17 +185,17 @@ that of the worst line:
 
   0  (Accepted N)              all N entries of the file are right
 
-  1  (Refused MODULE I WHY)    the entry I of this module, counted from zero,
+  1  (Invalid MODULE I WHY)    the entry I of this module, counted from zero,
                                is wrong. WHY is (NotAdmitted WHAT) if there is
                                no proof of WHAT. Any other WHY comes from the
                                reader, for instance (Unknown NAME)
-     (Refused MODULE 0 (NoParse LINE COLUMN WHY))
+     (Invalid MODULE 0 (NoParse LINE COLUMN WHY))
                                the file does not parse: it goes wrong at this
                                place. WHY is a text, or (expected ...) with at
                                most four signs or words that could stand there:
                                Name is any name, End is the end of the file, and
                                ... stands for more of them
-     (Refused MODULE 0 (NoToken LINE COLUMN))
+     (Invalid MODULE 0 (NoToken LINE COLUMN))
                                nothing in the language is written like that
 
   2  Nothing is known about the file:
@@ -281,8 +294,8 @@ the first policy computes A as Bool. The all policy makes Bool and
 Nat convertible through A. Neither policy checks confluence of arbitrary
 rules. A negative answer under first is relative to that policy.
 
-For --type-lhs true use dedukti-patterns.tcalc or dedukti-eta.tcalc.
-The default is false. The program first derives the type constraints
+For --type-lhs true use dedukti-patterns.inferences.tcalc or
+dedukti-eta.inferences.tcalc. The default is false. The program first derives the type constraints
 of the pattern. It can then identify conflicting rigid heads, a
 required bound name missing on one side, conflicting requirements
 of a repeated variable, or a cycle of strict occurrences. The latter

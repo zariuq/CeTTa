@@ -16,6 +16,7 @@ typedef struct {
     JudgmentObservation observation;
     bool provider, command, quoted;
     bool first; /* one answer is wanted, the first in the order of the inferences */
+    bool supplied_first;
     uint32_t computed; /* the first way to compute its answers, counted from one, or zero */
 } JudgmentMode;
 
@@ -508,6 +509,8 @@ static bool judgment_mode_decl(Reader *r, TcTerms *terms, TcJudgments *program,
             return fail(r, field->line, field->column, "a computed judgment needs one input and output at the observation's sorts");
     }
     bool first = !provider && form->count > end && form_head(r, item_of(r, form, end), "first");
+    const Form *order = first ? item_of(r, form, end) : NULL;
+    bool supplied = order && order->count > 1 && is_word(r, item_of(r, order, 1), "supplied");
     end += first;
     if (form->count > end) {
         const Form *extra = item_of(r, form, end);
@@ -524,7 +527,7 @@ static bool judgment_mode_decl(Reader *r, TcTerms *terms, TcJudgments *program,
     modes[program->nmodes++] = (JudgmentMode){
         .name = label, .inputs = inputs, .outputs = outputs, .sorts = sorts,
         .telescope = telescope, .positions = positions,
-        .observation = observation, .provider = provider, .first = first, .quoted = quoted};
+        .observation = observation, .provider = provider, .first = first, .supplied_first = supplied, .quoted = quoted};
     program->first_answers |= first;
     program->check_formation |= sorts != 0 || telescope != 0;
     return true;
@@ -535,7 +538,8 @@ static bool judgment_allowances(Reader *r, TcJudgments *program, const Form *for
     const Form *first = item_of(r, form, form->count - 1);
     if (!form_head(r, first, "first")) return true;
     uint32_t mode = judgment_mode(program, item_of(r, form, 1));
-    for (uint32_t i = 1; i < first->count; ++i) {
+    uint32_t start = mode < program->nmodes && program->modes[mode].supplied_first ? 2 : 1;
+    for (uint32_t i = start; i < first->count; ++i) {
         const Form *entry = item_of(r, first, i);
         const Form *name = entry->kind == F_LIST && entry->count == 2 ? item_of(r, entry, 0) : NULL;
         const Form *units = name ? item_of(r, entry, 1) : NULL;
@@ -1201,6 +1205,13 @@ static bool judgment_rule(Reader *source, TcTerms *terms, TcJudgments *program, 
     r.input_names = 0;
     for (uint32_t i = start; ok && i < bar; ++i) {
         const Form *premise = item_of(source, form, i);
+        /* A compiler may retain the conclusion of an inference whose
+         * premises it cannot search. The marker has no derivation.
+         * Match the input before reporting that coverage is open. */
+        if (!admission && start + 1 == bar && is_word(source, premise, "...")) {
+            ok = judgment_add_goal(&r, (tc_call_goal){.kind = TC_CALL_CUTOFF});
+            continue;
+        }
         if (!admission || !form_head(source, premise, "take")) {
             ok = judgment_goal(&r, premise);
             continue;
@@ -3049,6 +3060,7 @@ typedef struct {
     TcJudgments *program;
     JudgmentProof formation;
     TcTermSupply *proposals;
+    struct FiniteSignature *finite;
     TcTerm question;
     const JudgmentEntry *set;   /* the store, if it is a set and commands change it */
     const bool *instances_at;   /* the steps of a derivation that have to hold at all values of their names, if some do */
@@ -5496,6 +5508,7 @@ static bool judgment_keeps_sorts(void *data, size_t rule) {
 }
 
 #include "tcalc_computed.inc"
+#include "tcalc_finite_parameters.inc"
 
 static tr_verdict judgment_domain(void *data, size_t rule, const tr_state *world, const tr_term *locals, uint32_t before,
                                   size_t *work, TcTerm *sort);
@@ -5567,6 +5580,7 @@ static TcInputViews judgment_views(JudgmentSites *sites, bool in_order) {
         views.apart = judgment_apart;
     else if ((views.apart_at = sites->instances_at)) views.apart = judgment_apart;
     if (program->check_formation) {
+        views.cover = judgment_cover;
         views.asks = judgment_asks;
         views.binds = judgment_binds;
         views.asks_nothing = tc_expression(sites->formation.terms, NULL, 0);
@@ -5677,6 +5691,7 @@ static tr_verdict judgment_replay_typed(TcJudgments *program, TcTerms *terms, co
     free(marked);
     *budget = work;
     judgment_asking_free(&sites.asking);
+    finite_signature_close(sites.finite);
     if (status == TR_ADMITTED && count > 1 && judgment_schematic(program, terms))
         status = judgment_structural_body(program, terms, formation, rules, nsites, proof, count - 1, true, false);
     return status;
@@ -6232,6 +6247,10 @@ static tc_query_cursor *judgment_open_search(tr_state *frame, JudgmentSites *sit
     if (sites->program->listing.source) budget -= budget / 2;
     TcInputViews views = judgment_views(sites, query.in_order);
     views.own_names = query.own_names;
+    /* A strategy belongs to the entry point. Explicit suggestions,
+     * schematic inputs and ranked derivations retain their own search. */
+    views.supplied_first = !query.candidates && !query.unknowns && !query.rank &&
+                           judgment_interface(sites->program, query.mode)->supplied_first;
     views.unknowns = query.unknowns;
     views.expected = query.unknowns ? query.expected : TR_NONE;
     views.refused = query.refused;
@@ -6259,6 +6278,7 @@ static tc_query_cursor *judgment_open_search(tr_state *frame, JudgmentSites *sit
 static void judgment_sites_close(JudgmentSites *sites) {
     judgment_asking_free(&sites->asking);
     tc_term_supply_free(sites->proposals);
+    finite_signature_close(sites->finite);
     for (size_t i = sites->first_owned_goals; i < sites->count; ++i)
         free((void *)sites->owned_rules[i].goals);
     tc_inference_index_free(sites->index);

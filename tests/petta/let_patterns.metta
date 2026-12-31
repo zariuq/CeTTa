@@ -1,0 +1,68 @@
+; A let's pattern meets the value as both are written, with a gap for each call.
+; Then the pattern's calls run from left to right, then those of the value.
+(= (f $x) (made $x))
+(= (say $x) (let $_ (println! (said $x)) $x))
+(= (nat) zero)
+
+; A name in front of a pattern can be a function by then.
+(= (says $s $v) (let (Says ($s) 0 $n) $v (got $s $n)))
+!(says nat (Says zero 0 5))
+!(says foo (Says (foo) 0 6))
+!(says 7 (Says (7) 0 8))
+(= (beside $v) (let (k $f ($f $x)) $v (got $f $x)))
+!(beside (k f (made 1)))
+!(collapse (beside (k q (made 1))))
+(= (before $v) (let (k ($f $x) $f) $v (got $f $x)))
+!(before (k (made 1) f))
+(= (chain-of $v) (let (k ($r $s) ($s $t)) $v (got $r $s $t)))
+!(chain-of (k (z f) (made 2)))
+!(chain-of (k (z q) (q 2)))
+(= (demanded $l) (let ($p $a) $l (: $p done)))
+!(let (: $k $r) (demanded (z 1)) ($k $r))
+!(collapse (let (: f $r) (demanded ((f 3) x)) $r))
+
+; A pair in front of a pattern is data where nothing can have bound its name.
+(= (find $list $x) (if (== $list ()) none (let (($name $value) $rest) ((car-atom $list) (cdr-atom $list)) (if (== $name $x) $value (find $rest $x)))))
+!(find ((a 1) (b 2) (c 3)) c)
+(= (nest $t) (let (((a $u) $v) $w) $t (three $u $v $w)))
+!(nest (((a 1) 2) 3))
+
+; The order can be seen where a call prints.
+(= (two $v) (let (pair (say left) (say right)) (say $v) same))
+!(two (pair left right))
+!(collapse (two (pair left other)))
+(= (known $v) (let (foo (say 1) $y) $v $y))
+!(collapse (known (foo 2 3)))
+!(known (foo 1 3))
+(= (written) (let (foo (say 1) $y) (foo 2 (say 3)) $y))
+!(collapse (written))
+(= (steps $v) (let* (($x $v) ((foo (say 1)) (foo $x))) yes))
+!(collapse (steps 2))
+!(steps 1)
+(= (each) (let ((say p) $q) (superpose ((p 1) (q 2) (p 3))) (got $q)))
+!(collapse (each))
+(= (whole $v) (let ($r (say $r)) $v (got $r)))
+!(whole (z z))
+(= (list-of $l) (let ((cons $a $b) $c) $l (list $a $b $c)))
+!(list-of ((1 2 3) d))
+
+; A call in front of its name: the name comes with the value, however it is written.
+(= (named $v) (let (pair ($f 1) (k $f)) $v $f))
+!(named (pair (made 1) (k f)))
+(= (named-here) (let (pair ($f 1) (k $f)) (pair (made 1) (k f)) $f))
+!(named-here)
+(= (named-deep $v) (let ((k ($f $f) (k $f $r)) $p) $v (got $f $r $p)))
+!(named-deep ((k say (k say 5)) 6))
+(= (value-needs) (let (pair $a (k $f)) (pair ($f 2) (k f)) ($a $f)))
+!(value-needs)
+(= (needs-star) (let* (((pair ($f 1) $n) (pair (made 1) f))) ($f $n)))
+!(needs-star)
+(= (twice-headed $v) (let (pair ($f $x) ($f $y)) $v $y))
+!(twice-headed (pair (made 1) (made 2)))
+(= (named-and-called) (let (pair $f ($f $x)) (pair f (made 1)) $x))
+!(named-and-called)
+
+; What a call adds counts for what is written after it, as everywhere.
+(= (grow $name) (let $_ (add-atom &self (= ($name $x) (+ $x 1))) $name))
+(= (after $v) (let (foo (grow later) (later 2)) $v yes))
+!(collapse (after (foo later 3)))

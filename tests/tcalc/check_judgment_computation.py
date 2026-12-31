@@ -356,7 +356,7 @@ def check_reordered_calls(binary, work, library):
         assert original in tree and original in independent, (tree, independent)
         assert independent.index('("B")') < independent.index('("Z")'), independent
         driver.write_text(f'''{include}
-!(let $route (gslt:compile-transform-route {json.dumps(str(source))} "Source" "Exchange" LNil)
+!(let $route (gslt:compile-inference-route {json.dumps(str(source))} "Source" "Exchange" LNil)
    (gslt:transport-transform-proof $route (parse {json.dumps(tree)}) "budget={budget}"))
 ''')
         image = tree.replace('("A")', '("Z")').replace(original, moved)
@@ -386,7 +386,7 @@ def check_mapped_calls(binary, work, library):
         trace = execute(binary, program, f"(derive {goal})", budget)
         [proof] = [line for line in trace if line.startswith("(derivation ")]
         driver.write_text(f'''{include}
-!(let $map (gslt:check-transform-map ({location} "{before}") ({location} "{after}") LNil
+!(let $map (gslt:check-inference-map ({location} "{before}") ({location} "{after}") LNil
              (interpret (sorts) {spec}) "budget={budget}")
    (gslt:transport-theory-proof $map (parse {json.dumps(proof)}) "budget={budget}"))
 ''')
@@ -489,7 +489,7 @@ def check_nested_calls(binary, work, library, examples):
     transport = library.with_name("tcalc_gslt_transport.metta")
     route.write_text("\n".join([
         f'!(import! &self {json.dumps(str(transport))})',
-        f'!(let $route (gslt:compile-transform-route {json.dumps(str(later))} "Main" "Later" LNil)',
+        f'!(let $route (gslt:compile-inference-route {json.dumps(str(later))} "Main" "Later" LNil)',
         f'   (gslt:transport-transform-proof $route (parse {json.dumps(proof)}) "budget={budget}"))', "",
     ]))
     transported = run(binary, route).splitlines()
@@ -631,7 +631,7 @@ def main():
     wrong_scope = claims[0].replace('(sorts "Expr")', '(sorts "Level")', 1)
     for path, claim in ((source, claims[0]), (guarded, guarded_claim), (source, wrong_scope)):
         file, evidence = map(json.dumps, (str(path), claim))
-        routes.append(f'''!(let $route (gslt:compile-transform-route {file} "ComputingLF" "RenamedComputation" LNil)
+        routes.append(f'''!(let $route (gslt:compile-inference-route {file} "ComputingLF" "RenamedComputation" LNil)
           (gslt:transport-transform-proof $route (parse {evidence}) ""))''')
     transport.write_text("\n".join(routes) + "\n")
     transported = [line for line in run(binary, transport).splitlines() if line != "true"]

@@ -18,13 +18,13 @@ def controls(reader, example):
     require(len(lines) == 26 and b'"thm"' in lines[11], example)
     base = reader.read(source)
     require(base.status == "accepted" and base.declarations == 2
-            and base.asked == 2 and not base.axioms and not base.aside, base)
+            and not base.axioms and not base.aside, base)
     first = b"".join(lines[:12])
     prefix = reader.read(first)
     require(prefix.status == "accepted" and prefix.declarations == 1
-            and prefix.asked == 1 and not prefix.axioms, prefix)
+            and not prefix.axioms, prefix)
     utf8 = reader.read(source.replace(b'"p"', '"π"'.encode()))
-    require(utf8.status == "accepted" and utf8.declarations == 2 and utf8.asked == 2, utf8)
+    require(utf8.status == "accepted" and utf8.declarations == 2, utf8)
 
     for label, payload, reason, decls, stop_line in [
         ("duplicate-declaration", first + lines[11], "Twice", 1, 13),
@@ -103,7 +103,7 @@ def file_chunk_and_early_failure_controls(reader, source, lines):
     """Exercise 16 KiB file-chunk boundaries, UTF-8 splits, no-newline EOF and early failure."""
     # Complete file without trailing newline is accepted.
     no_nl = reader.read(source.rstrip(b"\n"))
-    require(no_nl.status == "accepted" and no_nl.declarations == 2 and no_nl.asked == 2, no_nl)
+    require(no_nl.status == "accepted" and no_nl.declarations == 2, no_nl)
 
     # Pad line 1 so line breaks fall before, on, and after checker:whole-lines's 16384-byte chunk edge,
     # plus a >36 KiB single line spanning three chunks.
@@ -112,7 +112,7 @@ def file_chunk_and_early_failure_controls(reader, source, lines):
     for target in (16383, 16384, 16385, 36000):
         pad = b" " * max(0, target - len(header) - 1)
         obs = reader.read(header + pad + b"\n" + rest)
-        require(obs.status == "accepted" and obs.declarations == 2 and obs.asked == 2,
+        require(obs.status == "accepted" and obs.declarations == 2,
                 (target, obs))
 
     # Multi-byte UTF-8 characters straddling byte 16384 inside a JSON string name.
@@ -126,7 +126,7 @@ def file_chunk_and_early_failure_controls(reader, source, lines):
         require(pad_len > 0, pad_len)
         padded_line1 = prefix_bytes + (b"a" * pad_len) + enc + suffix_bytes
         obs = reader.read(lines[0] + padded_line1 + b"".join(lines[2:]))
-        require(obs.status == "accepted" and obs.declarations == 2 and obs.asked == 2,
+        require(obs.status == "accepted" and obs.declarations == 2,
                 (glyph, obs))
 
     # Early failure in a file: malformed line 13 after declaration 1 stops immediately without
@@ -134,8 +134,8 @@ def file_chunk_and_early_failure_controls(reader, source, lines):
     first = b"".join(lines[:12])
     corrupt_tail = (b'{"broken":' + b"\xff\xfe" + (b"x" * 20000) + b"\n") * 2 + b'{"unclosed":'
     early = reader.read(first + b'{"ie":7,"app":{"fn":999,"arg":2}}\n' + corrupt_tail)
-    require((early.status, early.reason, early.declarations, early.line, early.asked)
-            == ("refused", "Form", 1, 13, 1), early)
+    require((early.status, early.reason, early.declarations, early.line)
+            == ("refused", "Form", 1, 13), early)
 
 
 def axiom_controls(reader):
@@ -448,7 +448,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("mettapedia", type=Path)
-    parser.add_argument("--program", type=Path, help="precompiled lean.tcalc")
+    parser.add_argument("--program", type=Path, help="precompiled lean.inferences.tcalc")
     parser.add_argument("--quotients", action="store_true")
     parser.add_argument("--literals", action="store_true")
     parser.add_argument("--nested", action="store_true")

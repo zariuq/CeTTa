@@ -206,6 +206,16 @@ int tcalc_inspect_text(const char *text, size_t length, TcalcInspect visit,
 /* As cetta_tcalc_run_file, each interpretation explored by EXPLORER. */
 int cetta_tcalc_run_file_with(const char *path, const char *profile,
                               const char *syntax, const TcalcExplorer *explorer);
+/* A step-one request owns the parsed source, state and provisional
+ * successors. Status zero with no scan means a different discipline.
+ * A visit returns true while work remains. Write only after the last. */
+typedef struct TcalcStep TcalcStep;
+TcalcStep *tcalc_step_open(const char *program, size_t length, const char *state, size_t state_length,
+                           const char *profile, FILE *err, int *status);
+bool tcalc_step_visit(TcalcStep *step);
+bool tcalc_step_write(TcalcStep *step, FILE *out);
+void tcalc_step_close(TcalcStep *step);
+
 /* One step of a program (canonical form) from a state, atoms alone in the
  * canonical form: for each interpretation, a line (successor ATOM ...) per
  * state reached, (ambiguous (matches N) ATOM ...) under unique, and

@@ -108,3 +108,69 @@
                InvalidParents)
             InvalidIndex))
       ($other InvalidHistory))))
+
+; Project a saved request computation onto the same causal graph as a
+; recorded world. Keep a shared read once. Each choice arm has its own
+; event, even when both branches produce exactly the same observation.
+(= (history:graph $saved)
+   (case (history:visit $saved () (Events 1 ()))
+     (((Events $next $rev)
+       (cons-atom History (foldl-atom $rev () $xs $e (cons-atom $e $xs))))
+      ($bad $bad))))
+
+(= (history:visit $saved $parents $state)
+   (case $state
+     (((Events $i $rev)
+       (case $saved
+         (((Retained $keys $body) (history:visit $body $parents $state))
+          ((ReadOnly $q $x $next)
+           (history:visit $next ($i) (history:emit $state $parents (Saw $q $x))))
+          ((MissingCode (ReadOnly $q $x $next) $why)
+           (history:emit $state $parents (Blocked $q $why)))
+          ((Returned $x) (history:emit $state $parents (Result $x)))
+          (Failed (history:emit $state $parents Failed))
+          ((Waiting (AskFor $Q $R $A $q $k)) (history:emit $state $parents (Awaiting $q)))
+          ((Blocked (AskFor $Q $R $A $q $k) $why) (history:emit $state $parents (Blocked $q $why)))
+          ((Asked (AskFor $Q $R $A $q $k) $x $next)
+           (history:visit $next ($i) (history:emit $state $parents (Saw $q $x))))
+          ((Fork $l $r)
+           (case (history:visit $l ($i) (history:emit $state $parents Left))
+             (((Events $j $more)
+               (history:visit $r ($j) (history:emit (Events $j $more) $parents Right)))
+              ($bad $bad))))
+          ($other (Outside saved)))))
+      ($bad $bad))))
+
+(= (history:emit (Events $i $rev) $parents $event)
+   (Events (+ $i 1) (cons-atom (Event $i $parents $event) $rev)))
+
+; Select a single ancestry for the existing replay procedure. Validate
+; the entire graph first. Only earlier event numbers can be followed.
+(= (history:path $graph $i)
+   (case (history:index $graph)
+     (((Valid $size $rev)
+       (if (if (history:number $i) (<= $i $size) False)
+         (let (Event $id $parents $out) (index-atom $graph $i)
+           (case $out
+             (((Result $x) (history:tape $graph $parents () $out))
+              (Failed (history:tape $graph $parents () $out))
+              ((Awaiting $q) (history:tape $graph $parents () $out))
+              ((Blocked $q $why) (history:tape $graph $parents () $out))
+              ($other NotLeaf))))
+         UnknownEvent))
+      ($bad $bad))))
+
+(= (history:tape $graph $parents $es $out)
+   (case $parents
+     ((() (case $out
+            (((Awaiting $q) (Prefix $es $out))
+             ((Blocked $q $why) (Prefix $es $out))
+             ($finished (Journal $es $finished)))))
+      (($i)
+       (let (Event $id $next $step) (index-atom $graph $i)
+         (case $step
+           ((Left (history:tape $graph $next (cons-atom Left $es) $out))
+            (Right (history:tape $graph $next (cons-atom Right $es) $out))
+            ((Saw $q $x) (history:tape $graph $next (cons-atom $step $es) $out))
+            ($other WrongEvent)))))
+      ($many MultipleParents))))

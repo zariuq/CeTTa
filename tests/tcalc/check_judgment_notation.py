@@ -50,7 +50,7 @@ def main():
     for name, text in cases.items():
         path = work / f"{name}.module"
         path.write_text(text)
-        lines.append(compile_theory(path, "Typed", work / f"{name}.tcalc"))
+        lines.append(compile_theory(path, "Typed", work / f"{name}.tcalc", firings=True))
     driver = work / "judgment-notation.metta"
     driver.write_text("\n".join(lines) + "\n")
     answers = run(binary, driver).splitlines()

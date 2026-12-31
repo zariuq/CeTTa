@@ -45,12 +45,15 @@
      (theorem $then from $laws axioms $axioms)))
 
 ;; ----- Dedukti and Lean -----
-;; Here the kernels are the definitions of the two logics, compiled to the Transform calculus.
+;; Here the kernels are the definitions of the two logics, compiled to inferences of the Transform calculus.
+(= (kernel $name)
+   (let $file (str:concat "runtime/checkers/" (str:concat $name ".inferences.tcalc"))
+     (checker:definition (checker:own-path $file))))
 (= (dedukti $text)
-   (dk-session:check-by (checker:own-text "runtime/checkers/dedukti.tcalc") (Text "group" $text)))
+   (let $program (kernel "dedukti") (dk-session:check-by $program (Text "group" $text))))
 (= (lean $text)
-   (let $lines (str:split "\n" $text)
-     (lean-session:check-by Session (checker:own-text "runtime/checkers/lean.tcalc") (Lines $lines))))
+   (let* (($lines (str:split "\n" $text)) ($program (kernel "lean")))
+     (lean-session:check-by Session $program (Lines $lines))))
 
 ;; Each question can use the answers to those before it. The kernels get the proof by the laws alone.
 (= (judged $name)

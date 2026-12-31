@@ -76,7 +76,7 @@
 
 ; Programs that ask, and their possible answers
 (module effects relay_effects (prefix program))
-(module open relay_open (exports run resume view))
+(module open relay_open (exports run resume revise common view save retain cut repair rows))
 (module fd relay_fd (exports project hall refine))
 (module census relay_census (exports bounds ask survey))
 (module results relay_results relay_decide_results)

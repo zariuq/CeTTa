@@ -6,7 +6,9 @@
 !(import! &self "../../lib/tcalc_gslt_behavior.metta")
 
 (= (moves:page) "tests/tcalc/hidden_moves.module")
-(= (moves:theory $theory) (stage (moves:page) $theory))
+; Ask the declaration reader about hidden moves. For example, the
+; equation Hold(p) = p has infinitely many written representatives.
+(= (moves:theory $theory) (receipts (stage (moves:page) $theory)))
 (= (moves:alone $theory) (probe (moves:theory $theory) (via) (via)))
 (= (moves:every $theory 0) (some (moves:alone $theory)))
 (= (moves:into $map) (probe (moves:theory "Target") (via (to (moves:theory "Target") $map)) (via)))
@@ -30,7 +32,7 @@
            (at (moves:theory $theory) "Proc" $left) (at (moves:theory $theory) "Proc" $right) LNil (rounds 0 0 8000))
      (((found $probe $what $where $why) yes) ((not-yet $_) open) ($other $other))))
 (= (moves:verdict $theory (holds $judgment))
-   (case (gslt:compile-transform (moves:page) $theory LNil)
+   (case (gslt:compile-inferences (moves:page) $theory LNil)
      (((Compiled $rules $frames $text)
        (moves:queried (gslt:tuple-list (gslt:run-stage-goal $text (derive ($judgment)) "budget=32000"))))
       ($other $other))))

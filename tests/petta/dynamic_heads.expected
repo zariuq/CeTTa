@@ -30,3 +30,13 @@ true
 (2 7)
 yes
 ()
+grown
+nested
+both
+(left right)
+()
+(first second first second)
+(partial needs-two (seed))
+now
+((lose-width key))
+((lose-width key))

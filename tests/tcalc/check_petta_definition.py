@@ -284,14 +284,20 @@ def question(cetta, program, prelude, path):
     return provide(program, interface, facts), goal
 
 
-def missing_observation(cetta, program, prelude, path, budget, premise):
-    # Rebuild the dispatch as well as the positive fact. Leaving a stale
-    # choice behind would block a negative conclusion on a missing row.
+def absence_error(cetta, program, prelude, path, budget, omit=None):
+    """Only an exhausted search establishes absence. Report a cutoff as such."""
     interface, facts, asked = prepare(cetta, prelude, path)
-    kept = [fact for fact in facts if not fact.label.startswith(premise)]
-    if len(kept) == len(facts):
-        return False
-    return run(cetta, provide(program, interface, kept), asked, budget, first=True).fault == NO_RUN
+    if omit:
+        # Rebuild the dispatch together with the observations. A stale
+        # choice could block the negative conclusion on its own.
+        kept = [fact for fact in facts if not fact.label.startswith(omit)]
+        if len(kept) == len(facts):
+            return f"no {omit} observation to remove"
+        facts = kept
+    result = run(cetta, provide(program, interface, facts), asked, budget, first=True)
+    if result.fault == NO_RUN:
+        return ""
+    return result.fault or ("unexpected derivation" if result.answer else "missing search verdict")
 
 
 # ── What the calculus answers ────────────────────────────────────────────────
@@ -842,12 +848,6 @@ def float_controls(work):
     return write(examples), write(absence_cases)
 
 
-def has_no_answer(cetta, program, prelude, path, budget):
-    # A reader failure, cutoff or PeTTa execution error cannot establish this.
-    text, asked = question(cetta, program, prelude, path)
-    return run(cetta, text, asked, budget, first=True).fault == NO_RUN
-
-
 def import_controls(cetta, work, program, prelude, budget):
     """Source observations and the effects, scope and identity of imported forms."""
     base = work / "petta-imports"
@@ -882,8 +882,8 @@ def import_controls(cetta, work, program, prelude, budget):
     # open. In particular it must never derive the stopped run by default.
     for path, premise in ((examples[0], "FileLookup"), (examples[0], "FileBody"),
                           (examples[6], "FileLookup")):
-        if not missing_observation(cetta, program, prelude, path, budget, premise):
-            sys.exit(f"FAIL: {path.name} without {premise} should have no derivation")
+        if error := absence_error(cetta, program, prelude, path, budget, premise):
+            sys.exit(f"FAIL: {path.name} without {premise}: {error}")
     return examples
 
 
@@ -963,11 +963,11 @@ def main():
                 seen_cache[path] = result.seen
         absences = 0
         for path in absence_cases:
-            if has_no_answer(cetta, program, prelude, path, options.budget):
-                absences += 1
-            else:
+            if error := absence_error(cetta, program, prelude, path, options.budget):
                 failed += 1
-                print(f"FAIL {path.name}: expected a complete search with no answer", flush=True)
+                print(f"FAIL {path.name}: expected no answer: {error}", flush=True)
+            else:
+                absences += 1
         # Cover the original programs first, then any additional clauses used by the controls.
         chosen, seen_clauses, regular_clauses = [], set(), set()
         for path in sorted(rests, key=lambda path: (path in controls, rests[path].total())):

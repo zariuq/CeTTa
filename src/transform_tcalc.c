@@ -145,6 +145,9 @@ struct TfTc {
     /* An adapter may lack stable numbers for a representation. A
      * request rejected for that reason is never a negative answer. */
     bool unnumbered;
+    /* A source ended a read early, or has the next occurrence later: what was
+     * read says nothing about the rest, and the space need not have changed. */
+    bool unread;
     bool no_memory;
     bool protocol_started;
     Atom *error;
@@ -570,6 +573,12 @@ static TcStoreStatus tftc_cursor(TfTc *ctx, uint32_t location, Atom *pattern, bo
     return TC_STORE_READY;
 }
 
+/* Why a view that ended with TC_STORE_INVALIDATED was not read to its end. */
+static Atom *tftc_view_error(const TfTc *ctx, Arena *arena) {
+    return atom_symbol(arena, ctx->unread ? "TransformReadIncomplete"
+                                          : "TransformReadViewInvalidated");
+}
+
 static TcStoreStatus tftc_next(void *raw, TcOccurrence *out) {
     TfTcCursor *cursor = raw;
     TfTc *ctx = cursor->owner;
@@ -591,6 +600,11 @@ static TcStoreStatus tftc_next(void *raw, TcOccurrence *out) {
     SpaceMatchScanOccurrence read;
     SpaceMatchScanStep step = space_match_scan_next_occurrence(&cursor->scan, &read);
     if (step == SPACE_MATCH_SCAN_END) return TC_STORE_END;
+    if (step == SPACE_MATCH_SCAN_CAPACITY) return TC_STORE_NO_MEMORY;
+    if (step == SPACE_MATCH_SCAN_INCOMPLETE || step == SPACE_MATCH_SCAN_WAITS) {
+        ctx->unread = true;
+        return TC_STORE_INVALIDATED;
+    }
     if (step != SPACE_MATCH_SCAN_OCCURRENCE) return TC_STORE_INVALIDATED;
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TRANSFORM_TCALC_SCAN_OCCURRENCE);
     uint64_t number = space_occurrence_cursor_number(&cursor->scan.cursor);
@@ -940,7 +954,7 @@ static CettaTransformOutcome tftc_terms_run(Arena *arena,
             if (found != TC_STORE_READY) {
                 if (found == TC_STORE_END) result = CETTA_TRANSFORM_NONE;
                 else if (found == TC_STORE_INTERRUPTED) result = CETTA_TRANSFORM_INTERRUPTED;
-                else if (found == TC_STORE_INVALIDATED) ctx.error = atom_symbol(arena, "TransformReadViewInvalidated");
+                else if (found == TC_STORE_INVALIDATED) ctx.error = tftc_view_error(&ctx, arena);
                 goto done;
             }
             if (port->take) {
@@ -1002,7 +1016,7 @@ static CettaTransformOutcome tftc_terms_run(Arena *arena,
         cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TRANSFORM_TCALC_REJECTED);
         result = CETTA_TRANSFORM_NONE; break;
     case TC_DECIDED_INTERRUPTED: result = CETTA_TRANSFORM_INTERRUPTED; break;
-    case TC_DECIDED_INVALIDATED: ctx.error = atom_symbol(arena, "TransformReadViewInvalidated"); break;
+    case TC_DECIDED_INVALIDATED: ctx.error = tftc_view_error(&ctx, arena); break;
     case TC_DECIDED_HOST_ERROR: result = CETTA_TRANSFORM_ERROR; break;
     case TC_DECIDED_NO_MEMORY: break;
     }
@@ -1435,7 +1449,7 @@ CettaTransformOutcome cetta_transform_tcalc_decide(void *unused, Arena *arena,
             if (found != TC_STORE_READY) {
                 if (found == TC_STORE_END) result = CETTA_TRANSFORM_NONE;
                 else if (found == TC_STORE_INTERRUPTED) result = CETTA_TRANSFORM_INTERRUPTED;
-                else if (found == TC_STORE_INVALIDATED) x.store.error = atom_symbol(arena, "TransformReadViewInvalidated");
+                else if (found == TC_STORE_INVALIDATED) x.store.error = tftc_view_error(&x.store, arena);
                 goto done;
             }
             if (firing->spend && !firing->spend(firing->context, 1u)) {

@@ -1,0 +1,18 @@
+qualify-cetta-record-visitors
+qualify-bundled-bootstrap
+test-compiler-sanitizers
+test-ownership-control-flow-admission
+test-ownership-refinement-admission test-ownership-callback-interfaces-admission test-ownership-counted-admission
+test-corpora test-c11parser test-lean test-macro-admission test-macro-port-admission test-metadata
+test-conflict-admission test-schema-extension-admission test-type-admission test-presentation-admission
+test-presentation-corpora test-semantic-corpora test-pp-corpora test-provenance-corpora test-mutants test-petta
+test-portable-readers test-workbench test-source test-export-counters-cetta test-export-admission
+test-layout-admission test-layout-cetta test-layout-sanitizers test-layout-bridge test-layout-model
+test-operation-audit test-operation-model test-operations test-operation-proposal
+test-table-model test-table-admission test-operation-protocol test-protocol-model test-protocol-admission test-protocol-loop-admission
+test-protocol-bound-resources
+test-checked-model test-checked-admission test-checked-sanitizers test-checked-generated
+test-ownership-model test-ownership-admission test-ownership-staging
+test-ownership-arrays-admission test-ownership-nullable-loops-admission
+test-checked-spans-admission test-checked-contracts-admission test-checked-operations-admission
+test-ownership-record-results-admission test-ownership-record-values-admission test-ownership-whole-views-admission test-tcalc-event-view test-tcalc-recorded-cursor

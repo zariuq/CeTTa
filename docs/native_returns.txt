@@ -1796,6 +1796,22 @@ source/physical continuation join. In the forced-refusal retry control, source
 analysis follows compilation attempts. Separate controls preserve the syntax
 inquiry and enter the common caller directly after declaration changes.
 
+For pure preparation a single reachable write settles the question. Effects
+combine by union, so no later dependency can withdraw that write. The
+compiler can decline immediately and leave the call to ordinary execution.
+Only a completed analysis enters the full effect cache. A caller asking
+which reads and writes occur still gets both, including a read reached
+through a different function. HE examines the producer of a let first,
+since a program edit there can change the meaning of its continuation.
+
+Selection uses the parts of a call that are ready. If a single key can
+isolate an occurrence, a prepared call can use that index alone. When
+several paths discriminate and each can leave a group of candidates, the
+compiler combines their observations in a code tree. For example, a row
+and a column together select a cell. An unknown column must leave every
+possible cell of the row. Distinct occurrences with identical patterns
+remain distinct. The matcher checks the survivors in source order.
+
 The controlled scalar executor validates the retained source program before
 worker entry. Lexical scalar adapters and unary collection workers rely on
 that check. A collection's separate read token still validates its input
@@ -1821,6 +1837,12 @@ PreparedReturnCompletion joins the ordered array completion loop to tagged
 frontier observations and the existing contextual ready-argument lowering.
 The dialect's value/type callback and native provenance remain correspondence
 obligations; its laws do not certify the C type inference implementation.
+
+An independent reading of a call may reuse its classification under the
+same program, authority, input classes, named functions and consumer rules.
+The entry holds no answer or argument term. Readings made under recursive
+assumptions, during macro expansion or on behalf of a dependency recorder
+stay local. A program edit requires a new classification.
 
 Prepared scalar callers retain the callee's admission verdict after entry.
 Completed data does not acquire execution permission from a current extension
@@ -2019,6 +2041,41 @@ each reset boundary, stale inquiries and generation reuse, with faults that
 omit either generation check or either wraparound erase. Complete dependency
 keys, mutation coverage, thread confinement and machine-integer correspondence
 remain native obligations; these laws do not verify C memory safety.
+
+Reusing PeTTa equation bodies
+-----------------------------
+
+A new caller can refer to an ordinary evaluated body in a current
+compilation in its session. Each search supplies its own arguments,
+variable bindings, choices and continuation. The cache keeps an index
+into its ordinary entries. Before borrowing a body it rechecks the
+owning entry, including the space, language, profile and host authority.
+A caller can retain one self-contained image. A linked caller cannot
+in turn supply an image, so releasing an entry cannot start an unbounded
+chain of releases.
+
+Only the same named relation at the same arity is eligible. A held
+body is still data. Private lexical bodies, ready calls and specialized
+entries keep their original entry conditions. The caller still applies
+its own argument and result rules. A call whose dependency changed
+uses the current definition. An alternative already entered keeps its
+original code and position.
+
+A projection that depends on an earlier goal leaving the program alone
+must observe the equations the effect analysis can read. On a plain
+native space, start with the names read by compilation and add the names
+in every candidate equation for those names until no new name remains.
+An absent definition counts as a read. If that computation cannot
+finish, the full program revision is required. The name cover and
+disjoint extension laws are Reachable.Calls.of_closed and
+Reachable.unchanged. Mapping those reads to concrete source names and
+versions remains a runtime obligation.
+
+A stable refusal needs its observations and any saved host expressions.
+It can release its unfinished instructions, match plans and private
+tables immediately. An allocation failure never licenses such a
+refusal. The live-reading tests exercise a newly effectful dependency,
+a newly defined result field and an edit during a suspended search.
 
 Dynamic invocation operands
 --------------------------
@@ -2473,6 +2530,26 @@ alternatives remain live. NativeCallReturn.read_refines and the contextual
 CBPV handler semantics are parametric in the fault carrier. Native controls
 compare identical payloads as values and raises across ordinary, prepared and
 open-equation admission, including shared variables and code-shaped data.
+
+HE literal tuples and suffixes
+------------------------------
+
+The prepared reader distinguishes a grounded field, a tuple of such
+fields and a suffix whose root still needs evaluation. This distinction
+matters when a caller returns an operand unchanged on one branch and
+builds a tuple on another. An empty tuple has no operator or root mark.
+
+For example, removing 1 from (1 2 3) leaves (2 3). If every equation
+has a named head, the grounded 2 cannot start a call. Peeling the next
+field has the same property. In (1 f 3), the suffix (f 3) can call f.
+A new equation with an unnamed head also requires a fresh decision.
+Held syntax and typed inputs keep their own evaluation rules.
+
+LiteralList.construct, LiteralList.project and LiteralList.reuse_safe
+give the corresponding laws for inert fields at undefined demand with
+sufficient fuel. They establish equality of observations, including
+the bindings. The tests compare exact marks after a later edit and
+include callable suffixes, quoted operands and a held argument.
 
 Completed HE producers
 ----------------------

@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "http_worker.h"
+#include "thread_signals.h"
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -621,8 +622,6 @@ static void process_jobs(CettaHttpWorker *w) {
 
 static void *owner(void *context) {
     CettaHttpWorker *w=context;
-    sigset_t blocked; sigemptyset(&blocked); sigaddset(&blocked,SIGPIPE);
-    pthread_sigmask(SIG_BLOCK,&blocked,NULL);
     CURLM *multi=curl_ready?curl_multi_init():NULL;
     pthread_mutex_lock(&w->mutex);
     w->multi=multi; w->available=multi!=NULL; w->initialized=true;
@@ -718,7 +717,7 @@ CettaHttpWorkerStatus cetta_http_worker_new(const CettaHttpWorkerLimits *limits,
     pthread_condattr_destroy(&attr);
     if (rc) { pthread_mutex_destroy(&w->mutex); free(w); return HTTP_WORKER_UNAVAILABLE; }
     pthread_once(&curl_once,init_curl);
-    if (pthread_create(&w->thread,NULL,owner,w)) {
+    if (cetta_thread_create(&w->thread,NULL,owner,w)) {
         pthread_cond_destroy(&w->changed); pthread_mutex_destroy(&w->mutex); free(w);
         return HTTP_WORKER_UNAVAILABLE;
     }

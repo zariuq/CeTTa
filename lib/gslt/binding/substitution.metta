@@ -154,6 +154,10 @@
                    ((arrow (sort-arrow $a $b))
                     ((pi $n) (sort-pi (if (== $edit EraseHints) none $n) $a $b)))))))))
 
+; A term that binds a name, or several.
+(= (gslt:is-abstraction $term)
+   (case $term (((lambda $_ $_2) True) ((mlambda $_ $_2 $_3) True) ($_4 False))))
+
 (= (gslt:edit-patterns $edit $depth LNil) LNil)
 (= (gslt:edit-patterns $edit $depth (LCons $p $ps))
    (LCons (gslt:edit-pattern $edit $depth $p) (gslt:edit-patterns $edit $depth $ps)))

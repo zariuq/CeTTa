@@ -273,7 +273,7 @@ def arguments(evaluate):
 def replay(evaluate, name, source, target, image, claim, change=None):
     question = f'(am:ask "{source}" {claim})'
     diagram = f'(am:diagram "{source}" "{target}" {image})'
-    [proof] = evaluate(name + "-source", f'(gslt:derive-transform-image '
+    [proof] = evaluate(name + "-source", f'(gslt:derive-inference-image '
                        f'(am:single (am:stage "{source}")) {question} LNil (rounds 0 0 20000))')
     assert proof.startswith("(found "), (name, proof)
     [receipt] = evaluate(name + "-image", f'(gslt:transport-transform-image {diagram} {proof} LNil 22000)')
@@ -375,11 +375,11 @@ def paths(evaluate):
         f"(gslt:search-transform-family (fixed {arrow}) {direct} LNil (rounds 0 0 18000))",
     )
     assert proof.startswith("(found ") and proof.count("(at-probe ") == 2, proof
-    assert re.findall(r'\(rewrite "([^"]+)"', proof) == ["First", "Second"] * 2
+    assert re.findall(r'\(\d+ "(First|Second)"\)', proof) == ["First", "Second"] * 2
     assert absent.startswith("(absent-at ") and pending == "(not-yet 1)", (absent, pending)
     assert uncovered.startswith('(gslt:invalid "a source step does not map to a single target step"'), uncovered
 
-    wrong = proof.replace('(rewrite "Second"', '(rewrite "First"', 1)
+    wrong = proof.replace('"Second"', '"First"', 1)
     grade = proof.replace("(observed declared reach ", "(observed declared step ", 1)
     assert wrong != proof and grade != proof
     ok, altered, changed, other = evaluate(
@@ -400,16 +400,16 @@ def aliases(evaluate):
     same, converted, reachable, final, cycle = evaluate(
         "conversion", *tests, inspect(fixed("Returning"), ask))
     assert same.startswith("(absent-at ") and reachable.startswith("(absent-at "), (same, reachable)
-    assert '(forward "Equal"' in converted and '(forward "Equal"' in final, (converted, final)
-    assert re.findall(r'\(rewrite "([^"]+)"', cycle) == ["Leave", "ComeBack"], cycle
-    # Searching from the target can supply the same conversion by symmetry.
-    assert ('(prove "T" ("A") = ("B")' in cycle and
-            ('(forward "Equal"' in cycle or '(symmetry ("B") (reverse "Equal"' in cycle)), cycle
+    equality = '"reading.equality.forward.0.Equal"'
+    assert equality in converted and equality in final, (converted, final)
+    assert re.findall(r'\(\d+ "(Leave|ComeBack)"\)', cycle) == ["Leave", "ComeBack"], cycle
+    assert '(observed declared reach "T" ("A") ("B") (through-step "T" ("C")' in cycle, cycle
+    assert cycle.index('"ComeBack"') < cycle.index(equality), cycle
     replies = evaluate("conversion-read",
         check(fixed(name), observe(name, "conversion"), converted),
         check(fixed(name), observe(name, "modulo"), final),
         check(fixed("Returning"), ask, cycle),
-        check(fixed("Returning"), ask, cycle.replace('"Equal"', '"Missing"')))
+        check(fixed("Returning"), ask, cycle.replace(equality, '"Missing"')))
     assert all(r.startswith("(Ok (observed ") for r in replies[:3]), replies
     assert replies[3].startswith("(gslt:invalid "), replies[3]
     print("Conversion alone suffices modulo equations. A proper cycle allows the last step to change representative.")
@@ -453,7 +453,7 @@ def contexts(evaluate):
     closed, opened, equivalent, apart = evaluate(
         "contextual", *(inspect(diagram, q) for q in (strict, broad, same, different)))
     assert closed.startswith("(absent-at ") and apart.startswith("(absent-at "), (closed, apart)
-    assert '(rewrite "Change" (at 0 0)' in opened, opened
+    assert r'(1 "compatible.in.\"Box\".0") (1 "compatible.arrow") (0 "compatible.root") (0 "Change")' in opened, opened
     assert "(observed declared behavior " in equivalent, equivalent
     changed = opened.replace("(observed compatible step ", "(observed declared step ")
     a, b, d = evaluate("contextual-read", check(diagram, broad, opened),
@@ -496,10 +496,10 @@ def named_parameters(binary, work):
     evaluate = driver(binary, work, source)
     name = json.dumps(str(source))
     compiled, crossed, unknown = evaluate("named-compile",
-        f'(case (gslt:compile-transform {name} "Added" LNil) '
+        f'(case (gslt:compile-inferences {name} "Added" LNil) '
         '(((Compiled $n $m $_) (counts $n $m)) ($bad $bad)))',
-        f'(gslt:compile-transform {name} "Crossed" LNil)',
-        f'(gslt:compile-transform {name} "Unknown" LNil)')
+        f'(gslt:compile-inferences {name} "Crossed" LNil)',
+        f'(gslt:compile-inferences {name} "Unknown" LNil)')
     assert compiled == "(counts 1 0)", compiled
     assert crossed.startswith('(gslt:invalid "incompatible sorts"') and '"Cross"' in crossed, crossed
     assert unknown.startswith('(gslt:invalid "unavailable judgment signature"'), unknown

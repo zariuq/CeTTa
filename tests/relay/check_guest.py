@@ -329,7 +329,7 @@ def scoped(binary):
      ($checked (quote (Query Infer (copy $y) 1)))
      ($pick (quote (Scoped "Notes" (("Seal" 1)))))))
 """)
-    # Discovery order is not part of this guest's contract.
+    # This guest exposes the multiset of results. Discovery order can vary.
     letter = "(Letter (Seal (Abs (Lam (idx 0)))) True)"
     if (len(actual) != 8 or sorted(actual[0][1:-1].split(", ")) !=
             [letter, letter, '(Rejected (Scope write 1 "Term"))']

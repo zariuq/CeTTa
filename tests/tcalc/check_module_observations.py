@@ -62,7 +62,7 @@ def compile_examples(binary, root, source, work):
         probes = [f'!(import! &self {json.dumps(str(root / "lib/tcalc_gslt_transform.metta"))})']
         targets = {name: folder / f"{name}.tcalc" for name in ("Queue", "Incoming", "Outgoing", "Notation")}
         for name, output in targets.items():
-            probes.append(compile_theory(source, name, output))
+            probes.append(compile_theory(source, name, output, firings=True))
         # Exercises the abbreviated constructor, a single-block chain,
         # and a shared diamond from the same application occurrence.
         alternate = folder / "legal.module"
@@ -75,16 +75,16 @@ def compile_examples(binary, root, source, work):
         alternate.write_text(change(text, "  -- Lexical", inserted))
         for name in ("Joined", "Chain"):
             targets[name] = folder / f"{name}.tcalc"
-            probes.append(compile_theory(alternate, name, targets[name]))
+            probes.append(compile_theory(alternate, name, targets[name], firings=True))
         for key, body in edited.items():
             path = folder / f"{key}.module"
             path.write_text(body)
             targets[key] = folder / f"{key}.tcalc"
-            probes.append(compile_theory(path, "Incoming", targets[key]))
+            probes.append(compile_theory(path, "Incoming", targets[key], firings=True))
         for i, (name, before, after, _) in enumerate(variants):
             path = folder / f"bad{i}.module"
             path.write_text(change(text, before, after))
-            probes.append(compile_theory(path, name, path.with_suffix(".tcalc")))
+            probes.append(compile_theory(path, name, path.with_suffix(".tcalc"), firings=True))
         # A syntax-only theory need not emit a runtime transformation.
         # Read all its actual constructor ports through the checked signature.
         probes.append(f'!(import! &self {json.dumps(str(Path(__file__).with_name("short_forms_projection.metta")))})')

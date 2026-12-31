@@ -602,7 +602,7 @@ def query_plan(collect=False):
 
 
 def direct_image(run, name, request, mapping, scheduled):
-    check = (f'(gslt:check-transform-map {declaration(request.source)} {declaration(request.target)}'
+    check = (f'(gslt:check-inference-map {declaration(request.source)} {declaration(request.target)}'
              f' LNil {mapping} "{request.profile}")')
     command = (f'!(gslt:transport-theory-path-in {check} {request.proof}'
                f' (relations {request.before}) (relations {request.after}) "{request.profile}")')

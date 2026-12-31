@@ -58,6 +58,56 @@ def main():
             observed = [bag(line) for line in result.stdout.splitlines() if line.strip()]
             assert observed == [Counter(values) for values in expected], (source, observed, expected, result.stderr)
         count += 1
+        return result.stderr
+
+    def equation(source, expected, events, *, profile="eager", mode="eager",
+                 extra=(), incomplete=None):
+        for setting, want in (("0", []), (mode, events)):
+            trace = run(source, expected, profile, extra, incomplete, environment={
+                "CETTA_PREPARED_PURE_NATIVE": setting,
+                "CETTA_PREPARED_PURE_DEBUG": "events",
+            })
+            got = []
+            for line in trace.splitlines():
+                if line.startswith("tmetta.route.v1\t"):
+                    _, kind, arity, head = line.split("\t")
+                    got.append(f"{kind} {bytes.fromhex(head).decode()}/{int(arity)}")
+            assert got == want, (source, setting, want, got)
+
+    # Values at entry do not establish the demand of a recursive call.
+    # Holding an operand or changing its declaration keeps the source path.
+    shift = "(= (shift $x) (+ $x 10)) "
+    mixed = shift + ("!(shift 3) !(shift (+ 1 4)) !(shift (hold (+ 2 3))) "
+                     "!(case (shift 2) ((12 found) ($_ miss))) "
+                     "!(let $rows (collapse (shift 5)) (superpose $rows)) "
+                     "!(let $i (superpose (2 3 2)) (shift $i))")
+    suffix = [["(+ (+ 2 3) 10)"], ["found"], ["15"], ["12", "13", "12"]]
+    equation(mixed, [["13"], ["15"]] + suffix,
+             ["compiled shift/1"] + ["native shift/1"] * 7)
+    equation(mixed, [["13"], ["(+ (+ 1 4) 10)"]] + suffix, [], profile="native")
+    equation("(: shift (-> Atom Atom)) " + shift + "!(shift (+ 1 4))",
+             [["(+ (+ 1 4) 10)"]], [])
+    equation(shift + "!(shift 4) !(add-atom &self (quote (: + (-> Atom Atom Atom)))) "
+             "!(shift 4)", [["14"], ["()"], ["14"]], ["compiled shift/1", "native shift/1"])
+    equation("(= (square $n) (* $n $n)) !(square 4000000000) !(square 3)",
+             [["16000000000000000000"], ["9"]],
+             ["compiled square/1", "declined square/1", "native square/1"])
+    equation("(= (d $x) (+ $x 3)) (= (calc $x) (* (d $x) 2)) "
+             "!(calc 4) !(bind! + -) !(calc 4)", [["14"], ["()"], ["2"]],
+             ["compiled calc/1", "native calc/1"])
+    equation("(= (inc $x) (+ $x 1)) (= (apply2 $f $x) ($f ($f $x))) !(apply2 inc 5)",
+             [["7"]], ["compiled apply2/2", "native apply2/2"])
+    equation("(= (f $x) (+ $x 3)) (= (score $x) (* (f $x) 2)) !(score 5) "
+             "!(remove-atom &self (quote (= (f $x) (+ $x 3)))) "
+             "!(add-atom &self (quote (= (f $x) (+ $x 4)))) !(score 5) "
+             "!(add-atom &self (quote (= (f $x) (+ $x 4)))) !(score 5)",
+             [["16"], ["()"], ["()"], ["18"], ["()"], ["18", "18"]],
+             ["compiled score/1", "native score/1"] * 2)
+    total = "(= (total $n $k) (if (== $n 0) $k (total (- $n 1) (+ $n $k)))) "
+    equation(total + "!(total 100 0) !(total 4 2)", [["5050"], ["12"]],
+             ["compiled total/2", "native total/2", "native total/2"], mode="work")
+    equation(total + "!(total 100 0)", [], [], extra=("--fuel", "12"),
+             incomplete="fuel-exhausted")
 
     two = "(= (two) (superpose (0 1))) (= (dup $x) (Pair $x $x)) "
     run("!(+ 1 2)", [["3"]])

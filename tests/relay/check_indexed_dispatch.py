@@ -1,4 +1,4 @@
-"""Verify examples/relay/indexed_dispatch.metta, inline-IndG pair contract, and negative controls."""
+"""Check examples/relay/indexed_dispatch.metta, the two inline IndG terms and negative controls."""
 import argparse
 from pathlib import Path
 from transport_support import (ROOT, S, check, explicit_j_lift, measure_cmd, parse_row,
@@ -111,7 +111,7 @@ def audit_scrutinee(expr, nat_bound, param_sym, index_sym):
     raise AssertionError(f"disallowed constructor {head!r} in scrutinee: {expr!r}")
 
 
-def verify_source_contract():
+def verify_source_terms():
     forms = parse_sexprs(EXAMPLE.read_text(), source=str(EXAMPLE))
 
     # 1. Confirm client purity: only Dispatch (Inductive 1 ...) declared, no extra names/imports/Refs.
@@ -450,10 +450,10 @@ def main():
     args = parser.parse_args()
     check(args.runs >= 1, "--runs must be >= 1")
     binary = args.binary.resolve(strict=True)
-    verify_source_contract()
+    verify_source_terms()
     verify_example(binary)
     verify_adversarial(binary)
-    print("PASS: indexed_dispatch example, inline-IndG contract, reflexivity reduction & negative controls")
+    print("PASS: indexed_dispatch example, inline IndG terms, reflexivity reduction & negative controls")
     if args.bench:
         run_comparison(binary, args.runs)
 

@@ -99,10 +99,10 @@ static Atom *at_fresh(Typing *c, Atom *x) {
 }
 
 static Atom *compare_spine(Typing *c, const Local *ctx, Atom *kind,
-                           Atom *left, Atom *right) {
+                           Atom *left, Atom *right, RelayCheckCursor *task) {
     if (!kind || !left->expr.len || left->expr.len != right->expr.len ||
         left->expr.len > UINT_MAX) return NULL;
-    return declared_spine(c, ctx, kind, left, right, (unsigned)left->expr.len - 1);
+    return declared_spine(c, ctx, kind, left, right, (unsigned)left->expr.len - 1, task);
 }
 
 /* A motive takes its indices in order, then the scrutinee (the path
@@ -123,7 +123,7 @@ static bool compare_fold(Typing *c, const Local *ctx, Atom *x, Atom *y) {
     Atom *params = arg(x, 2);
     f = instance_at(c, ctx, f, params);
     if (!f) return false;
-    Atom *tail = compare_spine(c, ctx, f->type, params, arg(y, 2));
+    Atom *tail = compare_spine(c, ctx, f->type, params, arg(y, 2), NULL);
     unsigned n = f->arity - f->parameters;
     Atom *general = head_spine(c, f->name, params, n);
     if (!tail || !compare_motive(c, ctx, n, tail, general, arg(x, 3), arg(y, 3)))
@@ -135,7 +135,7 @@ static bool compare_fold(Typing *c, const Local *ctx, Atom *x, Atom *y) {
         Atom *type = method_type(c, f, k, params, arg(x, 3));
         if (!equal_at(c, ctx, type, a, b)) return false;
     }
-    if (!compare_spine(c, ctx, tail, arg(x, 5), arg(y, 5))) return false;
+    if (!compare_spine(c, ctx, tail, arg(x, 5), arg(y, 5), NULL)) return false;
     Atom *target = at_indices(c, general, n, arg(x, 5));
     return equal_at(c, ctx, target, arg(x, 6), arg(y, 6));
 }
@@ -152,7 +152,8 @@ static bool compare_path(Typing *c, const Local *ctx, Atom *x, Atom *y) {
         equal_at(c, ctx, three(c, "Id", a, base, arg(x, 5)), arg(x, 6), arg(y, 6));
 }
 
-static bool convert_body(Typing *c, const Local *ctx, Atom *type, Atom *a, Atom *b) {
+static bool convert_body(Typing *c, const Local *ctx, Atom *type, Atom *a, Atom *b,
+                         RelayCheckCursor *task) {
     Atom *x = weak_head(c, a);
     Atom *y = weak_head(c, b);
     if (!x || !y) return false;
@@ -213,7 +214,7 @@ static bool convert_body(Typing *c, const Local *ctx, Atom *type, Atom *a, Atom 
                convert(c, ctx, NULL, arg(x, 2), arg(y, 2));
     if (form(x, "Unquote", 1) || form(x, "Fst", 1) || form(x, "Snd", 1))
         return convert(c, ctx, NULL, arg(x, 1), arg(y, 1));
-    return compare_spine(c, ctx, typed_operator(c, ctx, x), x, y) != NULL;
+    return compare_spine(c, ctx, typed_operator(c, ctx, x), x, y, task) != NULL;
 }
 
 /* Symmetric conversion memo (CettaMamSymMemo) gated by ambient-purity
@@ -221,7 +222,8 @@ static bool convert_body(Typing *c, const Local *ctx, Atom *type, Atom *a, Atom 
  * conversion that never reads ctx or ambient requirements is valid across
  * all enclosing binders and in both directions (a,b) and (b,a), while
  * replaying its exact step debit. Asymmetric subsumes() stays outside. */
-static bool convert(Typing *c, const Local *ctx, Atom *type, Atom *a, Atom *b) {
+static bool convert_step(Typing *c, const Local *ctx, Atom *type, Atom *a, Atom *b,
+                         RelayCheckCursor *task) {
     if (!a || !b || !spend(c)) return false;
     if (atom_eq(a, b)) return true;
     bool can_memo = c->memo && !c->probing && !c->retained && !c->obligations &&
@@ -242,7 +244,7 @@ static bool convert(Typing *c, const Local *ctx, Atom *type, Atom *a, Atom *b) {
     CettaMamReadClock deps0 = can_memo ? c->memo->dependencies : (CettaMamReadClock){0};
     CettaMamReadClock names0 = can_memo ? c->memo->names : (CettaMamReadClock){0};
     uint64_t steps0 = c->result.steps;
-    bool ok = convert_body(c, ctx, type, a, b);
+    bool ok = convert_body(c, ctx, type, a, b, task);
     if (ok && can_memo && !c->result.reason &&
         c->episode->completion == CETTA_EVAL_COMPLETE) {
         uint64_t cost = c->result.steps == UINT64_MAX ? UINT64_MAX : c->result.steps - steps0;
@@ -253,6 +255,40 @@ static bool convert(Typing *c, const Local *ctx, Atom *type, Atom *a, Atom *b) {
             conv_sym_record(c->memo, type, a, b, cost);
     }
     return ok;
+}
+
+static bool convert(Typing *c, const Local *ctx, Atom *type, Atom *a, Atom *b) {
+    return convert_step(c, ctx, type, a, b, NULL);
+}
+
+/* Each pair in a declared application compares at the instantiated
+ * domain of its left operand. Only a completed mismatch can hand the
+ * original two types to the directional inclusion rules. */
+static bool continue_comparison(Typing *c, Atom *left, Atom *right, RelayCheckCursor *task) {
+    IndexComparison *cmp = &task->comparison;
+    if (cmp->different) return false;
+    if (!cmp->left && !cmp->later) *cmp = (IndexComparison){.left = left, .right = right};
+    while (cmp->left || cmp->later) {
+        if (cmp->left) {
+            CheckReturn *before = cmp->later;
+            if (convert_step(c, NULL, cmp->type, cmp->left, cmp->right, task)) {
+                cmp->left = NULL;
+            } else if (c->result.reason || c->episode->completion != CETTA_EVAL_COMPLETE) {
+                return false;
+            } else if (cmp->later == before) {
+                cmp->different = true;
+                return false;
+            }
+            continue;
+        }
+        CheckReturn *f = cmp->later;
+        if (!continue_spine(c, f, task)) {
+            if (cmp->left) continue;
+            return false;
+        }
+        cmp->later = f->outer;
+    }
+    return true;
 }
 
 static bool same(Typing *c, const Local *ctx, Atom *a, Atom *b) {

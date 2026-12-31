@@ -266,9 +266,12 @@ ELSEWHERE = {
     **{f"its rule there, and there and here as one, and {change} comes there": (
         "(let $m (evalc (limit) &code) (let $all (collapse (match (space-union &code &s) (row $x) $x)) ($m $all)))",
         f"+&code {change}", "3 3", stands) for change, stands in (("(row 4)", False), ("(other)", True))},
-    "it is typed there, and its rule changes": ("(metta (limit) %Undefined% &code)", "(teach 4)", "3", False),
     "a type there comes to another": ("(get-type-space &code thing)", "+&code (: other Kind)", "Kind", True),
     "its type there goes": ("(get-type-space &code thing)", "-&code (: thing Kind)", "Kind", False),
+}
+# HE's metta names a type besides the space. PeTTa has evalc alone.
+TYPED_ELSEWHERE = {
+    "it is typed there, and its rule changes": ("(metta (limit) %Undefined% &code)", "(teach 4)", "3", False),
 }
 TRANSACTIONS = {
     "a transaction counts, twice": (
@@ -937,7 +940,7 @@ def cases(lang, kinds=KINDS_OF_SPACE):
             wanted if isinstance(wanted, str) else wanted[lang]
     for name, (rows, wanted) in (ALIKE if lang == "petta" else {}).items():
         yield name, rows, fire("(let $y (match &rows $p $p)) (one-less $y)"), wanted
-    for name, (question, change, finds, stands) in ELSEWHERE.items():
+    for name, (question, change, finds, stands) in {**ELSEWHERE, **(TYPED_ELSEWHERE if lang == "he" else {})}.items():
         yield from both(name, RULES, "{work}", question, finds, change, stands)
     for name, (question, finds, own, falls, stands) in {**BOTH, **(PETTA if lang == "petta" else HE)}.items():
         its, holds = f"(then {question} {own})", states + STORES + JOINED

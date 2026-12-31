@@ -14,6 +14,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "tisa.h"
 #include "tisa_load.h"
+#include "tisa_shapes.h"
 #include "tisa_print.h"
 #include "tisa_ref.h"
 #include "tisa_x86.h"
@@ -134,6 +135,9 @@ static Stmt addr(uint8_t region, uint8_t d, uint8_t p, uint8_t index, uint8_t sc
                             .src2 = index, .scale_lg2 = scale, .disp32 = at});
 }
 static Stmt fired(uint8_t r) { return ret(TISA_OUTCOME_FIRED, r); }
+static Stmt shl(uint8_t d, uint8_t x, uint8_t n) {
+    return ins((TcIsaInstr){.op = TISA_OP_SHIFT, .subop = TISA_SHIFT_SHL, .ty = U64, .dst = d, .src1 = x, .bit_width = n});
+}
 
 /* ---- Runs ---------------------------------------------------------------------- */
 
@@ -184,9 +188,11 @@ static TcIsaProgram declare(Stmt root, uint16_t entry, const TcIsaValType *types
     return p;
 }
 
+/* The writer under test: that of code to run, or that of images to record. */
+static bool (*writer)(const TcIsaProgram *, TcIsaX86 *, char *, size_t) = tisa_x86_emit_fast;
 static void emit(Program *g) {
     char err[256] = "";
-    bool ok = tisa_x86_emit(&g->prog, &g->code, err, sizeof err) && tisa_x86_load(&g->code, err, sizeof err);
+    bool ok = writer(&g->prog, &g->code, err, sizeof err) && tisa_x86_load(&g->code, err, sizeof err);
     if (!ok) show(&g->prog);
     CHECK(ok, "%s", err);
     size_t at = 0;                 /* the spans cover the image, each byte once */
@@ -331,6 +337,28 @@ static void test_constants(void) {
                         ++programs;
                     }
     printf("PASS: constants as operands (%zu programs, %zu runs)\n", programs, runs);
+}
+
+/* Sums of sums: x + j + k, x + y + j + k and x - j + 8y + k, for every two
+ * constants, each written only at the end. */
+static void test_sums(void) {
+    size_t runs = 0;
+    for (unsigned j = 0; j < NEDGES; ++j)
+        for (unsigned k = 0; k < NEDGES; ++k) {
+            Program g = program(ALL(plus(3, 1, EDGES[j]), plus(3, 3, EDGES[k]),
+                                    bin(TISA_BIN_ADD, U64, 4, 1, 2), plus(4, 4, EDGES[j]), plus(4, 4, EDGES[k]),
+                                    shl(6, 2, 3), minus(5, 1, EDGES[j]), bin(TISA_BIN_ADD, U64, 5, 5, 6), plus(5, 5, EDGES[k]),
+                                    base(7, 0), store(0, 7, 0, 3), store(0, 7, 8, 4), fired(5)), 1u << 1 | 1u << 2);
+            for (unsigned v = 0; v < 4; ++v) {
+                const uint64_t x = EDGES[(j + 7 * v) % NEDGES], y = EDGES[(k + 5 * v) % NEDGES];
+                clear_memory(0);
+                CHECK(run(&g, x, y, 0, 0, 0) == TISA_OUTCOME_FIRED && word_at(0, 0) == x + EDGES[j] + EDGES[k] &&
+                      word_at(0, 8) == x + y + EDGES[j] + EDGES[k] && mem.frame.ret_val == x - EDGES[j] + 8 * y + EDGES[k], "a sum of sums");
+                ++runs;
+            }
+            done(&g);
+        }
+    printf("PASS: sums of sums (%zu runs)\n", runs);
 }
 
 /* d := x op y for the operations whose native form has registers of its own,
@@ -947,7 +975,106 @@ static void test_indexes(void) {
         done(&g);
         ++programs;
     }
+    /* What is known of an index in one region says nothing about another. */
+    for (unsigned first = 0; first < 2; ++first) {
+        Stmt here = seq(addr(0, 4, 3, 1, 0, 16), addr(0, 4, 4, NO_REG, 0, -16)), there = seq(addr(2, 6, 5, 1, 0, 8), addr(2, 6, 6, NO_REG, 0, -8));
+        Program g = program(ALL(base(3, 0), base(5, 2), first ? seq(here, there) : seq(there, here), load(0, 7, 4, 8), load(2, 8, 6, 0), bin(TISA_BIN_ADD, U64, 8, 8, 7), fired(8)), 1u << 1);
+        for (uint64_t length = 0; length <= SPAN; length += 8)
+            for (uint64_t shorter = 16; shorter <= SPAN; shorter += 8)
+                for (uint64_t x = 0; x <= SPAN; x += 8) {
+                    clear_memory(0);
+                    set_length(2, length); set_length(0, shorter);
+                    (void)run(&g, x, 0, 0, 0, 0);
+                    ++runs;
+                }
+        done(&g);
+        ++programs;
+    }
     printf("PASS: addresses by an index (%zu programs, %zu runs)\n", programs, runs);
+}
+
+/* Random programs about the words of regions: indexes that are moved, summed, loaded and
+ * overwritten, compared with the size of a region in every way, before accesses at a place
+ * behind them, in branches and in loops. The indexes stand at the end of a region, at the
+ * end of what bytes can be counted, and at the end of what a word can say. */
+enum { FIRST_INDEX = 1, INDEXES = 4, WORD_TEMP = 5, WORD_SIZE = 6, WORD_AT = 7, WORD_VALUE = 8, WORD_COND = 9, WORD_ALL = 10 };
+static Stmt word_steps(unsigned n);
+static Stmt word_index(uint8_t d) {
+    const uint8_t x = (uint8_t)(FIRST_INDEX + rnd() % INDEXES);
+    switch (rnd() % 6) {
+    case 0: return mov(U64, d, x);
+    case 1: return ins((TcIsaInstr){.op = TISA_OP_SHIFT, .ty = U64, .dst = d, .src1 = x, .subop = TISA_SHIFT_SHRU, .bit_width = 3});
+    case 2: return imm(U64, d, rnd() % 10);
+    case 3: return bink(TISA_BIN_AND, U64, d, x, rnd() % 2 ? 7 : UINT64_MAX >> 3);
+    default: return plus(d, x, rnd() % 5 ? rnd() % 6 : EDGES[rnd() % NEDGES]);
+    }
+}
+/* What was compared last. What follows is mostly about this. */
+static struct { uint8_t x, region; unsigned steps; } focus;
+static Stmt word_access(void) {
+    const bool near = rnd() % 8;
+    const uint8_t r = near ? focus.region : (uint8_t)(rnd() % REGIONS), x = near ? focus.x : (uint8_t)(FIRST_INDEX + rnd() % INDEXES);
+    /* up to the last word that was asked for, and sometimes one or two behind it */
+    const unsigned steps = near ? (unsigned)(rnd() % (focus.steps + (rnd() % 8 ? 1 : 3))) : (unsigned)(rnd() % 3);
+    const uint8_t y = steps || rnd() % 2 ? WORD_TEMP : x;
+    const unsigned more = y == x ? 0 : (unsigned)(rnd() % (steps + 1)), rest = steps - (y == x ? 0 : more), split = (unsigned)(rnd() % (rest + 1));
+    Stmt index = y == x ? NULL : plus(y, x, more);
+    /* the index is overwritten when only the sum is read any more */
+    if (index && rnd() % 5 == 0) index = seq(index, word_index(x));
+    Stmt at = seq(base(WORD_AT, r), addr(r, WORD_AT, WORD_AT, y, 3, 8 * (int32_t)split));
+    const int32_t disp = 8 * (int32_t)(rest - split);
+    Stmt does = r == 1 || rnd() % 2 ? seq(load(r, WORD_VALUE, WORD_AT, disp), bin(TISA_BIN_XOR, U64, WORD_ALL, WORD_ALL, WORD_VALUE)) : store(r, WORD_AT, disp, rnd() % 2 ? x : WORD_ALL);
+    Stmt all = seq(at, does);
+    return index ? seq(index, all) : all;
+}
+static Stmt word_test(unsigned n) {
+    static const TcIsaCmpCond how[] = {TISA_CMP_ULT, TISA_CMP_ULT, TISA_CMP_ULT, TISA_CMP_ULE, TISA_CMP_ULE, TISA_CMP_SLT, TISA_CMP_SLE, TISA_CMP_EQ, TISA_CMP_NE};
+    const uint8_t r = (uint8_t)(rnd() % REGIONS), x = (uint8_t)(FIRST_INDEX + rnd() % INDEXES), y = rnd() % 4 ? WORD_TEMP : x;
+    const unsigned steps = y == x ? 0 : (unsigned)(rnd() % 6);
+    const bool around = rnd() % 10 == 0;          /* the size on the left */
+    Stmt size = seq(frame_word(U64, WORD_SIZE, 16 * r + 8), ins((TcIsaInstr){.op = TISA_OP_SHIFT, .ty = U64, .dst = WORD_SIZE, .src1 = WORD_SIZE,
+                                                                       .subop = TISA_SHIFT_SHRU, .bit_width = rnd() % 10 ? 3 : 2}));
+    Stmt test = ins((TcIsaInstr){.op = TISA_OP_CMP, .ty = U64, .dst = WORD_COND, .src1 = around ? WORD_SIZE : y, .src2 = around ? y : WORD_SIZE,
+                                 .subop = how[rnd() % (sizeof how / sizeof how[0])]});
+    Stmt sum = y == x ? NULL : plus(y, x, steps), before = sum ? rnd() % 2 ? seq(sum, size) : seq(size, sum) : size;
+    /* sometimes an index is another one when the branch begins */
+    Stmt between = rnd() % 4 ? NULL : word_index(rnd() % 2 ? x : (uint8_t)(FIRST_INDEX + rnd() % INDEXES));
+    focus.x = x; focus.region = r; focus.steps = steps;
+    Stmt yes = word_steps(2 + n / 2), no = rnd() % 3 ? NULL : word_steps(0);
+    Stmt branch = when(WORD_COND, yes, no);
+    return seq(seq(before, test), between ? seq(between, branch) : branch);
+}
+static Stmt word_steps(unsigned n) {
+    Stmt all = word_access();
+    while (n--) {
+        const unsigned k = (unsigned)(rnd() % 10);
+        all = seq(all, k < 6 ? word_access() : k < 8 ? word_test(n) : word_index((uint8_t)(FIRST_INDEX + rnd() % INDEXES)));
+    }
+    return all;
+}
+static void test_words(void) {
+    static const uint64_t far[] = {UINT64_C(1) << 60, (UINT64_C(1) << 61) - 1, UINT64_C(1) << 61, UINT64_C(1) << 63, UINT64_MAX, UINT64_MAX - 1, UINT64_MAX - 3, UINT64_MAX / 8 + 1};
+    size_t runs = 0, fired_runs = 0;
+    for (unsigned k = 0; k < 30000; ++k) {
+        const bool looped = k % 2;
+        Stmt end = fired(WORD_ALL), steps = seq(word_test(2), word_test(2 + (unsigned)(rnd() % 3)));
+        Program g = program(ALL(imm(U64, WORD_TEMP, 0), imm(U64, WORD_SIZE, 0), imm(U64, WORD_VALUE, 0), imm(U64, WORD_ALL, 0), imm(TISA_TYPE_BOOL, WORD_COND, 0), base(WORD_AT, 0),
+                                looped ? funded(1, seq(steps, base(WORD_AT, 0)), imm(U64, WORD_TEMP, 1)) : steps, end), 0x1E);
+        for (unsigned n = 0; n < 12; ++n) {
+            uint64_t in[4];
+            clear_memory(looped ? rnd() % 4 : 0);
+            for (unsigned r = 0; r < REGIONS; ++r) for (unsigned b = 0; b < SPAN; b += 8) set_word(r, b, rnd() % 3 ? rnd() % 9 : far[rnd() % 8]);
+            set_length(2, 8 * (rnd() % 9) + (rnd() % 4 ? 0 : rnd() % 8) * (rnd() % 9 < 8));
+            if (mem.frame.s2_len > SPAN) set_length(2, SPAN);
+            set_length(0, 16 + 8 * (rnd() % 7));
+            for (unsigned i = 0; i < 4; ++i) in[i] = rnd() % 4 ? rnd() % 9 : far[rnd() % 8];
+            fired_runs += run(&g, in[0], in[1], in[2], in[3], 0) == TISA_OUTCOME_FIRED;
+            ++runs;
+        }
+        done(&g);
+    }
+    CHECK(fired_runs > runs / 20, "only %zu of %zu runs came to their end", fired_runs, runs);
+    printf("PASS: words of regions (30000 programs, %zu runs, %zu to the end)\n", runs, fired_runs);
 }
 
 static char (*paths_of(const TcIsaProgram *p, const TcIsaX86 *code))[256];
@@ -1011,14 +1138,14 @@ static void test_shared(void) {
     char (*paths)[256] = paths_of(&g.prog, &g.code);
     static const char *const wanted[] = {"1.1.1.0.1.0", "1.1.1.0.0.0", "1.1.1.0.0.1.1.2.0", "F1.1.1.0.0.1.1.2.1.0.1.1.0", "F1.1.1.0.0.1.1.2.1.0.1.1.1",
                                          "1.1.1.0.0.1.1.2.1.0.1.1.0", "1.1.1.0.0.1.1.2.1.0.1.1.1", "1.1.1.0.0.1.1.1.0", "1.1.1.0.0.1.1.1.1.0", "1.1.1.1.0"};
-    unsigned seen = 0;
-    for (size_t k = 0; k < g.code.nspans; ++k)
+    unsigned seen = 0;                               /* in the order in which the code to run has them */
+    for (size_t k = 0; k < g.code.nspans && writer == tisa_x86_emit_fast; ++k)
         if (g.code.spans[k].stmt == flip) {
             CHECK(seen < 10 && g.code.spans[k].fast == (wanted[seen][0] == 'F') && !strcmp(paths[k], wanted[seen] + g.code.spans[k].fast),
                   "place %u is %s%s", seen, g.code.spans[k].fast ? "F" : "", paths[k]);
             ++seen;
         }
-    CHECK(seen == 10, "%u places of the exclusive or", seen);
+    CHECK(seen == (writer == tisa_x86_emit_fast ? 10 : 0), "%u places of the exclusive or", seen);
     free(paths);
     done(&g);
     printf("PASS: one statement in several places\n");
@@ -1064,7 +1191,7 @@ static void refused(Stmt root, const char *label) {
     TcIsaX86 code;
     char err[256] = "";
     CHECK(!tisa_admit(&p, NULL, err, sizeof err) && err[0], "admitted: %s", label);
-    CHECK(!tisa_x86_emit(&p, &code, err, sizeof err), "emitted: %s", label);
+    CHECK(!writer(&p, &code, err, sizeof err), "emitted: %s", label);
     nodes_used = 0;
 }
 static TcIsaAdmission admitted(Stmt root, const char *label) {
@@ -1232,7 +1359,7 @@ static void check_text(const Program *g) {
         char *back = text_of(&loaded.prog, (TcIsaTextStyle)style, &again);
         CHECK(len == again && !memcmp(text, back, len), "another text: %s\n%s", text, back);
         CHECK(same_stmt(g->prog.root, loaded.prog.root), "another program: %s", text);
-        CHECK(tisa_x86_emit(&loaded.prog, &code, err, sizeof err), "%s: %s", err, text);
+        CHECK(writer(&loaded.prog, &code, err, sizeof err), "%s: %s", err, text);
         CHECK(shares || (code.len == g->code.len && !memcmp(code.bytes, g->code.bytes, code.len)), "another image: %s", text);
         char (*mine)[256] = paths_of(&g->prog, &g->code), (*theirs)[256] = paths_of(&loaded.prog, &code);
         CHECK(shares || (code.nspans == g->code.nspans && !memcmp(mine, theirs, 256 * code.nspans)), "other paths: %s", text);
@@ -1634,7 +1761,8 @@ static void test_random(uint64_t seed, unsigned count) {
  * they are made from (a register, the flags, a word in memory) and read them as
  * each operand, into the same registers and others. */
 static uint8_t a_word(void) { static const uint8_t r[] = {1, 2, 3, 8, 1, 2, 3, 8, 4, 5}; return r[below(10)]; }
-static uint8_t a_bool(void) { return 6 + (uint8_t)below(2); }
+static bool one_bool;              /* v6 belongs to the test around the dense blocks */
+static uint8_t a_bool(void) { return one_bool ? 7 : 6 + (uint8_t)below(2); }
 static uint8_t an_operand(void) { return chance(12) ? a_bool() : a_word(); }
 static Stmt dense_block(unsigned n, unsigned depth);
 static Stmt dense_stmt(unsigned depth) {
@@ -1709,6 +1837,294 @@ static void test_places(uint64_t seed, unsigned count) {
         done(&p);
     }
     printf("PASS: values that are not written yet (%u programs, %zu runs, %zu to the end)\n", count, runs, ended);
+}
+
+/* ---- Every form of a value with every operation ---- */
+
+/* A value can wait in several forms for the instruction that reads it: a
+ * constant, a sum, a word in memory, masked bits, a condition of the flags.
+ * v1 to v5 are set on entry, v11 is a Bool, v10 the base of region 1. */
+enum { FORMS = 15, REMAINS = 7 };
+static Stmt form(unsigned f, uint8_t r) {
+    switch (f) {
+    case 0: return bink(TISA_BIN_MULLO, U64, r, 1, 7);
+    case 1: return imm(U64, r, 5);
+    case 2: return imm(U64, r, UINT64_C(0x123456789ABCDEF));
+    case 3: return plus(r, 1, 40);
+    case 4: return bin(TISA_BIN_ADD, U64, r, 1, 2);
+    case 5: return mov(U64, r, 2);
+    case 6: return shl(r, 3, 2);
+    case 7: return load(1, r, 10, 8);
+    case 8: return bink(TISA_BIN_AND, U64, r, 2, 0xFF0);
+    case 9: return bink(TISA_BIN_AND, U64, r, 4, UINT64_C(0xF0F0F0F0F0F0F0F));
+    case 10: return bink(TISA_BIN_AND, U64, r, 5, 3);
+    case 11: return cmpk(TISA_CMP_SLT, r, 1, 3);
+    case 12: return ins((TcIsaInstr){.op = TISA_OP_CMP, .subop = TISA_CMP_ULT, .ty = U64, .dst = r, .src1 = 1, .src2 = 2});
+    case 13: return imm(BOOL, r, 1);
+    default: return mov(BOOL, r, 11);
+    }
+}
+/* v7 := what needs the present value of r */
+static Stmt remains(unsigned f, uint8_t r) {
+    switch (f) {
+    case 0: return NULL;
+    case 1: return plus(7, r, 24);
+    case 2: return mov(U64, 7, r);
+    case 3: return shl(7, r, 3);
+    case 4: return bink(TISA_BIN_AND, U64, 7, r, 0xFFE);
+    case 5: return bink(TISA_BIN_AND, U64, 7, r, UINT64_C(0xFEDCBA9876543210));
+    default: return cmpk(TISA_CMP_NE, 7, r, 5);
+    }
+}
+/* d := operation n on x, y, or NULL behind the last one. A form is a Bool from 11 on. */
+static Stmt operation(unsigned n, uint8_t d, uint8_t x, uint8_t y, bool xb, bool yb) {
+    static const TcIsaValType types[] = {U64, U32Z, I32S};
+    static const uint64_t ks[] = {0, 1, 5, 0xFF0, UINT64_MAX, UINT64_C(0x8000000000000000), UINT64_C(0x123456789ABCDEF)};
+    static const uint8_t cuts[][2] = {{0, 1}, {0, 8}, {0, 12}, {0, 32}, {0, 40}, {4, 8}, {8, 32}, {8, 56}};
+    static const uint8_t shifts[] = {0, 1, 3, 4, 31};
+    enum { OPS = TISA_BIN_SREM + 1, KS = sizeof ks / sizeof ks[0], CUTS = sizeof cuts / sizeof cuts[0], SHIFTS = sizeof shifts };
+    if (n < 3 * OPS * (KS + 1)) {
+        const TcIsaBinOp o = (TcIsaBinOp)(n / 3 % OPS);
+        const TcIsaValType t = tisa_bin_checked((uint8_t)o) ? U64 : types[n % 3];
+        return n / (3 * OPS) == KS ? bin(o, t, d, x, y) : bink(o, t, d, x, ks[n / (3 * OPS)]);
+    }
+    n -= 3 * OPS * (KS + 1);
+    if (n < 18 * (KS + 1)) {
+        TcIsaInstr i = {.op = TISA_OP_CMP, .subop = (uint8_t)(n / 3 % 6), .ty = types[n % 3], .dst = d, .src1 = x, .src2 = y};
+        if (n / 18 < KS) { i.bit_width = 1; i.imm64 = ks[n / 18]; }
+        return ins(i);
+    }
+    n -= 18 * (KS + 1);
+    if (n < 9 * SHIFTS) return ins((TcIsaInstr){.op = TISA_OP_SHIFT, .subop = (uint8_t)(n / 3 % 3), .ty = types[n % 3], .dst = d, .src1 = x, .bit_width = shifts[n / 9]});
+    n -= 9 * SHIFTS;
+    if (n < 3 * CUTS) return ins((TcIsaInstr){.op = TISA_OP_EXTRACT, .ty = types[n % 3], .dst = d, .src1 = x, .scale_lg2 = cuts[n / 3][0], .bit_width = cuts[n / 3][1]});
+    n -= 3 * CUTS;
+    const uint8_t c = xb ? x : 11;
+    switch (n) {
+    case 0: case 1: case 2: return mov(types[n], d, x);
+    case 3: case 4: case 5: return pick(types[n - 3], d, c, x, y);
+    case 6: return pick(U64, d, c, y, x);
+    case 7: return pick(BOOL, d, c, yb ? y : 11, 11);
+    case 8: case 9: return bink(TISA_BIN_XOR, BOOL, d, c, n == 9);
+    case 10: return bin(TISA_BIN_XOR, BOOL, d, c, yb ? y : 11);
+    case 11: return when(c, mov(U64, d, y), NULL);
+    case 12: return when(c, NULL, mov(U64, d, x));
+    case 13: return when(c, plus(d, x, 1), mov(U64, d, y));
+    case 14: return seq(base(d, 0), addr(0, d, d, x, 0, 0));
+    case 15: return ALL(base(d, 1), addr(1, d, d, y, 3, 0), load(1, d, d, 0));
+    case 16: return ALL(base(d, 0), store(0, d, 48, x), mov(U64, d, y));
+    case 17: return ALL(base(d, 0), store(0, d, 48, y), load(0, d, d, 48));
+    default: return NULL;
+    }
+}
+/* The operation writes d while v7 still needs what d holds: v7 is made in front of
+ * the operands, or behind them. All registers of the entry are in use. */
+static void test_forms(uint64_t seed, unsigned rounds) {
+    size_t programs = 0, runs = 0, ended = 0;
+    state = seed * UINT64_C(7000003);
+    for (unsigned round = 0; round < rounds; ++round)
+        for (unsigned n = 0; nodes_used = 0, operation(n, 6, 8, 9, true, true); ++n)
+            for (unsigned f = 0; f < FORMS; ++f)
+                for (unsigned q = 0; q < REMAINS; ++q) {
+                    nodes_used = 0;
+                    const unsigned g = below(FORMS), kind = below(4);
+                    const uint8_t x = 8, y = chance(90) ? 9 : 8, d = kind < 2 ? 6 : kind < 3 ? x : y;
+                    Stmt made = seq(form(f, x), y == x ? NULL : form(g, y)), others = remains(q, d);
+                    Stmt in = ALL(chance(50) ? fund(1) : NULL, cmpk(TISA_CMP_SLT, 11, 3, 9), base(10, 1), bink(TISA_BIN_MULLO, U64, 6, 1, 3));
+                    in = kind == 0 ? ALL(in, others, made) : ALL(in, made, others);
+                    Stmt out = seq(operation(n, d, x, y, f >= 11, y == x ? f >= 11 : g >= 11), base(10, 0));
+                    for (uint8_t r = 1; r <= 5; ++r) if (r < 3 ? chance(50) : true) out = seq(out, store(0, 10, 8 * (r - 1), r));
+                    if (q && chance(80)) out = seq(out, store(0, 10, 40, 7));
+                    if (chance(50)) out = seq(out, store(0, 10, 56, x));
+                    const unsigned back = below(4);
+                    Program p = {.prog = declare(seq(in, seq(out, fired(back == 0 && q ? 7 : back == 1 ? x : back == 2 ? y : d))), 0x3E, NULL, NULL)};
+                    if (!tisa_admit(&p.prog, NULL, NULL, 0)) continue;
+                    emit(&p);
+                    ++programs;
+                    for (unsigned trial = 0; trial < 3; ++trial, ++runs) {
+                        clear_memory(1);
+                        random_memory();
+                        for (unsigned r = 0; r < REGIONS; ++r) if (trial < 2) set_length(r, SPAN);
+                        ended += run(&p, trial ? some_word() : below(9), some_word(), trial ? some_word() : below(9), some_word(), some_word()) == TISA_OUTCOME_FIRED;
+                    }
+                    done(&p);
+                }
+    printf("PASS: every form of a value with every operation (%zu programs, %zu runs, %zu to the end)\n", programs, runs, ended);
+}
+
+/* Each form is returned: how many registers are in use, and whether the program
+ * pays or divides, says which machine registers are left for the way to rax. */
+static void test_returned(void) {
+    size_t programs = 0;
+    state = 77;
+    for (unsigned more = 0; more <= 6; ++more)                /* v6 and on, beside those of the entry */
+        for (unsigned kind = 0; kind < 4; ++kind)
+            for (unsigned f = 0; f < FORMS; ++f) {
+                Stmt s = kind & 1 ? fund(1) : NULL;
+                for (uint8_t r = 6; r < 6 + more; ++r) s = ALL(s, bink(TISA_BIN_MULLO, U64, r, 1, r), bin(TISA_BIN_XOR, U64, 5, 5, r));
+                for (uint8_t r = 2; r <= 5; ++r) s = seq(s, bin(TISA_BIN_XOR, U64, r, r, 1));
+                if (kind & 2) s = seq(s, bin(TISA_BIN_SDIV, U64, 4, 4, 5));
+                if (f == 7) s = seq(s, base(10, 1));
+                if (f == 14) s = seq(s, cmpk(TISA_CMP_SLT, 11, 3, 9));
+                Program p = program(ALL(s, form(f, 1), fired(1)), 0x3E);
+                ++programs;
+                for (unsigned trial = 0; trial < 4; ++trial) {
+                    clear_memory(1);
+                    random_memory();
+                    set_length(1, SPAN);
+                    CHECK(run(&p, some_word(), some_word(), some_word(), some_word(), some_word()) == TISA_OUTCOME_FIRED, "a value is not returned");
+                }
+                done(&p);
+            }
+    printf("PASS: every form returned (%zu programs)\n", programs);
+}
+
+/* ---- Loops that begin with decisions ---- */
+
+/* fib with its calls in records of region 2: n or the first value, and where to
+ * go on. v4 says which step comes next: a call, the two ways back, the end. */
+static Stmt record(uint8_t d) { return seq(addr(2, d, 6, 2, 0, 16), addr(2, d, d, NO_REG, 0, -16)); }
+static Stmt fib_program(void) {
+    Stmt call = seq(cmpk(TISA_CMP_SLT, 8, 1, 2),
+                    when(8, ALL(mov(U64, 3, 1), record(7), load(2, 4, 7, 8)),
+                            ALL(plus(2, 2, 16), record(7), store(2, 7, 0, 1), storek(TISA_MEM_U64, 2, 7, 8, 1), bink(TISA_BIN_SSUB_CHK, U64, 1, 1, 1))));
+    Stmt first = ALL(record(7), load(2, 5, 7, 0), store(2, 7, 0, 3), storek(TISA_MEM_U64, 2, 7, 8, 2), bink(TISA_BIN_SSUB_CHK, U64, 1, 5, 2), imm(U64, 4, 0));
+    Stmt second = ALL(record(7), load(2, 5, 7, 0), bin(TISA_BIN_SADD_CHK, U64, 3, 3, 5), minus(2, 2, 16), record(7), load(2, 4, 7, 8));
+    Stmt body = seq(is(8, 4, 0), when(8, call, seq(is(8, 4, 1), when(8, first, seq(is(8, 4, 2), when(8, second, leave()))))));
+    return ALL(base(6, 2), imm(U64, 2, 0), imm(U64, 4, 0), record(7), storek(TISA_MEM_U64, 2, 7, 8, 3), imm(U64, 3, 0),
+               funded(1, body, ret(TISA_OUTCOME_REFUSED, 1)), fired(3));
+}
+
+/* Cases that a turn's way to its branch has got wrong. */
+static void test_known(void) {
+    /* Where x is known to be 5, but nobody reads x before it is written, its
+       machine register may hold anything (here the word was compared in memory):
+       x := 5 has to write it. */
+    Program g = program(ALL(base(3, 0), imm(U64, 1, 77), store(0, 3, 8, 1), load(0, 1, 3, 0), is(4, 1, 5),
+                            when(4, seq(imm(U64, 1, 5), store(0, 3, 8, 1)), imm(U64, 1, 6)), fired(1)), 0);
+    for (uint64_t x = 4; x < 7; ++x) {
+        clear_memory(0);
+        set_word(0, 0, x);
+        CHECK(run(&g, 0, 0, 0, 0, 0) == TISA_OUTCOME_FIRED && mem.frame.ret_val == (x == 5 ? 5 : 6) && word_at(0, 8) == (x == 5 ? 5 : 77), "a known word is not written");
+    }
+    done(&g);
+    /* x <> 5 with nothing to do where x is 5: that way has no place of its own to
+       write the 5, and what is written where both ways meet is written on both. */
+    g = program(ALL(funded(1, seq(cmpk(TISA_CMP_NE, 4, 1, 5), when(4, plus(2, 2, 1), NULL)), NULL), base(3, 0), store(0, 3, 0, 1), fired(2)), 1u << 1 | 1u << 2);
+    for (uint64_t x = 4; x < 7; ++x)
+        for (uint64_t turns = 0; turns < 4; ++turns) {
+            clear_memory(turns);
+            CHECK(run(&g, x, 100, 0, 0, 0) == TISA_OUTCOME_FIRED && word_at(0, 0) == x && mem.frame.ret_val == (x == 5 ? 100 : 100 + turns), "a known word on the other way");
+        }
+    done(&g);
+    /* In the branch where a Bool is 2^32, which no run reaches, an IF on it. */
+    static const TcIsaValType types[6] = {[1] = BOOL};
+    static const uint8_t regions[6] = {0};
+    g = (Program){.prog = declare(seq(is(2, 1, UINT64_C(1) << 32), when(2, when(1, fired(1), ret(TISA_OUTCOME_REFUSED, 1)), fired(1))), 1u << 1, types, regions)};
+    emit(&g);
+    for (uint64_t x = 0; x < 2; ++x) { clear_memory(0); CHECK(run(&g, x, 0, 0, 0, 0) == TISA_OUTCOME_FIRED && mem.frame.ret_val == x, "a Bool that is no Bool"); }
+    done(&g);
+    /* v6 := not v7, with v7 a condition of the flags, while v3 is masked bits of v6:
+       these are written first, which ends the flags. */
+    for (unsigned way = 0; way < 2; ++way) {
+        g = program(ALL(bink(TISA_BIN_MULLO, U64, 6, 1, 7), cmpk(TISA_CMP_NE, 7, 2, 0), bink(TISA_BIN_AND, U64, 3, 6, 255),
+                        way ? is(6, 7, 0) : bink(TISA_BIN_XOR, BOOL, 6, 7, 1), bin(TISA_BIN_ADD, U64, 3, 3, 6), fired(3)), 1u << 1 | 1u << 2);
+        for (uint64_t y = 0; y < 2; ++y) {
+            clear_memory(0);
+            CHECK(run(&g, 100, y, 0, 0, 0) == TISA_OUTCOME_FIRED && mem.frame.ret_val == (700 & 255) + !y, "the opposite of a condition");
+        }
+        done(&g);
+    }
+    /* A masked value is returned while all registers of the entry and the allowance
+       are in use: the second scratch register is then rax, where the value goes. */
+    {
+        const uint64_t k = UINT64_C(0x123456789ABCDEF);
+        Stmt sum = NULL;
+        for (uint8_t r = 2; r <= 5; ++r) sum = seq(sum, bin(TISA_BIN_XOR, U64, 1, 1, r));
+        g = program(ALL(fund(1), sum, bink(TISA_BIN_AND, U64, 1, 1, k), fired(1)), 0x3E);
+        clear_memory(1);
+        CHECK(run(&g, 1, 2, 4, 8, UINT64_C(0xFFFF0000)) == TISA_OUTCOME_FIRED && mem.frame.ret_val == ((UINT64_C(0xFFFF0000) ^ 15) & k), "a masked value returned");
+        done(&g);
+    }
+
+    /* fib, for every length of the region and every allowance */
+    static const uint64_t fib[] = {0, 1, 1, 2, 3, 5, 8, 13}, steps[] = {2, 2, 6, 10, 18, 30, 50, 82};
+    TcIsaProgram p = declare(fib_program(), 1u << 1, NULL, NULL);
+    for (uint64_t least = 0; least <= 16; least += 16) {
+        p.regions[2].min_byte_len = (uint32_t)least;
+        g = (Program){.prog = p};
+        emit(&g);
+        for (uint64_t n = 0; n < 8; ++n)
+            for (uint64_t length = least; length <= SPAN; length += 8)
+                for (uint64_t entries = 0; entries <= steps[n] + 1; ++entries) {
+                    clear_memory(entries);
+                    set_length(2, length);
+                    const TcIsaOutcome o = run(&g, n, 0, 0, 0, 0);
+                    CHECK(length < 16 ? o == TISA_OUTCOME_INVALID_INPUT : length < 16 * (n < 2 ? 1 : n) || entries < steps[n] ? o != TISA_OUTCOME_FIRED
+                                      : o == TISA_OUTCOME_FIRED && mem.frame.ret_val == fib[n], "fib %" PRIu64 " in %" PRIu64 " bytes", n, length);
+                }
+        tisa_x86_free(&g.code);
+    }
+    nodes_used = 0;
+    printf("PASS: what a compare tells, and fib with its records\n");
+}
+
+/* v4 says what comes next. A step does something, uses the record that v5 stands
+ * at or moves v5, and says what comes next: a constant, a word, or nothing new. */
+static Stmt a_step(unsigned kinds) {
+    Stmt s = dense_block(1 + below(3), chance(30));
+    if (chance(60)) {
+        const int32_t n = 8 * (1 + (int32_t)below(3));
+        const uint8_t q = chance(70) ? 2 : 0, p = q ? 10 : 9;
+        Stmt at = seq(base(p, q), chance(80) ? seq(addr(q, p, p, 5, 0, n), addr(q, p, p, NO_REG, 0, -n)) : addr(q, p, p, 5, 0, 0));
+        Stmt use = chance(50) ? load(q, a_word(), p, 8 * (int32_t)below((unsigned)n / 8)) : store(q, p, 8 * (int32_t)below((unsigned)n / 8), a_word());
+        Stmt moved = chance(50) ? NULL : chance(50) ? plus(5, 5, 8 * (1 + below(2))) : chance(60) ? minus(5, 5, 8) : seq(bink(TISA_BIN_AND, U64, 5, 1, 3), shl(5, 5, 3));
+        s = chance(50) ? ALL(s, moved, at, use) : ALL(s, at, use, moved);
+    }
+    if (chance(15)) s = seq(s, fund(1 + below(2)));
+    const unsigned k = below(100);
+    Stmt next = k < 50 ? imm(U64, 4, below(kinds)) : k < 60 ? bink(TISA_BIN_AND, U64, 4, a_word(), 3) : k < 70 ? plus(4, 4, 1) : k < 76 ? leave() : k < 79 ? fired(a_word()) : NULL;
+    return next ? seq(s, next) : s;
+}
+static Stmt decided(unsigned from, unsigned to) {
+    static const TcIsaValType types[] = {U64, U64, U64, U32Z, I32S};
+    if (from + 1 >= to) return chance(90) ? a_step(to + 1) : NULL;
+    const unsigned k = below(5), at = k < 4 ? from : from + 1 + below(to - from - 1);
+    TcIsaInstr i = {.op = TISA_OP_CMP, .subop = (uint8_t)(k < 3 ? TISA_CMP_EQ : k < 4 ? TISA_CMP_NE : TISA_CMP_ULT), .ty = types[below(5)], .dst = 6, .src1 = 4, .bit_width = 1, .imm64 = at};
+    Stmt this = chance(8) ? NULL : a_step(to + 1);
+    if (k < 4) { Stmt rest = decided(from + 1, to); return seq(ins(i), k < 3 ? when(6, this, rest) : when(6, rest, this)); }
+    Stmt low = decided(from, at), high = decided(at, to);
+    return seq(ins(i), when(6, low, high));
+}
+static void test_decisions(uint64_t seed, unsigned count) {
+    size_t programs = 0, runs = 0, fired_runs = 0;
+    for (unsigned k = 0; k < count; ++k) {
+        state = seed * UINT64_C(5000011) + k;
+        one_bool = !chance(25);
+        Stmt in = ALL(base(9, 0), base(10, 2), base(11, 1), load(1, 8, 11, 0), imm(BOOL, 7, 1), chance(70) ? imm(U64, 5, 8 * below(3)) : NULL,
+                      chance(50) ? seq(base(10, 2), seq(addr(2, 10, 10, 5, 0, 16), addr(2, 10, 10, NO_REG, 0, -16))) : NULL,
+                      chance(70) ? imm(U64, 4, below(4)) : bink(TISA_BIN_AND, U64, 4, 4, 3));
+        Stmt body = decided(0, 2 + below(4)), pause = chance(50) ? NULL : dense_block(2, 0), out = base(9, 0);
+        if (chance(40)) pause = ALL(pause, is(7, 4, below(3)), when(7, seq(bink(TISA_BIN_XOR, U64, 1, 2, 5), ret(TISA_OUTCOME_REFUSED, 1)), plus(1, 1, 1)));
+        static const uint8_t kept[] = {1, 2, 3, 4, 5, 7, 8, 6};
+        for (unsigned r = 0; r < (one_bool ? 7u : 8u); ++r) if (chance(70)) out = seq(out, store(0, 9, 8 * (int32_t)r, kept[r]));
+        if (!one_bool) in = seq(in, imm(BOOL, 6, 0));
+        Program p = {.prog = declare(ALL(in, funded(1 + below(2), body, pause), out, fired(kept[below(7)])), 0x3E, NULL, NULL)};
+        if (!tisa_admit(&p.prog, NULL, NULL, 0)) { nodes_used = 0; continue; }
+        emit(&p);
+        free(paths_of(&p.prog, &p.code));            /* no place twice */
+        for (unsigned trial = 0; trial < 6; ++trial) {
+            clear_memory(trial < 3 ? 2 * trial : 20 * trial);
+            random_memory();
+            if (trial % 2) set_length(2, SPAN);
+            fired_runs += run(&p, some_word(), some_word(), some_word(), some_word(), some_word()) == TISA_OUTCOME_FIRED;
+            ++runs;
+        }
+        done(&p);
+        ++programs;
+    }
+    one_bool = false;
+    printf("PASS: loops that begin with decisions (%zu programs, %zu runs, %zu fired)\n", programs, runs, fired_runs);
 }
 
 /* A loop with a random body that keeps its state in v1 to v8. v1 counts the
@@ -1794,30 +2210,42 @@ int main(int argc, char **argv) {
     }
     if (argc == 2 && !strcmp(argv[1], "text")) { test_input(); return 0; }
     if (argc == 4 && !strcmp(argv[1], "random")) {
+        test_forms(strtoull(argv[2], NULL, 0), (unsigned)strtoul(argv[3], NULL, 0) / 1000);
         test_places(strtoull(argv[2], NULL, 0), (unsigned)strtoul(argv[3], NULL, 0));
+        test_decisions(strtoull(argv[2], NULL, 0), (unsigned)strtoul(argv[3], NULL, 0));
         test_random(strtoull(argv[2], NULL, 0), (unsigned)strtoul(argv[3], NULL, 0));
         test_resumed(strtoull(argv[2], NULL, 0), (unsigned)strtoul(argv[3], NULL, 0));
         return 0;
     }
-    test_constants();
-    test_operands();
-    test_registers();
-    test_divisors();
-    test_bits();
-    test_stored();
-    test_count();
-    test_ways_out();
-    test_branches();
-    test_nested();
-    test_facts();
-    test_indexes();
-    test_shared();
-    test_entries();
-    test_admission();
-    test_text();
-    test_places(1, 20000);
-    test_random(1, 12000);
-    test_resumed(1, 6000);
+    for (unsigned w = 0; w < 2; ++w) {
+        writer = w ? tisa_x86_emit : tisa_x86_emit_fast;
+        printf(w ? "Images to record:\n" : "Code to run:\n");
+        test_constants();
+        test_sums();
+        test_operands();
+        test_registers();
+        test_divisors();
+        test_bits();
+        test_stored();
+        test_count();
+        test_ways_out();
+        test_branches();
+        test_nested();
+        test_facts();
+        test_indexes();
+        test_words();
+        test_shared();
+        test_entries();
+        test_admission();
+        test_text();
+        test_known();
+        test_forms(1, 1);
+        test_returned();
+        test_places(1, 20000);
+        test_decisions(1, 12000);
+        test_random(1, 12000);
+        test_resumed(1, 6000);
+    }
     printf("ALL t-ISA constant and funded loop tests PASSED\n");
     return 0;
 }

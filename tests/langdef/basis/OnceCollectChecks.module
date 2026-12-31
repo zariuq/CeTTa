@@ -112,4 +112,141 @@ Module OnceCollectChecks {
       Wrong . a:Term | no value(a) |- value((Once a), (True));
     }
   }
+
+  -- Sorts with arguments, a judgment about functions, and a constructor that is
+  -- written as the list of its parts.
+  Theory Sorted() {
+    Base()
+    Inductives {
+      U parameters () indices () : Type {
+        Nat () : U;
+        Bool () : U;
+      }
+      El parameters () indices (a : U) : Type {
+        Zero () : El Nat;
+        Tt () : El Bool;
+      }
+    }
+    Terms { Row . xs:Vec(Term) |- "[" xs sep(",") "]" : Term ![bare]; }
+    Judgments { maps[body : [x : Term] Term]; good[a : U] -> [x : El a]; named(Term); asked(); }
+  }
+
+  Theory FactFunction() {
+    Sorted()
+    Inferences { Right . | with maps(^z.(Once z)) in {maps(^z.(Once z))} |- asked(); }
+  }
+
+  Theory FactList() {
+    Sorted()
+    Inferences { Right . | fresh x:Term in {with value([x], x) in {value([x], x)}} |- asked(); }
+  }
+
+  Theory FactIndexed() {
+    Sorted()
+    Inferences { Right . | with good("Nat", "Zero") in {good("Nat", "Zero")} |- asked(); }
+  }
+
+  Theory OnceFunction() {
+    Sorted()
+    Inferences { Right . | once maps(^z.z) |- asked(); }
+  }
+
+  Theory CollectIndexed() {
+    Sorted()
+    Inferences { Right[a : U, xs : HashBag (El a)] | collect(xs, x, good(a, x)) |- asked(); }
+  }
+
+  Theory CollectInput() {
+    Sorted()
+    Inferences { Wrong[xs : HashBag Term] | collect(xs, x, named(x)) |- asked(); }
+  }
+
+  -- A clause can meet a bag in as many ways as the bag has members.
+  Theory Members() {
+    Types { T; }
+    Terms { A . |- "a" : T; B . |- "b" : T; C . |- "c" : T; Bag . xs:HashBag(T) |- "{" xs sep(",") "}" : T; }
+    Judgments { pick(T) -> (T); good(T); goodone(T); none(T); all(T) -> (HashBag(T)); one(T) -> (T); whole(T) -> (T); }
+    Inferences {
+      Pick . p:T, r:HashBag(T) |- pick("Bag"({p, ...r}), p);
+      Good . |- good("C");
+      GoodOne . b:T, x:T | pick(b, x), good(x) |- goodone(b);
+      Whole . b:T |- whole(b, b);
+    }
+  }
+  Theory NotMembers() { Members() Inferences { None . b:T | not goodone(b) |- none(b); } }
+  Theory AllMembers() { Members() Inferences { All . b:T, xs:HashBag(T) | collect(xs, x, pick(b, x)) |- all(b, xs); } }
+  Theory OneMember() { Members() Inferences { One . b:T, x:T | once pick(b, x) |- one(b, x); } }
+  Theory OneOfTheAnswer() { Members() Inferences { One . b:T, x:T, r:HashBag(T) | once whole(b, "Bag"({x, ...r})) |- one(b, x); } }
+  Theory NotReduced() {
+    Members()
+    Rewrites { Go . |- "A" ~> "B"; InBag . x:T, y:T, r:HashBag(T) | x ~> y |- "Bag"({x, ...r}) ~> "Bag"({y, ...r}); }
+    Judgments { reduces(T); normal(T); }
+    Inferences { Reduces . x:T, y:T | [T] x ~> y |- reduces(x); Normal . x:T | not reduces(x) |- normal(x); }
+  }
+  Theory NotEqual() {
+    Members()
+    Equations { AB . |- "A" = "B"; }
+    Judgments { same(T, T); different(T, T); }
+    Inferences { Same . x:T |- same(x, x); Different . x:T, y:T | not same(x, y) |- different(x, y); }
+  }
+
+  -- The host answers a relation with rows, and every row is a way.
+  Theory NotMoved() {
+    Members()
+    Rewrites { Go . x:T, y:T | edge(x, y) |- x ~> y; }
+    Judgments { moves(T); still(T); }
+    Inferences { Moves . x:T, y:T | [T] x ~> y, good(y) |- moves(x); Still . x:T | not moves(x) |- still(x); }
+  }
+  Theory NotPermitted() {
+    Members()
+    Rewrites { Go . x:T | permitted(x) |- "Bag"({x}) ~> x; }
+    Judgments { moves(T); still(T); }
+    Inferences { Moves . x:T, y:T | [T] x ~> y |- moves(x); Still . x:T | not moves(x) |- still(x); }
+  }
+
+  -- One way is left if the rest of the question says the member, if the bag has
+  -- a single member, or if no term with a bag inside is compared.
+  Theory KnownMembers() {
+    Members()
+    Judgments { in(T, T); out(T, T); single(T) -> (T); alone(T) -> (T); }
+    Inferences {
+      In . x:T, r:HashBag(T) |- in(x, "Bag"({x, ...r}));
+      Out . x:T, b:T | not in(x, b) |- out(x, b);
+      Single . x:T |- single("Bag"({x}), x);
+      Alone . b:T, xs:HashBag(T) | collect(xs, x, single(b, x)) |- alone(b, "Bag"({...xs}));
+    }
+  }
+  Theory NotTagged() {
+    Members()
+    Types { N; }
+    Terms { Zero . |- "zero" : N; Num . n:N |- "num" n : T; }
+    Equations { AB . |- "A" = "B"; }
+    Judgments { same(T, T); tagged(N, T); untagged(N, T); }
+    Inferences { Same . x:T |- same(x, x); Tagged . n:N, x:T | same("Num"(n), x) |- tagged(n, x); Untagged . n:N, x:T | not tagged(n, x) |- untagged(n, x); }
+  }
+
+  Theory BadFactFunction() {
+    Sorted()
+    Inferences { Wrong . | with maps((True)) in {asked()} |- asked(); }
+  }
+
+  Theory BadFactList() {
+    Sorted()
+    Inferences { Wrong . | with value([(Mark)], (True)) in {asked()} |- asked(); }
+  }
+
+  Theory BadFactIndexed() {
+    Sorted()
+    Inferences { Wrong . | with good("Bool", "Zero") in {asked()} |- asked(); }
+  }
+
+  Theory BadOnceIndexed() {
+    Sorted()
+    Inferences { Wrong . | once good("Bool", "Zero") |- asked(); }
+  }
+
+  Theory BadCollectIndexed() {
+    Sorted()
+    Inferences { Wrong[xs : HashBag (El Bool)] | collect(xs, x, good("Nat", x)) |- asked(); }
+  }
 }

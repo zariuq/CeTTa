@@ -58,8 +58,8 @@ def delivery(command):
     first = tested[0]["observations"][0]
     assert "@received" in first["edges"][0] and first["targets"] == ['("PZero")']
     unsafe = get(PUBLIC, send("(NQuote (POutput (bvar 0) PZero))"))
-    assert "refused" in run(command, BASE, "top", unsafe, REFLECT, ok=False)
-    assert "refused" in run(command, "--ntt", BASE, "reflect=ParCong", ok=False)
+    assert "at byte" in run(command, BASE, "top", unsafe, REFLECT, ok=False)
+    assert "at byte" in run(command, "--ntt", BASE, "reflect=ParCong", ok=False)
     print("Explicit delivery executes only received quotations and respects the inner binder")
 
 
@@ -135,7 +135,7 @@ def allocation(command):
         assert "new:1" in results[-1]["observations"][0]["provider"]
     for world in ("(WorldExtend World0 (NQuote PZero))", "(WorldExtend (WorldExtend World0 (fvar a)) (fvar a))"):
         assert "distinct atoms" in run(command, EXT, "(dia top)", config(pair, world), ALLOC, ok=False)
-    assert "refused" in run(command, "--ntt", EXT, "allocate=Absent", ok=False)
+    assert "at byte" in run(command, "--ntt", EXT, "allocate=Absent", ok=False)
     print("Fresh private handles, simultaneous requests, disclosure and non-reuse passed")
     return rows
 
@@ -195,7 +195,7 @@ def variants(command, folder, rows):
         text = EXT.read_text().replace(old, changed)
         assert text != EXT.read_text()
         src.write_text(text)
-        assert "refused" in run(command, "--ntt", src, ALLOC, ok=False)
+        assert "at byte" in run(command, "--ntt", src, ALLOC, ok=False)
     broken = "BaseExtension"
     src.write_text(f'''import "Rho.module" as rho
 Module {broken} {{
@@ -355,7 +355,7 @@ def collection_arguments(cmd):
     edge = answers[0]["observations"][0]["edges"][0]
     assert 'rewrite "Accept"' in edge and 'rewrite "Offer"' in edge
     for bad in ["(Read (vec Ann) Bob)", "(Fill (lam x (bag x)) (bag))", "(Reply (lam x Ann))"]:
-        assert "refused" in run(cmd, module, "top", bad, ok=False)
+        assert "at byte" in run(cmd, module, "top", bad, ok=False)
     # The outer bag can be reordered. Each vector inside keeps its own order.
     paths = "(Fill (lam v v) (bag (vec Ann Bob) (vec Ann)))"
     batch(cmd, module + "#Routes", [
@@ -396,7 +396,7 @@ def dependencies(cmd, folder):
         ("(dia top)", "(Abs (lam p (Pair One p)))", False),
     ])
     for name in ("MissingArgument", "Domain", "Dangling"):
-        assert "refused" in run(cmd, "--ntt", f"{src}#{name}", ok=False)
+        assert "at byte" in run(cmd, "--ntt", f"{src}#{name}", ok=False)
 
     # The tracked field may appear after ordinary data. The same holds
     # for the old world in an extension. Neither port has a fixed index.
@@ -435,7 +435,7 @@ def dependencies(cmd, folder):
                           ('"Issue"(w,x)', '"Issue"(w,x), "Issue"(w,x)')]:
         assert before in initial
         variant.write_text(initial.replace(before, after))
-        assert "refused" in run(cmd, "--ntt", variant, flags, ok=False)
+        assert "at byte" in run(cmd, "--ntt", variant, flags, ok=False)
     print("Lexical dependency order and two independent supply port orders passed")
 
 
@@ -545,7 +545,7 @@ def substitutions(command):
     checked(command, root+"RetainedSpelling", "(dia (is (One (lam t (Pair t W)))))",
             "(Two (lam i (lam j (Pair i j))))", "established")
     for stage in ("Outside", "UnderMore", "WrongSort", "MissingCapture", "ConstantBody"):
-        assert "refused" in run(command, "--ntt", root+stage, ok=False)
+        assert "at byte" in run(command, "--ntt", root+stage, ok=False)
     print("Substitution consumes the selected capture, including at a renamed or anonymous occurrence")
 
 
@@ -558,7 +558,7 @@ def applications(command):
         checked(command, instance, formula, "", answer)
     for selection in ("Tests(Q.Family())", "Tests(Missing)", "Tests(Q.Family(Q.Membership())) tail",
                       "Tests(Q.Membership(),Q.Membership())", "Tests(Q.Family(Q.Membership())"):
-        assert "refused" in run(command, "--ntt", root + selection, ok=False)
+        assert "at byte" in run(command, "--ntt", root + selection, ok=False)
 
     p = "tests/oslf/Selectors.module#Use"
     assert "refuted at Facts" in run(command, "--ntt", p + "(Facts)", ok=False)
@@ -589,7 +589,7 @@ def library_resolution(command, folder):
     local.write_text(shape % "")
     checked(command, module, query, "Start", "refuted", flags=roots)
     local.write_text("invalid")
-    assert "refused" in run(command, "--ntt", module, *roots, ok=False)
+    assert "at byte" in run(command, "--ntt", module, *roots, ok=False)
     # A disjoint sort with a constant equation does not invalidate
     # the structural argument for exchanging private names.
     module = "tests/tcalc/carrier_growth.module#PiEquations"
@@ -661,8 +661,8 @@ def indexed_ends(command):
         grouped = starts[3][2]
         checked(command, module, "(dia:ReadGroup top:Nat)", grouped.replace("i x)", "i y)"), "refuted")
         for term in (grouped.replace("Keep i x", "Keep x i"), grouped.replace("2", "3")):
-            assert "refused" in run(command, module, "(dia:ReadGroup top:Nat)", term, ok=False)
-        assert "refused" in run(command, module, "(dia:ReadPair top:Nat)",
+            assert "at byte" in run(command, module, "(dia:ReadGroup top:Nat)", term, ok=False)
+        assert "at byte" in run(command, module, "(dia:ReadPair top:Nat)",
                                 "(lam i (lam j (Both j i)))", ok=False)
     assert "escapes" in run(command, "--ntt", root+"DependsOnMember", ok=False)
     print("Indexed function labels preserve binding positions across named, grouped and dependent arguments")

@@ -27,8 +27,8 @@ typedef struct {
     bool             per_declaration;
 } CettaLeanCliOpts;
 
-/* Bound uninterrupted work between successful declaration checks.
- * A caller-specified budget instead bounds the whole input stream. */
-#define CETTA_LEAN_DECLARATION_WORK UINT64_C(50000000)
+/* By default, checking imposes no artificial work limit.
+ * A caller-specified budget (--steps / --fuel) bounds the whole input stream. */
+#define CETTA_LEAN_DECLARATION_WORK UINT64_MAX
 
 #endif /* CETTA_LEAN_CLI_H */

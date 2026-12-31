@@ -36,11 +36,42 @@
                (branch:flow-rules $ports $rest $project))
              open))
         (none open)))))
-(= (branch:mode $ports $ordinary $chosen $rules $equations)
-   (if (and (== $chosen LNil) (and (== $rules LNil)
-               (and (== $equations LNil) (== (gslt:computed-edges $ports) LNil))))
+(= (branch:mode $first $ports $ordinary $items $goals)
+   (if (== $first none)
        (branch:flow-rules (gslt:str-map-build (inhabitant:positions $ports)) $ordinary closed)
-       open))
+       (if (or (allowance:used $ports)
+               (not (== ((gslt:items-of-kind registry $items)
+                         (gslt:items-of-kind entry-contract $items)) (LNil LNil))))
+           open
+           (if (branch:plain-clauses $first $goals) plain open))))
+
+; In a first-answer search the caller's requested outputs wait in
+; choose. Each read starts with fresh slots, so a first-order clause
+; can match those slots directly. Retain the single binder of the
+; request protocol, but no field has to depend on it when every
+; premise is another such call over variables and constructors.
+(= (branch:tree $term)
+   (case $term
+     (((token $name) (str:starts-with $name "$"))
+      ((form (LCons (token $head) $args))
+       (and (str:starts-with $head "\"") (gslt:all-fields branch:tree $args)))
+      ($_ False))))
+(= (branch:plain-calls $first LNil) True)
+(= (branch:plain-calls $first (LCons $call $rest))
+   (case $call
+     (((form (LCons (token $j) $args))
+       (if (and (gslt:first-at $first $j) (gslt:all-fields branch:tree $args))
+           (branch:plain-calls $first $rest) False))
+      ($_ False))))
+(= (branch:plain-clauses $first LNil) True)
+(= (branch:plain-clauses $first (LCons (GoalClause $_ $_1 $head $calls) $rest))
+   (if (branch:plain-calls $first (LCons $head $calls))
+       (branch:plain-clauses $first $rest) False))
+(= (branch:plain-request $call)
+   (gslt:binder-form (gslt:local-prefix "scope" (gslt:step-tokens $call LNil)) (gslt:step-call $call)))
+(= (branch:plain-body LNil) LNil)
+(= (branch:plain-body (LCons $call $rest))
+   (LCons (FirstCall (branch:plain-request $call)) (branch:plain-body $rest)))
 
 ; A separate arity of goal asks for exactly the declared input ports.
 ; Wait for that input to close. Its receiver introduces a private result
@@ -145,7 +176,7 @@
          (if (< (* 2 $count) $n) $tail
              (LCons ($key (FieldIndex $i $count $keys $rows)) $tail))))))
 (= (branch:indices $flow $ports $live $goals)
-   (if (== $flow open) none
+   (if (or (== $flow open) (== $flow plain)) none
        (let* (($heads (gslt:str-map-build (branch:heads $goals)))
               ($labels (gslt:str-map-build (gslt:goal-labels $goals))))
          (gslt:str-map-build (branch:partitions $heads $labels $live $ports)))))
@@ -171,7 +202,7 @@
            (branch:free-fields $e (LCons $x $seen) $rest) False))
       ($other False))))
 (= (branch:unrestricted $flow $index $label $head)
-   (if (== $flow open) False
+   (if (or (== $flow open) (== $flow plain)) False
        (case $head
          (((Under (form (LCons (token $binder) (LCons (form (LCons $_ $args)) LNil))))
            (let $e (str:char-slice $binder 0 (- (str:char-length $binder) 1))

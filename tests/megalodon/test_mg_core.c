@@ -110,6 +110,32 @@ static MgTm *fresh_tm(uint32_t k) {
     return TM(w);
 }
 
+/* The key and result predate both marks. The check observes logical
+ * invalidation without accessing any object released by the test. */
+static void test_memo_epoch(void) {
+    fresh_theory(MG_PROFILE_CUSTOM);
+    MgStore *s = &T->store;
+    MgTm *x = mg_tm_db(s, 0), *y = mg_tm_db(s, 1);
+    MgStoreMark mark;
+    mg_store_memo_put(s, MG_MEMO_MGE_SHIFT, x, NULL, 0, 1, y);
+    EXPECT(x && y && mg_store_memo_get(s, MG_MEMO_MGE_SHIFT, x, NULL, 0, 1) == y,
+           "shift result found in the same epoch");
+    EXPECT(mg_store_mark(s, &mark) && mg_store_release(s, &mark),
+           "release in the first epoch");
+    EXPECT(!mg_store_memo_get(s, MG_MEMO_MGE_SHIFT, x, NULL, 0, 1),
+           "the next epoch misses the old result");
+
+    /* Advance to the last epoch without billions of intermediate releases. */
+    s->memo_epoch = UINT32_MAX;
+    EXPECT(mg_store_mark(s, &mark) && mg_store_release(s, &mark),
+           "release in the last epoch");
+    EXPECT(!mg_store_memo_get(s, MG_MEMO_MGE_SHIFT, x, NULL, 0, 1),
+           "epoch wrap does not revive an earlier result");
+    mg_store_memo_put(s, MG_MEMO_MGE_SHIFT, x, NULL, 0, 1, y);
+    EXPECT(mg_store_memo_get(s, MG_MEMO_MGE_SHIFT, x, NULL, 0, 1) == y,
+           "the memo can store new results after wrap");
+}
+
 static void test_store_marks(void) {
     fresh_theory(MG_PROFILE_CUSTOM);
     MgStore *s = &T->store;
@@ -1493,6 +1519,7 @@ int main(void) {
     test_realization_acyclicity();
     test_interning();
     test_store_marks();
+    test_memo_epoch();
     test_mathdata_examples();
     test_rules();
     test_admission();

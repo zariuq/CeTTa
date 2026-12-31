@@ -49,13 +49,41 @@ enum {
 static const uint32_t k_bindings_frame_storage_class_caps[
     BINDINGS_FRAME_STORAGE_CLASSES] = {4u, 8u, 16u, 32u, 64u};
 
-/* Bounded per-thread retention: worst-case ~460 KiB across all five classes. */
+/* What a thread keeps for its next frames while a request runs, at most
+ * ~460 KiB across all five classes, ~700 KiB of frames, ~40 KiB of nodes and
+ * ~30 KiB of directories, and what stays of it after the request, ~35 KiB:
+ * a small request then allocates nothing here. */
 static const uint32_t k_bindings_frame_storage_class_limits[
     BINDINGS_FRAME_STORAGE_CLASSES] = {1024u, 512u, 256u, 64u, 32u};
+static const uint32_t k_bindings_frame_storage_class_rests[
+    BINDINGS_FRAME_STORAGE_CLASSES] = {64u, 32u, 16u, 4u, 0u};
+enum {
+    BINDINGS_KEPT_FRAME, BINDINGS_KEPT_NODE, BINDINGS_KEPT_INDEX, BINDINGS_KEPT_KINDS
+};
+static const struct {
+    size_t size;
+    uint32_t limit, rest;
+} k_bindings_kept[BINDINGS_KEPT_KINDS] = {
+    [BINDINGS_KEPT_FRAME] = {sizeof(BindingsFrameIndexEntry), 8192u, 64u},
+    [BINDINGS_KEPT_NODE] = {sizeof(BindingsFrameNode), 256u, 32u},
+    [BINDINGS_KEPT_INDEX] = {sizeof(BindingsFrameIndex), 256u, 16u},
+};
+
+/* A frame, a node or a directory that nobody uses. */
+typedef struct BindingsKept {
+    struct BindingsKept *next;
+} BindingsKept;
+
+typedef struct {
+    BindingsKept *first;
+    uint32_t len;
+} BindingsKeptList;
 
 typedef struct {
     BindingsFrameStorage *head[BINDINGS_FRAME_STORAGE_CLASSES];
     uint32_t len[BINDINGS_FRAME_STORAGE_CLASSES];
+    BindingsKeptList kept[BINDINGS_KEPT_KINDS];
+    bool excess; /* more may be there than stays after a request */
     uint32_t scope_depth;
     bool key_registered;
 } BindingsFrameStoragePool;
@@ -113,12 +141,43 @@ static inline uint32_t bindings_frame_storage_exact_class(uint32_t cap) {
     }
 }
 
-void cetta_bindings_frame_storage_pool_drain(void) {
-    BindingsFrameStoragePool *pool = &g_frame_storage_pool;
+/* The first ones stay, they were used last. */
+static size_t bindings_kept_trim(BindingsKeptList *list, uint32_t kind, uint32_t rest) {
+    if (list->len <= rest)
+        return 0u;
+    const size_t released = list->len - rest;
+    BindingsKept **from = &list->first;
+    for (uint32_t i = 0u; i < rest; i++)
+        from = &(*from)->next;
+    BindingsKept *extra = *from;
+    *from = NULL;
+    list->len = rest;
+    while (extra) {
+        BindingsKept *next = extra->next;
+        SLOT_STORE_UNPOISON(extra + 1, k_bindings_kept[kind].size - sizeof(*extra));
+        free(extra);
+        extra = next;
+    }
+    return released;
+}
+
+/* The number of objects that went. */
+static size_t bindings_frame_storage_pool_trim(BindingsFrameStoragePool *pool, bool all) {
+    if (!all && !pool->excess)
+        return 0u;
+    size_t released = 0u;
+    pool->excess = false;
     for (uint32_t cls = 0u; cls < BINDINGS_FRAME_STORAGE_CLASSES; cls++) {
-        BindingsFrameStorage *slab = pool->head[cls];
-        pool->head[cls] = NULL;
-        pool->len[cls] = 0u;
+        const uint32_t rest = all ? 0u : k_bindings_frame_storage_class_rests[cls];
+        if (pool->len[cls] <= rest)
+            continue;
+        BindingsFrameStorage **list = &pool->head[cls];
+        for (uint32_t i = 0u; i < rest; i++)
+            list = &(*list)->next_free;
+        BindingsFrameStorage *slab = *list;
+        *list = NULL;
+        released += pool->len[cls] - rest;
+        pool->len[cls] = rest;
         while (slab) {
             BindingsFrameStorage *next = slab->next_free;
             if (slab->cap) {
@@ -129,11 +188,23 @@ void cetta_bindings_frame_storage_pool_drain(void) {
             slab = next;
         }
     }
+    for (uint32_t kind = 0u; kind < BINDINGS_KEPT_KINDS; kind++)
+        released += bindings_kept_trim(&pool->kept[kind], kind,
+                                       all ? 0u : k_bindings_kept[kind].rest);
+    return released;
+}
+
+void cetta_bindings_frame_storage_pool_rest(void) {
+    (void)bindings_frame_storage_pool_trim(&g_frame_storage_pool, false);
+}
+
+size_t cetta_bindings_frame_storage_pool_drain(void) {
+    return bindings_frame_storage_pool_trim(&g_frame_storage_pool, true);
 }
 
 static void bindings_frame_storage_pool_thread_exit(void *unused) {
     (void)unused;
-    cetta_bindings_frame_storage_pool_drain();
+    (void)cetta_bindings_frame_storage_pool_drain();
     g_frame_storage_pool.scope_depth = 0u;
     g_frame_storage_pool.key_registered = false;
 }
@@ -143,14 +214,11 @@ static void bindings_frame_storage_pool_key_init(void) {
                              bindings_frame_storage_pool_thread_exit);
 }
 
+static void bindings_frame_storage_pool_register(BindingsFrameStoragePool *pool);
+
 void cetta_bindings_frame_storage_pool_enter(void) {
     BindingsFrameStoragePool *pool = &g_frame_storage_pool;
-    if (!pool->key_registered) {
-        (void)pthread_once(&g_frame_storage_pool_once,
-                           bindings_frame_storage_pool_key_init);
-        (void)pthread_setspecific(g_frame_storage_pool_key, (void *)1);
-        pool->key_registered = true;
-    }
+    bindings_frame_storage_pool_register(pool);
     if (pool->scope_depth < UINT32_MAX)
         pool->scope_depth++;
 }
@@ -161,7 +229,17 @@ void cetta_bindings_frame_storage_pool_leave(void) {
         return;
     pool->scope_depth--;
     if (pool->scope_depth == 0u)
-        cetta_bindings_frame_storage_pool_drain();
+        cetta_bindings_frame_storage_pool_rest();
+}
+
+/* At its end a thread returns what it still keeps. */
+static void bindings_frame_storage_pool_register(BindingsFrameStoragePool *pool) {
+    if (__builtin_expect(pool->key_registered, 1))
+        return;
+    (void)pthread_once(&g_frame_storage_pool_once,
+                       bindings_frame_storage_pool_key_init);
+    (void)pthread_setspecific(g_frame_storage_pool_key, (void *)1);
+    pool->key_registered = true;
 }
 
 static BindingsFrameStorage *bindings_frame_storage_alloc(
@@ -173,7 +251,7 @@ static BindingsFrameStorage *bindings_frame_storage_alloc(
     if (cls < BINDINGS_FRAME_STORAGE_CLASSES) {
         BindingsFrameStoragePool *pool = &g_frame_storage_pool;
         BindingsFrameStorage *slab = pool->head[cls];
-        if (slab) {
+        if (slab && cetta_native_memory_can_reuse()) {
             pool->head[cls] = slab->next_free;
             pool->len[cls]--;
             slab->next_free = NULL;
@@ -203,52 +281,52 @@ static void bindings_frame_storage_release(BindingsFrameStorage *slab) {
         return;
     BindingsFrameStoragePool *pool = &g_frame_storage_pool;
     uint32_t cls = bindings_frame_storage_exact_class(slab->cap);
-    if (pool->scope_depth > 0u &&
-        cls < BINDINGS_FRAME_STORAGE_CLASSES &&
+    if (cls < BINDINGS_FRAME_STORAGE_CLASSES &&
         pool->len[cls] < k_bindings_frame_storage_class_limits[cls] &&
-        !(cetta_native_memory_limited && cetta_native_memory_limited())) {
+        cetta_native_memory_can_cache(slab)) {
+        bindings_frame_storage_pool_register(pool);
         assert(slab->cap == k_bindings_frame_storage_class_caps[cls]);
         SLOT_STORE_POISON((char *)slab + BINDINGS_FRAME_STORAGE_HEADER,
                           bindings_frame_storage_payload_bytes(slab->cap));
         slab->next_free = pool->head[cls];
         pool->head[cls] = slab;
-        pool->len[cls]++;
+        if (++pool->len[cls] > k_bindings_frame_storage_class_rests[cls])
+            pool->excess = true;
         return;
     }
     free(slab);
 }
 
-static void bindings_frame_index_entry_free(
-        BindingsFrameIndexEntry *entry);
+static inline void *bindings_kept_take(uint32_t kind) {
+    BindingsKeptList *list = &g_frame_storage_pool.kept[kind];
+    BindingsKept *kept = list->first;
+    if (!kept || !cetta_native_memory_can_reuse())
+        return cetta_malloc(k_bindings_kept[kind].size);
+    list->first = kept->next;
+    list->len--;
+    SLOT_STORE_UNPOISON(kept + 1, k_bindings_kept[kind].size - sizeof(*kept));
+    return kept;
+}
 
-static void bindings_frame_index_entry_retain(
-        BindingsFrameIndexEntry *entry);
-
-static bool bindings_frame_table_reserve(
-        BindingsFrameIndex *index, uint32_t needed);
-
-static void bindings_frame_table_relocate(BindingsFrameIndex *index);
-
-static bool bindings_frame_index_spare_reserve(
-        BindingsFrameIndex *index, uint32_t needed);
-
-static bool bindings_frame_index_recycle_entry(
-        BindingsFrameIndex *index, BindingsFrameIndexEntry *entry);
-
-static bool bindings_frame_index_initialize_entry(
-        BindingsFrameIndex *index, BindingsFrameIndexEntry *entry,
-        const VarId *source_ids, uint32_t source_len,
-        CettaFrameIdentity epoch, BindingsFrameSchema *prepared_schema,
-        bool store_empty);
-
-static BindingsFrameIndex *bindings_frame_index_alloc(void);
+static inline void bindings_kept_give(uint32_t kind, void *unused) {
+    BindingsKeptList *list = &g_frame_storage_pool.kept[kind];
+    if (list->len >= k_bindings_kept[kind].limit ||
+        !cetta_native_memory_can_cache(unused)) {
+        free(unused);
+        return;
+    }
+    bindings_frame_storage_pool_register(&g_frame_storage_pool);
+    BindingsKept *kept = unused;
+    SLOT_STORE_POISON(kept + 1, k_bindings_kept[kind].size - sizeof(*kept));
+    kept->next = list->first;
+    list->first = kept;
+    if (++list->len > k_bindings_kept[kind].rest)
+        g_frame_storage_pool.excess = true;
+}
 
 static bool bindings_frame_index_contains_sources(
         const BindingsFrameIndexEntry *frame,
         const VarId *source_ids, uint32_t source_len);
-
-static BindingsFrameIndex *bindings_frame_index_clone(
-        const BindingsFrameIndex *source);
 
 static bool bindings_frame_index_write_slot(
         Bindings *bindings, CettaFrameIdentity epoch, uint32_t slot,
@@ -321,10 +399,18 @@ static void bindings_frame_index_entry_retain(
     assert(previous > 0u && previous < UINT32_MAX);
 }
 
+/* Everything but the count of references, which belongs to the object. */
+static void bindings_frame_index_entry_assign(BindingsFrameIndexEntry *to,
+                                              const BindingsFrameIndexEntry *from) {
+    const size_t start = offsetof(BindingsFrameIndexEntry, epoch);
+    memcpy((char *)to + start, (const char *)from + start, sizeof(*to) - start);
+}
+
 void bindings_frame_index_entry_hold(BindingsFrameIndexEntry *image,
                                      const BindingsFrameIndexEntry *source) {
     assert(image && source && source->storage_references);
-    *image = *source;
+    atomic_init(&image->references, 0u);
+    bindings_frame_index_entry_assign(image, source);
     bindings_frame_index_entry_retain(image);
 }
 
@@ -335,10 +421,11 @@ void bindings_frame_index_entry_drop(BindingsFrameIndexEntry *image) {
 void bindings_frame_index_entry_share_payload(BindingsFrameIndexEntry *view,
                                               const BindingsFrameIndexEntry *image) {
     assert(view && image && image->storage_references && view->slot_len == image->slot_len);
-    BindingsFrameIndexEntry retained = *image;
+    BindingsFrameIndexEntry retained = {0}, old = {0};
+    bindings_frame_index_entry_assign(&retained, image);
     retained.owns_identity = false;
     bindings_frame_index_entry_retain(&retained);
-    BindingsFrameIndexEntry old = *view;
+    bindings_frame_index_entry_assign(&old, view);
     old.owns_identity = false;
     view->schema = retained.schema;
     view->storage_references = retained.storage_references;
@@ -441,96 +528,253 @@ static bool bindings_frame_reserve_value_prefix(
     return true;
 }
 
-/* Place an entry in the handle table; the caller has reserved room. */
-static void bindings_frame_table_insert(
-        BindingsFrameIndex *index, BindingsFrameIndexEntry *entry) {
-    uint32_t mask = index->handle_table_mask;
-    uint32_t slot = bindings_frame_table_home(
-        index, cetta_frame_handle(entry->epoch));
-    while (index->handle_table[slot])
-        slot = (slot + 1u) & mask;
-    index->handle_table[slot] = entry;
-}
-
-/* Rebuild the table from the owning vector: entry addresses change when
- * `frames` grows, and a removal is cheapest as a rebuild at these sizes. */
-static void bindings_frame_table_relocate(BindingsFrameIndex *index) {
-    if (!index->handle_table)
+static void bindings_frame_release(BindingsFrameIndexEntry *frame) {
+    uint32_t previous = atomic_fetch_sub_explicit(
+        &frame->references, 1u, memory_order_acq_rel);
+    assert(previous > 0u);
+    if (previous != 1u)
         return;
-    memset(index->handle_table, 0,
-        ((size_t)index->handle_table_mask + 1u) * sizeof(*index->handle_table));
-    for (uint32_t i = 0u; i < index->len; i++) {
-        if (!cetta_frame_identity_is_none(index->frames[i].epoch))
-            bindings_frame_table_insert(index, &index->frames[i]);
-    }
+    bindings_frame_index_entry_free(frame);
+    bindings_kept_give(BINDINGS_KEPT_FRAME, frame);
 }
 
-/* Ensure the table can hold `frames` entries at no more than half load. */
-static bool bindings_frame_table_reserve(
-        BindingsFrameIndex *index, uint32_t frames) {
-    if (!index || frames > CETTA_FRAME_HANDLE_LIMIT)
-        return false;
-    uint32_t capacity = index->handle_table ? index->handle_table_mask + 1u : 0u;
-    if (frames * 2u <= capacity)
-        return true;
-    uint32_t next = capacity ? capacity : 8u;
-    while (next < frames * 2u)
-        next *= 2u;
-    uint32_t shift = 32u;
-    for (uint32_t bits = next; bits > 1u; bits >>= 1u)
-        shift--;
-    BindingsFrameIndexEntry **table = cetta_malloc(
-        (size_t)next * sizeof(*index->handle_table));
-    if (!table) return false;
-    free(index->handle_table);
-    index->handle_table = table;
-    index->handle_table_mask = next - 1u;
-    index->handle_table_shift = shift;
-    bindings_frame_table_relocate(index);
+static BindingsFrameIndexEntry *bindings_frame_alloc(void) {
+    BindingsFrameIndexEntry *frame = bindings_kept_take(BINDINGS_KEPT_FRAME);
+    if (!frame)
+        return NULL;
+    memset(frame, 0, sizeof(*frame));
+    atomic_init(&frame->references, 1u);
+    return frame;
+}
+
+static BindingsFrameNode *bindings_frame_node_alloc(uint32_t shift, uint32_t prefix) {
+    BindingsFrameNode *node = bindings_kept_take(BINDINGS_KEPT_NODE);
+    if (!node)
+        return NULL;
+    memset(node, 0, sizeof(*node));
+    atomic_init(&node->references, 1u);
+    node->shift = (uint8_t)shift;
+    node->prefix = prefix;
+    return node;
+}
+
+static void bindings_frame_node_free(BindingsFrameNode *node) {
+    bindings_kept_give(BINDINGS_KEPT_NODE, node);
+}
+
+/* The largest handle is released first, as by a rollback. The next frames then
+ * get ascending handles, and among them the order of their variables is that
+ * of their age. The depth of the tree bounds the recursion. */
+static void bindings_frame_node_release(BindingsFrameNode *node) {
+    if (!node)
+        return;
+    uint32_t previous = atomic_fetch_sub_explicit(
+        &node->references, 1u, memory_order_acq_rel);
+    assert(previous > 0u);
+    if (previous != 1u)
+        return;
+    for (uint32_t left = node->present; left;) {
+        const uint32_t i = 31u - (uint32_t)__builtin_clz(left);
+        BindingsFrameChild child = node->child[i];
+        left ^= 1u << i;
+        if (node->shift)
+            bindings_frame_node_release(child.node);
+        else
+            bindings_frame_release(child.frame);
+    }
+    bindings_frame_node_free(node);
+}
+
+static inline uint32_t bindings_frame_node_place(
+        const BindingsFrameNode *node, uint32_t handle) {
+    return (handle >> node->shift) & (BINDINGS_FRAME_NODE_WIDTH - 1u);
+}
+
+/* The node at `link` for its holder alone. A shared one is copied, and its
+ * children get the copy as a further holder. */
+static BindingsFrameNode *bindings_frame_node_own(BindingsFrameNode **link) {
+    BindingsFrameNode *node = *link;
+    if (atomic_load_explicit(&node->references, memory_order_acquire) == 1u)
+        return node;
+    BindingsFrameNode *copy = bindings_frame_node_alloc(node->shift, node->prefix);
+    if (!copy)
+        return NULL;
+    copy->present = node->present;
+    for (uint32_t left = node->present; left; left &= left - 1u) {
+        const uint32_t i = (uint32_t)__builtin_ctz(left);
+        copy->child[i] = node->child[i];
+        atomic_fetch_add_explicit(
+            copy->shift ? &copy->child[i].node->references
+                        : &copy->child[i].frame->references,
+            1u, memory_order_relaxed);
+    }
+    bindings_frame_node_release(node);
+    *link = copy;
+    return copy;
+}
+
+/* The place of a frame that is there, in nodes of this directory alone, or
+ * NULL without memory. */
+static BindingsFrameIndexEntry **bindings_frame_tree_place(
+        BindingsFrameIndex *index, uint32_t handle) {
+    BindingsFrameNode **link = &index->root, *node;
+    while ((node = bindings_frame_node_own(link)) && node->shift)
+        link = &node->child[bindings_frame_node_place(node, handle)].node;
+    return node ? &node->child[bindings_frame_node_place(node, handle)].frame : NULL;
+}
+
+/* Put in a frame whose handle is not there. The tree has the same frames as
+ * before when memory ends on the way. */
+static bool bindings_frame_tree_insert(
+        BindingsFrameIndex *index, BindingsFrameIndexEntry *frame) {
+    const uint64_t handle = cetta_frame_handle(frame->epoch);
+    BindingsFrameNode **link = &index->root, *parent = NULL, *node;
+    for (;;) {
+        if (!parent && *link && !(*link)->present) {
+            node = bindings_frame_node_own(link);
+            if (!node)
+                return false;
+            node->shift = 0u;
+            node->prefix = (uint32_t)(handle >> BINDINGS_FRAME_NODE_BITS);
+        } else if (!*link) {
+            node = bindings_frame_node_alloc(
+                0u, (uint32_t)(handle >> BINDINGS_FRAME_NODE_BITS));
+            if (!node)
+                return false;
+            *link = node;
+            if (parent)
+                parent->present |= (uint16_t)(
+                    1u << bindings_frame_node_place(parent, (uint32_t)handle));
+        } else {
+            node = bindings_frame_node_own(link);
+            if (!node)
+                return false;
+            /* The lowest node that can hold both the handle and this node. */
+            const uint64_t inside = (uint64_t)node->prefix
+                << (node->shift + BINDINGS_FRAME_NODE_BITS);
+            uint32_t shift = node->shift;
+            while ((handle ^ inside) >> (shift + BINDINGS_FRAME_NODE_BITS))
+                shift += BINDINGS_FRAME_NODE_BITS;
+            if (shift != node->shift) {
+                BindingsFrameNode *above = bindings_frame_node_alloc(
+                    shift, (uint32_t)(handle >> (shift + BINDINGS_FRAME_NODE_BITS)));
+                if (!above)
+                    return false;
+                const uint32_t place = bindings_frame_node_place(above, (uint32_t)inside);
+                above->child[place].node = node;
+                above->present = (uint16_t)(1u << place);
+                *link = node = above;
+            }
+        }
+        if (!node->shift)
+            break;
+        parent = node;
+        link = &node->child[bindings_frame_node_place(node, (uint32_t)handle)].node;
+    }
+    const uint32_t place = bindings_frame_node_place(node, (uint32_t)handle);
+    assert(!node->child[place].frame);
+    node->child[place].frame = frame;
+    node->present |= (uint16_t)(1u << place);
     return true;
 }
 
-/* Remove `handle` from the table by backward shift (Knuth's deletion for
- * linear probing): later entries of the same run move down when their home
- * lies at or before the hole, so no tombstones and no rebuild. */
-static void bindings_frame_table_remove(
+/* Take a frame that is there out of the tree. Its reference goes to the
+ * caller. Nodes without a child go, and so do those with a single node below.
+ * The last node stays for the next frame. */
+static BindingsFrameIndexEntry *bindings_frame_tree_take(
         BindingsFrameIndex *index, uint32_t handle) {
-    if (!index->handle_table)
-        return;
-    uint32_t mask = index->handle_table_mask;
-    uint32_t slot = bindings_frame_table_home(index, handle);
-    while (index->handle_table[slot] &&
-           cetta_frame_handle(index->handle_table[slot]->epoch) != handle)
-        slot = (slot + 1u) & mask;
-    if (!index->handle_table[slot])
-        return;
-    uint32_t hole = slot;
-    for (uint32_t next = (hole + 1u) & mask; index->handle_table[next];
-         next = (next + 1u) & mask) {
-        uint32_t home = bindings_frame_table_home(
-            index, cetta_frame_handle(index->handle_table[next]->epoch));
-        bool stays = hole <= next
-            ? (home > hole && home <= next)
-            : (home > hole || home <= next);
-        if (!stays) {
-            index->handle_table[hole] = index->handle_table[next];
-            hole = next;
+    BindingsFrameIndexEntry **place = bindings_frame_tree_place(index, handle);
+    if (!place)
+        return NULL;
+    BindingsFrameIndexEntry *frame = *place;
+    BindingsFrameNode **way[32u / BINDINGS_FRAME_NODE_BITS + 1u];
+    uint32_t depth = 0u;
+    way[0] = &index->root;
+    for (BindingsFrameNode *node; (node = *way[depth])->shift;)
+        way[++depth] = &node->child[bindings_frame_node_place(node, handle)].node;
+    *place = NULL;
+    for (;; depth--) {
+        BindingsFrameNode *node = *way[depth];
+        node->present &= (uint16_t)~(1u << bindings_frame_node_place(node, handle));
+        if (!node->present) {
+            if (depth > 0u) {
+                *way[depth] = NULL;
+                bindings_frame_node_free(node);
+                continue;
+            }
+        } else if (node->shift && !(node->present & (node->present - 1u))) {
+            *way[depth] = node->child[__builtin_ctz(node->present)].node;
+            bindings_frame_node_free(node);
         }
+        return frame;
     }
-    index->handle_table[hole] = NULL;
 }
 
-/* Point the table at `entry` for its handle after the entry moved. */
-static void bindings_frame_table_relink(
-        BindingsFrameIndex *index, BindingsFrameIndexEntry *entry) {
-    uint32_t handle = cetta_frame_handle(entry->epoch);
-    uint32_t mask = index->handle_table_mask;
-    uint32_t slot = bindings_frame_table_home(index, handle);
-    while (index->handle_table[slot] &&
-           cetta_frame_handle(index->handle_table[slot]->epoch) != handle)
-        slot = (slot + 1u) & mask;
-    if (index->handle_table[slot])
-        index->handle_table[slot] = entry;
+static const BindingsFrameIndexEntry *bindings_frame_node_from(
+        const BindingsFrameNode *node, uint64_t handle) {
+    const uint64_t first = (uint64_t)node->prefix
+        << (node->shift + BINDINGS_FRAME_NODE_BITS);
+    uint32_t left = node->present;
+    if (handle > first) {
+        const uint64_t place = (handle - first) >> node->shift;
+        left = place < BINDINGS_FRAME_NODE_WIDTH ? left >> place << place : 0u;
+    }
+    if (!node->shift)
+        return left ? node->child[__builtin_ctz(left)].frame : NULL;
+    for (; left; left &= left - 1u) {
+        const BindingsFrameIndexEntry *frame = bindings_frame_node_from(
+            node->child[__builtin_ctz(left)].node, handle);
+        if (frame)
+            return frame;
+    }
+    return NULL;
+}
+
+const BindingsFrameIndexEntry *bindings_frame_index_from(
+        const BindingsFrameIndex *index, uint32_t handle) {
+    return index && index->len ? bindings_frame_node_from(index->root, handle) : NULL;
+}
+
+bool bindings_frame_index_owns_shared(
+        const BindingsFrameIndex *index, const BindingsFrameIndexEntry *frame) {
+    const uint32_t handle = cetta_frame_handle(frame->epoch);
+    const BindingsFrameNode *node = index->root;
+    while (node && atomic_load_explicit(
+                       &node->references, memory_order_acquire) == 1u) {
+        BindingsFrameChild child = node->child[bindings_frame_node_place(node, handle)];
+        if (!node->shift)
+            return child.frame == frame && atomic_load_explicit(
+                &frame->references, memory_order_acquire) == 1u;
+        node = child.node;
+    }
+    return false;
+}
+
+BindingsFrameIndexEntry *bindings_frame_index_own_frame(
+        Bindings *bindings, CettaFrameIdentity epoch) {
+    const BindingsFrameIndexEntry *known = bindings
+        ? bindings_frame_index_find_frame(bindings->frame_index, epoch) : NULL;
+    if (!known || !bindings_frame_index_detach(bindings))
+        return NULL;
+    BindingsFrameIndex *index = bindings->frame_index;
+    if (atomic_load_explicit(&index->exclusive, memory_order_relaxed) ||
+        atomic_load_explicit(&index->owned, memory_order_relaxed) == known)
+        return (BindingsFrameIndexEntry *)known;
+    BindingsFrameIndexEntry **place =
+        bindings_frame_tree_place(index, cetta_frame_handle(epoch));
+    if (!place)
+        return NULL;
+    if (atomic_load_explicit(&(*place)->references, memory_order_acquire) != 1u) {
+        BindingsFrameIndexEntry *copy = bindings_frame_alloc();
+        if (!copy)
+            return NULL;
+        bindings_frame_index_entry_hold(copy, *place);
+        atomic_init(&copy->references, 1u);
+        bindings_frame_release(*place);
+        *place = copy;
+    }
+    atomic_store_explicit(&index->owned, *place, memory_order_relaxed);
+    return *place;
 }
 
 static bool bindings_frame_index_spare_reserve(
@@ -549,96 +793,84 @@ static bool bindings_frame_index_spare_reserve(
         return false;
     /* Spares only save work, so this request may be refused: a rollback
      * that removes a frame needs no memory. */
-    BindingsFrameIndexEntry *spares = realloc(index->spares, (size_t)cap * sizeof(*spares));
+    BindingsFrameIndexEntry **spares = realloc(index->spares, (size_t)cap * sizeof(*spares));
     if (!spares) return false;
     index->spares = spares;
     index->spare_cap = cap;
     return true;
 }
 
-static bool bindings_frame_index_recycle_entry(
-        BindingsFrameIndex *index, BindingsFrameIndexEntry *entry) {
-    if (!index || !entry || !entry->storage_references ||
-        index->bound_value_count < entry->bound_value_count)
+/* Take a frame that is there out of the directory of this image alone. */
+static bool bindings_frame_index_remove(
+        BindingsFrameIndex *index, uint32_t handle) {
+    const BindingsFrameIndexEntry *known = bindings_frame_index_find_handle(index, handle);
+    if (!known || !known->storage_references ||
+        index->bound_value_count < known->bound_value_count)
         return false;
-    uint32_t handle = cetta_frame_handle(entry->epoch);
-    if (bindings_frame_table_lookup(index, handle) != entry)
+    BindingsFrameIndexEntry *entry = bindings_frame_tree_take(index, handle);
+    if (!entry)
         return false;
-    bindings_frame_table_remove(index, handle);
+    atomic_store_explicit(&index->owned, NULL, memory_order_relaxed);
+    index->len--;
     index->bound_value_count -= entry->bound_value_count;
     index->private_value_count -= entry->private_value_count;
     if (__builtin_expect(entry->list_carrier_value_count != 0u, 0)) {
         assert(index->list_carrier_value_count >= entry->list_carrier_value_count);
         index->list_carrier_value_count -= entry->list_carrier_value_count;
-        entry->list_carrier_value_count = 0u;
     }
-    entry->bound_value_count = 0u;
-    entry->private_value_count = 0u;
-    uint32_t references = atomic_load_explicit(
-        entry->storage_references, memory_order_acquire);
     /* Keep up to 16 uniquely owned spares directly on the index so tight
      * push/pop loops (including prepared-schema frames) avoid atomic
-     * refcount churn; overflow slabs and released indices return to the
-     * O(1) size-classed thread pool. */
+     * refcount churn; the others go to the O(1) thread pool. */
     bool keep_in_index_spares =
-        references == 1u &&
-        (g_frame_storage_pool.scope_depth == 0u ||
-         index->spare_len < 16u);
+        atomic_load_explicit(&entry->references, memory_order_acquire) == 1u &&
+        atomic_load_explicit(entry->storage_references, memory_order_acquire) == 1u &&
+        index->spare_len < 16u;
     if (!keep_in_index_spares || !bindings_frame_index_spare_reserve(
             index, index->spare_len + 1u)) {
-        bindings_frame_index_entry_free(entry);
+        bindings_frame_release(entry);
         return true;
     }
     if (entry->owns_identity)
         cetta_frame_identity_release(entry->epoch);
     entry->owns_identity = false;
     entry->epoch = CETTA_FRAME_IDENTITY_NONE;
-    entry->activation_write_boundary = 0u;
-    entry->has_activation_write_boundary = false;
-    entry->schema_complete = false;
-    entry->rhs_escaped = false;
-    entry->lasting = false;
-    index->spares[index->spare_len++] = *entry;
-    memset(entry, 0, sizeof(*entry));
+    index->spares[index->spare_len++] = entry;
     return true;
 }
 
-static bool bindings_frame_index_initialize_entry(
-        BindingsFrameIndex *index, BindingsFrameIndexEntry *entry,
+static BindingsFrameIndexEntry *bindings_frame_index_new_frame(
+        BindingsFrameIndex *index,
         const VarId *source_ids, uint32_t source_len,
         CettaFrameIdentity epoch, BindingsFrameSchema *prepared_schema,
         bool store_empty) {
-    if (!index || !entry || !source_ids || source_len == 0u || cetta_frame_identity_is_none(epoch))
-        return false;
-    BindingsFrameIndexEntry storage = {0};
+    if (!index || !source_ids || source_len == 0u || cetta_frame_identity_is_none(epoch))
+        return NULL;
+    BindingsFrameIndexEntry *frame = NULL;
     uint32_t initial = source_len < BINDINGS_DIRECT_FRAME_SLOT_CAP
         ? source_len : BINDINGS_DIRECT_FRAME_SLOT_CAP;
-    uint32_t spare = index->spare_len;
-    while (spare > 0u) {
-        spare--;
-        if (index->spares[spare].cap < initial)
+    for (uint32_t spare = index->spare_len; !frame && spare > 0u; spare--) {
+        if (index->spares[spare - 1u]->cap < initial)
             continue;
-        storage = index->spares[spare];
-        index->spare_len--;
-        if (spare < index->spare_len) {
-            index->spares[spare] =
-                index->spares[index->spare_len];
-        }
-        memset(&index->spares[index->spare_len], 0,
-               sizeof(*index->spares));
+        frame = index->spares[spare - 1u];
+        index->spares[spare - 1u] = index->spares[--index->spare_len];
         cetta_runtime_stats_inc(
             CETTA_RUNTIME_COUNTER_BINDINGS_FRAME_STORAGE_REUSE);
-        break;
     }
-    if (!storage.storage_references) {
+    if (!frame) {
+        frame = bindings_frame_alloc();
+        if (!frame)
+            return NULL;
         bool reused_from_pool = false;
         BindingsFrameStorage *slab =
             bindings_frame_storage_alloc(initial, &reused_from_pool);
-        if (!slab) return false;
-        storage.storage_references = &slab->references;
-        storage.values = bindings_frame_storage_values(slab);
-        storage.write_version = bindings_frame_storage_versions(slab);
-        storage.cap = slab->cap;
+        if (!slab) {
+            bindings_frame_release(frame);
+            return NULL;
+        }
+        frame->storage_references = &slab->references;
+        frame->values = bindings_frame_storage_values(slab);
+        frame->write_version = bindings_frame_storage_versions(slab);
+        frame->cap = slab->cap;
         bindings_frame_storage_account(
             bindings_frame_storage_bytes(slab->cap), 0u);
         cetta_runtime_stats_inc(reused_from_pool
@@ -646,47 +878,46 @@ static bool bindings_frame_index_initialize_entry(
             : CETTA_RUNTIME_COUNTER_BINDINGS_FRAME_STORAGE_ALLOC);
     }
     if (prepared_schema) {
-        if (storage.schema != prepared_schema) {
+        if (frame->schema != prepared_schema) {
             bindings_frame_schema_retain(prepared_schema);
-            if (storage.schema)
-                bindings_frame_schema_release(storage.schema);
-            storage.schema = prepared_schema;
+            if (frame->schema)
+                bindings_frame_schema_release(frame->schema);
+            frame->schema = prepared_schema;
         }
     } else {
-        if (!storage.schema || storage.schema->cap < source_len ||
-            atomic_load_explicit(&storage.schema->references, memory_order_acquire) != 1u) {
-            bindings_frame_schema_release(storage.schema);
-            storage.schema = bindings_frame_schema_alloc(source_len);
+        if (!frame->schema || frame->schema->cap < source_len ||
+            atomic_load_explicit(&frame->schema->references, memory_order_acquire) != 1u) {
+            bindings_frame_schema_release(frame->schema);
+            frame->schema = bindings_frame_schema_alloc(source_len);
         } else {
             /* A recycled inventory still presents its last activation's
-             * variables; the new activation starts with none. */
-            for (uint32_t slot = 0u; slot < source_len; slot++)
-                storage.schema->spellings[slot] = SYMBOL_ID_NONE;
-            memset(storage.schema->name_keys, 0,
-                   (size_t)source_len * sizeof(*storage.schema->name_keys));
+             * variables, and its name keys may point into a retired arena:
+             * the new activation starts with none, also for a slot that it
+             * reaches by growing.  A prepared inventory keeps what its caller
+             * supplied, and a new one starts empty. */
+            for (uint32_t slot = 0u; slot < frame->schema->cap; slot++)
+                frame->schema->spellings[slot] = SYMBOL_ID_NONE;
+            if (frame->schema->cap)
+                memset(frame->schema->name_keys, 0,
+                       (size_t)frame->schema->cap * sizeof(*frame->schema->name_keys));
         }
-        if (!storage.schema) { bindings_frame_index_entry_free(&storage); return false; }
-        memcpy(storage.schema->source_ids, source_ids,
-               (size_t)source_len * sizeof(*storage.schema->source_ids));
-        /* A spare has storage capacity, not the new source's presentation.
-         * Its old name keys may even point into an already retired arena.
-         * Raw inventories learn presentation anew; prepared schemas above
-         * keep the caller-supplied presentation. */
-        for (uint32_t slot = 0u; slot < source_len; slot++)
-            storage.schema->spellings[slot] = SYMBOL_ID_NONE;
-        memset(storage.schema->name_keys, 0,
-               (size_t)source_len * sizeof(*storage.schema->name_keys));
-        bindings_frame_schema_publish(storage.schema, source_len);
+        if (!frame->schema) {
+            bindings_frame_release(frame);
+            return NULL;
+        }
+        memcpy(frame->schema->source_ids, source_ids,
+               (size_t)source_len * sizeof(*frame->schema->source_ids));
+        bindings_frame_schema_publish(frame->schema, source_len);
     }
-    storage.epoch = epoch;
-    storage.owns_identity = cetta_frame_identity_retain(epoch);
-    storage.bound_value_count = 0u;
-    storage.private_value_count = 0u;
-    storage.list_carrier_value_count = 0u;
-    storage.slot_len = source_len;
-    storage.activation_write_boundary = 0u;
-    storage.has_activation_write_boundary = false;
-    storage.schema_complete = false;
+    frame->epoch = epoch;
+    frame->owns_identity = cetta_frame_identity_retain(epoch);
+    frame->bound_value_count = 0u;
+    frame->private_value_count = 0u;
+    frame->list_carrier_value_count = 0u;
+    frame->slot_len = source_len;
+    frame->activation_write_boundary = 0u;
+    frame->has_activation_write_boundary = false;
+    frame->schema_complete = false;
     /* FrameEscapeOccursCheck.openFrame (per-store EscapeClosed invariant):
      * every stored RHS in `bindings` (flat entries and frame slots) registers
      * all of its non-private framed epochs in `bindings->frame_index` via
@@ -699,25 +930,24 @@ static bool bindings_frame_index_initialize_entry(
      *     RHS in this store mentions `epoch` (handle reuse strictly advances
      *     `generation`, any stored mention retains its (handle, gen) in this
      *     index blocking handle reuse, and same-handle collisions are rejected
-     *     at bindings_frame_table_lookup);
+     *     at registration);
      *   - otherwise (unowned, hand-crafted, or prematurely released epoch on a
      *     non-empty store), start conservatively escaped (`true`).
      * A value that was stored for good can mention `epoch` although a rollback
      * took its registration back. `keeps_values` stands for all such values. */
-    storage.rhs_escaped = !(store_empty || storage.owns_identity);
-    storage.lasting = false;
-    if (storage.cap > 0u) {
-        memset(storage.values, 0,
-               (size_t)storage.cap * sizeof(*storage.values));
-        memset(storage.write_version, 0,
-               (size_t)storage.cap * sizeof(*storage.write_version));
+    frame->rhs_escaped = !(store_empty || frame->owns_identity);
+    frame->lasting = false;
+    if (frame->cap > 0u) {
+        memset(frame->values, 0,
+               (size_t)frame->cap * sizeof(*frame->values));
+        memset(frame->write_version, 0,
+               (size_t)frame->cap * sizeof(*frame->write_version));
     }
-    *entry = storage;
-    return true;
+    return frame;
 }
 
 static BindingsFrameIndex *bindings_frame_index_alloc(void) {
-    BindingsFrameIndex *index = cetta_malloc(sizeof(*index));
+    BindingsFrameIndex *index = bindings_kept_take(BINDINGS_KEPT_INDEX);
     if (!index) return NULL;
     atomic_init(&index->references, 1u);
     index->schema_revision = 1u;
@@ -727,12 +957,10 @@ static BindingsFrameIndex *bindings_frame_index_alloc(void) {
     index->private_value_count = 0u;
     index->list_carrier_value_count = 0u;
     index->max_schema_len = 0u;
-    index->frames = NULL;
+    atomic_init(&index->exclusive, true);
+    atomic_init(&index->owned, NULL);
+    index->root = NULL;
     index->len = 0u;
-    index->cap = 0u;
-    index->handle_table = NULL;
-    index->handle_table_mask = 0u;
-    index->handle_table_shift = 32u;
     index->spares = NULL;
     index->spare_len = 0u;
     index->spare_cap = 0u;
@@ -757,31 +985,26 @@ void bindings_frame_index_release(BindingsFrameIndex *index) {
     assert(previous > 0u);
     if (previous != 1u)
         return;
-    for (uint32_t i = 0u; i < index->len; i++)
-        bindings_frame_index_entry_free(&index->frames[i]);
+    bindings_frame_node_release(index->root);
     for (uint32_t i = 0u; i < index->spare_len; i++)
-        bindings_frame_index_entry_free(&index->spares[i]);
-    free(index->frames);
-    free(index->handle_table);
+        bindings_frame_release(index->spares[i]);
     free(index->spares);
-    free(index);
+    bindings_kept_give(BINDINGS_KEPT_INDEX, index);
 }
 
 bool bindings_frame_index_grow_slots(Bindings *bindings,
         CettaFrameIdentity identity, uint32_t needed) {
-    const BindingsFrameIndexEntry *known = bindings_frame_index_find_frame_const(
+    const BindingsFrameIndexEntry *known = bindings_frame_index_find_frame(
         bindings->frame_index, identity);
     if (!known || !known->schema->source_ids_contiguous ||
         !var_id_eq(known->schema->source_first_id, var_id_from_base(1u)))
         return false;
     if (needed <= known->slot_len)
         return true;
-    if (bindings->frame_index->schema_revision == UINT64_MAX ||
-        !bindings_frame_index_detach(bindings))
-        return false;
-    BindingsFrameIndexEntry *frame = bindings_frame_index_find_frame(
-        bindings->frame_index, identity);
-    if (!bindings_frame_index_entry_detach(frame))
+    BindingsFrameIndexEntry *frame =
+        bindings->frame_index->schema_revision == UINT64_MAX ? NULL
+            : bindings_frame_index_own(bindings, known);
+    if (!frame || !bindings_frame_index_entry_detach(frame))
         return false;
     uint32_t initialized = needed < frame->cap ? needed : frame->cap;
     if (initialized > frame->slot_len) {
@@ -820,12 +1043,11 @@ static bool bindings_frame_index_contains_sources(
     return source_slot == source_len;
 }
 
+/* Another directory object with the same frames. */
 static BindingsFrameIndex *bindings_frame_index_clone(
-        const BindingsFrameIndex *source) {
+        BindingsFrameIndex *source) {
     BindingsFrameIndex *copy = bindings_frame_index_alloc();
     if (!copy) return NULL;
-    if (!source)
-        return copy;
     copy->schema_revision = source->schema_revision;
     copy->write_clock = source->write_clock;
     copy->displaced = source->displaced;
@@ -835,22 +1057,14 @@ static BindingsFrameIndex *bindings_frame_index_clone(
     copy->max_schema_len = source->max_schema_len;
     copy->keeps_values = source->keeps_values;
     copy->replaces = source->replaces;
-    if (source->len > 0u) {
-        copy->frames = cetta_malloc(
-            (size_t)source->len * sizeof(*copy->frames));
-        if (!copy->frames) { bindings_frame_index_release(copy); return NULL; }
-        memset(copy->frames, 0,
-               (size_t)source->len * sizeof(*copy->frames));
-        copy->cap = source->len;
-    }
-    for (uint32_t i = 0u; i < source->len; i++) {
-        BindingsFrameIndexEntry *to = &copy->frames[i];
-        *to = source->frames[i];
-        bindings_frame_index_entry_retain(to);
-        copy->len++;
-    }
-    if (!bindings_frame_table_reserve(copy, copy->len)) {
-        bindings_frame_index_release(copy); return NULL;
+    copy->len = source->len;
+    copy->root = source->root;
+    if (copy->root) {
+        atomic_fetch_add_explicit(&copy->root->references, 1u, memory_order_relaxed);
+        /* Before the source loses a holder, which can make it writable. */
+        atomic_store_explicit(&copy->exclusive, false, memory_order_relaxed);
+        atomic_store_explicit(&source->exclusive, false, memory_order_relaxed);
+        atomic_store_explicit(&source->owned, NULL, memory_order_relaxed);
     }
     return copy;
 }
@@ -884,19 +1098,19 @@ bool bindings_frame_index_ensure_presentation_slot(
         !cetta_frame_identity_eq(ref.identity, var_epoch_suffix(id))) {
         return false;
     }
-    BindingsFrameIndexEntry *frame = bindings_frame_index_find_ref(
+    const BindingsFrameIndexEntry *known = bindings_frame_index_find_ref(
         bindings->frame_index, ref);
-    if (!frame)
+    if (!known)
         return false;
-    if (bindings_frame_slot_presents(frame, slot, id, spelling, name_key))
+    if (bindings_frame_slot_presents(known, slot, id, spelling, name_key))
         return true;
-    if (slot >= frame->slot_len ||
-        !var_id_eq(bindings_frame_slot_source_id(frame, slot), var_source_id(id))) {
+    if (slot >= known->slot_len ||
+        !var_id_eq(bindings_frame_slot_source_id(known, slot), var_source_id(id))) {
         return false;
     }
-    SymbolId existing_spelling = slot < frame->schema->cap
-        ? frame->schema->spellings[slot] : SYMBOL_ID_NONE;
-    Atom *existing_key = bindings_frame_slot_name_key(frame, slot);
+    SymbolId existing_spelling = slot < known->schema->cap
+        ? known->schema->spellings[slot] : SYMBOL_ID_NONE;
+    Atom *existing_key = bindings_frame_slot_name_key(known, slot);
     if (existing_key && name_key &&
         !atom_eq(existing_key, name_key)) {
         return false;
@@ -909,11 +1123,8 @@ bool bindings_frame_index_ensure_presentation_slot(
     bool needs_key = name_key && !existing_key;
     if (!needs_spelling && !needs_key)
         return true;
-    if (!bindings_frame_index_detach(bindings))
-        return false;
-    frame = bindings_frame_index_find_ref(bindings->frame_index, ref);
-    if (!frame || slot >= frame->slot_len ||
-        !var_id_eq(bindings_frame_slot_source_id(frame, slot), var_source_id(id)))
+    BindingsFrameIndexEntry *frame = bindings_frame_index_own_frame(bindings, ref.identity);
+    if (!frame)
         return false;
     BindingsFrameSchema *schema = frame->schema;
     /* Presentation is private while this schema is exclusively owned. Grow
@@ -1026,30 +1237,23 @@ bool bindings_frame_index_replace_slot_value(
 }
 
 bool bindings_frame_index_write_resolved_slot(
-        Bindings *bindings, BindingsFrameIndexEntry *frame, uint32_t slot,
+        Bindings *bindings, const BindingsFrameIndexEntry *resolved, uint32_t slot,
         BindingValue value, uint64_t *version_out,
         bool *authority_moved_out) {
     if (version_out)
         *version_out = 0u;
     if (authority_moved_out)
         *authority_moved_out = false;
-    if (!bindings || !bindings->frame_index || !frame || slot >= frame->slot_len)
+    if (!bindings || !bindings->frame_index || !resolved || slot >= resolved->slot_len)
         return false;
-    bool directory_shared = atomic_load_explicit(
-        &bindings->frame_index->references, memory_order_acquire) != 1u;
+    BindingsFrameIndexEntry *frame = bindings_frame_index_own(bindings, resolved);
+    if (!frame || slot >= frame->slot_len)
+        return false;
     bool authority_moved =
-        directory_shared ||
+        frame != resolved ||
         atomic_load_explicit(
             frame->storage_references,
             memory_order_acquire) != 1u;
-    if (directory_shared) {
-        BindingsFrameRef ref = {.identity = frame->epoch};
-        if (!bindings_frame_index_detach(bindings))
-            return false;
-        frame = bindings_frame_index_find_ref(bindings->frame_index, ref);
-        if (!frame || slot >= frame->slot_len)
-            return false;
-    }
     /* An unshared slab has nothing to detach. */
     if (authority_moved && !bindings_frame_index_entry_detach(frame))
         return false;
@@ -1071,7 +1275,7 @@ bool bindings_frame_index_write_slot_ref(
         Bindings *bindings, BindingsFrameRef ref, uint32_t slot,
         BindingValue value, uint64_t *version_out,
         bool *authority_moved_out) {
-    BindingsFrameIndexEntry *frame = bindings
+    const BindingsFrameIndexEntry *frame = bindings
         ? bindings_frame_index_find_ref(bindings->frame_index, ref) : NULL;
     return bindings_frame_index_write_resolved_slot(
         bindings, frame, slot, value, version_out, authority_moved_out);
@@ -1079,12 +1283,8 @@ bool bindings_frame_index_write_slot_ref(
 
 BindingsFrameIndexEntry *bindings_frame_index_detach_entry_ref(
         Bindings *bindings, BindingsFrameRef ref) {
-    if (!bindings || !bindings->frame_index ||
-        !bindings_frame_ref_is_valid(ref) ||
-        !bindings_frame_index_detach(bindings))
-        return NULL;
     BindingsFrameIndexEntry *frame =
-        bindings_frame_index_find_ref(bindings->frame_index, ref);
+        bindings_frame_index_own_frame(bindings, ref.identity);
     return frame && bindings_frame_index_entry_detach(frame) ? frame : NULL;
 }
 
@@ -1104,13 +1304,9 @@ static bool bindings_frame_index_write_slot(
         Bindings *bindings, CettaFrameIdentity epoch, uint32_t slot,
         BindingValue value, uint64_t *version_out,
         bool *authority_moved_out) {
-    BindingsFrameIndexEntry *frame = bindings && bindings->frame_index
-        ? bindings_frame_index_find_frame(bindings->frame_index, epoch)
-        : NULL;
-    BindingsFrameRef ref = bindings_frame_ref_from_entry(
-        bindings ? bindings->frame_index : NULL, frame);
     return bindings_frame_index_write_slot_ref(
-        bindings, ref, slot, value, version_out, authority_moved_out);
+        bindings, (BindingsFrameRef){.identity = epoch}, slot, value,
+        version_out, authority_moved_out);
 }
 
 bool bindings_frame_index_record(
@@ -1126,13 +1322,8 @@ bool bindings_frame_index_record(
 
 bool bindings_frame_index_mark_activation_boundary_ref(
         Bindings *bindings, BindingsFrameRef ref, uint64_t boundary) {
-    if (!bindings || !bindings->frame_index ||
-        !bindings_frame_ref_is_valid(ref) ||
-        !bindings_frame_index_detach(bindings)) {
-        return false;
-    }
-    BindingsFrameIndexEntry *frame = bindings_frame_index_find_ref(
-        bindings->frame_index, ref);
+    BindingsFrameIndexEntry *frame =
+        bindings_frame_index_own_frame(bindings, ref.identity);
     if (!frame)
         return false;
     frame->activation_write_boundary = boundary;
@@ -1165,26 +1356,31 @@ bool bindings_frame_index_register_kind(
         return true;
     cetta_runtime_stats_inc(
         CETTA_RUNTIME_COUNTER_BINDINGS_FRAME_REGISTRATION);
-    const BindingsFrameIndexEntry *known_frame = registration_change_proved
-        ? NULL
-        : bindings_frame_index_find_frame_const(
-              bindings->frame_index, epoch);
-    if (((prepared_schema && known_frame && known_frame->schema == prepared_schema) ||
+    const BindingsFrameIndexEntry *known_frame = bindings->frame_index
+        ? bindings_frame_index_find_handle(
+              bindings->frame_index, cetta_frame_handle(epoch))
+        : NULL;
+    /* The handle of an activation that has ended, while its frame is here. */
+    if (known_frame && !cetta_frame_identity_eq(known_frame->epoch, epoch))
+        return false;
+    if (known_frame && !registration_change_proved &&
+        ((prepared_schema && known_frame->schema == prepared_schema) ||
          bindings_frame_index_contains_sources(known_frame, source_ids, source_len)) &&
         (!schema_complete || known_frame->schema_complete)) {
         cetta_runtime_stats_inc(
             CETTA_RUNTIME_COUNTER_BINDINGS_FRAME_REGISTRATION_KNOWN);
-        if (ref_out) {
-            *ref_out = bindings_frame_ref_from_entry(
-                bindings->frame_index, known_frame);
-        }
+        if (ref_out)
+            *ref_out = (BindingsFrameRef){.identity = epoch};
         return true;
     }
     if (!bindings_frame_index_detach(bindings))
         return false;
     BindingsFrameIndex *index = bindings->frame_index;
-    BindingsFrameIndexEntry *existing = bindings_frame_index_find_frame(index, epoch);
-    if (existing) {
+    if (known_frame) {
+        BindingsFrameIndexEntry *existing =
+            bindings_frame_index_own_frame(bindings, epoch);
+        if (!existing)
+            return false;
         if ((existing->schema_complete || existing->slot_len > existing->schema->len) &&
             !bindings_frame_index_contains_sources(
                 existing, source_ids, source_len)) {
@@ -1200,7 +1396,7 @@ bool bindings_frame_index_register_kind(
             cetta_runtime_stats_inc(
                 CETTA_RUNTIME_COUNTER_BINDINGS_FRAME_REGISTRATION_KNOWN);
             if (ref_out)
-                *ref_out = bindings_frame_ref_from_entry(index, existing);
+                *ref_out = (BindingsFrameRef){.identity = epoch};
             return true;
         }
         uint32_t old_slot = 0u;
@@ -1226,7 +1422,7 @@ bool bindings_frame_index_register_kind(
             cetta_runtime_stats_inc(
                 CETTA_RUNTIME_COUNTER_BINDINGS_FRAME_REGISTRATION_KNOWN);
             if (ref_out)
-                *ref_out = bindings_frame_ref_from_entry(index, existing);
+                *ref_out = (BindingsFrameRef){.identity = epoch};
             return true;
         }
 
@@ -1334,38 +1530,25 @@ bool bindings_frame_index_register_kind(
         cetta_runtime_stats_inc(
             CETTA_RUNTIME_COUNTER_BINDINGS_FRAME_REGISTRATION_EXTENDED);
         if (ref_out)
-            *ref_out = bindings_frame_ref_from_entry(index, existing);
+            *ref_out = (BindingsFrameRef){.identity = epoch};
         return true;
     }
-    uint32_t handle = cetta_frame_handle(epoch);
-    if (bindings_frame_table_lookup(index, handle) ||
-        index->schema_revision == UINT64_MAX ||
-        !bindings_frame_table_reserve(index, index->len + 1u))
+    if (index->schema_revision == UINT64_MAX || index->len == UINT32_MAX)
         return false;
-    if (index->len == index->cap) {
-        uint32_t capacity = index->cap ? index->cap * 2u : 8u;
-        if (capacity < index->cap ||
-            (size_t)capacity > SIZE_MAX / sizeof(*index->frames))
-            return false;
-        BindingsFrameIndexEntry *frames = cetta_realloc(index->frames,
-            (size_t)capacity * sizeof(*index->frames));
-        if (!frames) return false;
-        index->frames = frames;
-        index->cap = capacity;
-        bindings_frame_table_relocate(index);
-    }
-    BindingsFrameIndexEntry *frame = &index->frames[index->len];
-    memset(frame, 0, sizeof(*frame));
-    bool store_empty = bindings->len == 0u && index->bound_value_count == 0u;
-    if (!bindings_frame_index_initialize_entry(
-            index, frame, source_ids, source_len, epoch, prepared_schema,
-            store_empty))
+    BindingsFrameIndexEntry *frame = bindings_frame_index_new_frame(
+        index, source_ids, source_len, epoch, prepared_schema,
+        bindings->len == 0u && index->bound_value_count == 0u);
+    if (!frame)
         return false;
     frame->schema_complete = schema_complete;
+    if (!bindings_frame_tree_insert(index, frame)) {
+        bindings_frame_release(frame);
+        return false;
+    }
     if (index->max_schema_len < frame->schema->len)
         index->max_schema_len = frame->schema->len;
+    atomic_store_explicit(&index->owned, frame, memory_order_relaxed);
     index->len++;
-    bindings_frame_table_insert(index, frame);
     index->schema_revision++;
     cetta_runtime_stats_update_max(
         CETTA_RUNTIME_COUNTER_BINDINGS_FRAME_COUNT_PEAK,
@@ -1373,7 +1556,7 @@ bool bindings_frame_index_register_kind(
     cetta_runtime_stats_inc(
         CETTA_RUNTIME_COUNTER_BINDINGS_FRAME_REGISTRATION_NEW);
     if (ref_out)
-        *ref_out = bindings_frame_ref_from_entry(index, frame);
+        *ref_out = (BindingsFrameRef){.identity = epoch};
     return true;
 }
 
@@ -1401,8 +1584,8 @@ static bool bindings_frame_index_merge_lineage(
         destination->frame_index->write_clock = source_clock;
     if (!new_frame)
         return true;
-    BindingsFrameIndexEntry *target = bindings_frame_index_find_frame(
-        destination->frame_index, source->epoch);
+    BindingsFrameIndexEntry *target =
+        bindings_frame_index_own_frame(destination, source->epoch);
     if (!target || !bindings_frame_index_entry_detach(target))
         return false;
     target->rhs_escaped = source->rhs_escaped;
@@ -1465,10 +1648,8 @@ bool bindings_frame_index_merge_schemas(
         return false;
     if (!source->frame_index || source->frame_index->len == 0u)
         return true;
-    for (uint32_t i = 0u; i < source->frame_index->len; i++) {
-        const BindingsFrameIndexEntry *frame =
-            &source->frame_index->frames[i];
-        bool new_frame = !bindings_frame_index_find_frame_const(
+    BINDINGS_EACH_FRAME(frame, source->frame_index) {
+        bool new_frame = !bindings_frame_index_find_frame(
             destination->frame_index, frame->epoch);
         if (!bindings_frame_index_register_kind(
                 destination, frame->schema->source_ids, frame->schema->len,
@@ -1529,7 +1710,7 @@ bool bindings_builder_register_frame_kind(
         }
     }
     const BindingsFrameIndexEntry *known =
-        bindings_frame_index_find_frame_const(
+        bindings_frame_index_find_frame(
             builder->current.frame_index, epoch);
     bool changes = source_len > 0u &&
         !((((prepared_schema && known &&
@@ -1648,7 +1829,7 @@ bool bindings_builder_register_contextual_frame(
 static bool bindings_builder_merge_frame_by_growth(
         BindingsBuilder *builder, const BindingsFrameIndexEntry *frame) {
     const BindingsFrameIndexEntry *known =
-        bindings_frame_index_find_frame_const(
+        bindings_frame_index_find_frame(
             builder->current.frame_index, frame->epoch);
     /* Only the fixed-inventory refusal is answered by growth. */
     if (!known || !known->schema->source_ids_contiguous ||
@@ -1712,12 +1893,9 @@ bool bindings_builder_merge_frame_schemas(
     if (!builder || !source)
         return false;
     if (source->frame_index) {
-        for (uint32_t index = 0u;
-             index < source->frame_index->len; index++) {
-            const BindingsFrameIndexEntry *frame =
-                &source->frame_index->frames[index];
+        BINDINGS_EACH_FRAME(frame, source->frame_index) {
             const BindingsFrameIndexEntry *existing =
-                bindings_frame_index_find_frame_const(
+                bindings_frame_index_find_frame(
                     builder->current.frame_index, frame->epoch);
             uint32_t needed = 0u;
             if (bindings_frame_merge_slot_extent(existing, frame, &needed)) {
@@ -1790,7 +1968,7 @@ Atom *bindings_builder_new_variable(BindingsBuilder *builder, Arena *arena,
                                     CettaFrameIdentity identity) {
     if (!builder || !arena || cetta_frame_identity_is_none(identity))
         return NULL;
-    const BindingsFrameIndexEntry *frame = bindings_frame_index_find_frame_const(
+    const BindingsFrameIndexEntry *frame = bindings_frame_index_find_frame(
         builder->current.frame_index, identity);
     if (frame && (!frame->schema->source_ids_contiguous ||
                   !var_id_eq(frame->schema->source_first_id, var_id_from_base(1u))))
@@ -1903,7 +2081,7 @@ bool bindings_builder_restore_frame_values(
             continue;
         }
         if (!frame || !cetta_frame_identity_eq(frame->epoch, undo->frame_ref.identity)) {
-            frame = bindings_frame_index_find_ref(index, undo->frame_ref);
+            frame = bindings_frame_index_own_frame(&bb->current, undo->frame_ref.identity);
             if (!frame || !bindings_frame_index_entry_detach(frame))
                 return false;
         }
@@ -1938,24 +2116,18 @@ static bool bindings_builder_restore_frame_registration_count(
         if (!bindings_frame_index_detach(&bb->current))
             return false;
         BindingsFrameIndex *index = bb->current.frame_index;
-        BindingsFrameIndexEntry *frame = bindings_frame_index_find_frame(index, undo->epoch);
-        if (!frame) {
+        if (!bindings_frame_index_find_frame(index, undo->epoch)) {
             /* A registration that failed before making its frame left
              * nothing to remove. */
             if (undo->frame_existed)
                 return false;
         } else if (!undo->frame_existed) {
-            uint32_t position = (uint32_t)(frame - index->frames);
-            if (!bindings_frame_index_recycle_entry(index, frame))
+            if (!bindings_frame_index_remove(index, cetta_frame_handle(undo->epoch)))
                 return false;
-            index->len--;
-            if (position < index->len) {
-                *frame = index->frames[index->len];
-                bindings_frame_table_relink(index, frame);
-            }
-            memset(&index->frames[index->len], 0, sizeof(*index->frames));
         } else {
-            if (!undo->previous_schema ||
+            BindingsFrameIndexEntry *frame =
+                bindings_frame_index_own_frame(&bb->current, undo->epoch);
+            if (!undo->previous_schema || !frame ||
                 !bindings_frame_index_entry_detach(frame)) {
                 return false;
             }

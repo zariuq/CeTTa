@@ -1,0 +1,21 @@
+!(import! &self "../lib/checker_session.metta")
+!(import! &self "../native/tcalc/words/source.metta")
+
+(= (words:main $args)
+   (case $args
+     (((cons $parser (cons $input (cons $output ())))
+       (let* (($path (str:concat $parser ""))
+              ($p (checker:stored-parser $path "tcalc/RegionWords.module" "Program" "Kernel")))
+         (if (== $p none) (words:error (StaleParser $path))
+           (let* (($text (fs:read-text (str:concat $input "")))
+                  ($read (checker:read $p $text 1))
+                  ($_closed (langdef:close-parser $p)))
+             (case $read
+               (((Tree $tree)
+                 (let $program (words:compile $tree)
+                   (case (fs:write (str:concat $output "") $program)
+                     (((Error $op $why) (words:error (WriteFailed $op $why))) ($_done 0)))))
+                ($_bad (words:error (ReadFailed $input $read)))))))))
+      ($_ (words:error "arguments: PARSER SOURCE OUTPUT")))))
+!(let $status (words:main (system:args)) (system:exit $status))
+!(system:exit 3)

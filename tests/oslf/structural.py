@@ -220,7 +220,7 @@ def controls(cmd, folder):
                      pi.replace('P:Proc, rest:HashBag(Proc)', 'P:Name, rest:HashBag(Proc)')]:
         assert mutation != pi
         file.write_text(mutation)
-        assert "refused" in run(cmd, "--ntt", file, ok=False)
+        assert "at byte" in run(cmd, "--ntt", file, ok=False)
     print("Independent extension, reversed equations and missing or malformed law controls passed")
 
 

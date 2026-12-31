@@ -16,6 +16,7 @@
 (= (host:listen $path $backlog) (__cetta_lib_host_io "listen" $path $backlog))
 (= (host:listen-recover $path $backlog) (__cetta_lib_host_io "listen-recover" $path $backlog))
 (= (host:accept $owner) (__cetta_lib_host_io "accept" $owner))
+(= (host:connect $path) (__cetta_lib_host_io "connect" $path))
 (= (host:read $owner $bytes) (__cetta_lib_host_io "read" $owner $bytes))
 (= (host:write $owner $text $offset) (__cetta_lib_host_io "write" $owner $text $offset))
 (= (host:wait $requests $timeout) (__cetta_lib_host_io "wait" $requests $timeout))

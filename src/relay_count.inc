@@ -1,3 +1,11 @@
+static bool relay_space_plain_rows(Space *space, SymbolId head) {
+    const TmSpaceTaint *rows = space_rows_at(space, space_read_token(space));
+    if (!rows || rows->open_all || !space_taint_allows(rows, head)) return false;
+    for (uint8_t i = 0; i < rows->open_count; ++i)
+        if (rows->open_heads[i] == head) return false;
+    return true;
+}
+
 /* A count observer does not request the witnesses of a join. Use the
  * engine's grouped path implementation only when the answer template is
  * a bound column and every possible row of those relations is rigid.
@@ -356,8 +364,9 @@ static bool relay_collect_values(TmMachine *m, TmBranch *b, TmContinuation *fram
         if (relay_pure_debug())
             fprintf(stderr, "relay-pure: collected %llu of a match\n",
                     (unsigned long long)(c.answers->len - before));
-        if (c.slot) relay_pure_note_reads(m, b, c.slot->symbols, c.slot->symbol_len);
-        return true;
+        if (!c.slot) return true;
+        relay_pure_note_reads(m, b, c.slot->symbols, c.slot->symbol_len);
+        return relay_pure_note_questions(m, b);
     }
     answer_bank_truncate(c.answers, before);
     if (c.stopped || tm_capacity_failed()) {

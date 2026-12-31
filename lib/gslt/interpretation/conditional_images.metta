@@ -33,6 +33,13 @@
 (= (classes:assumptions $map (LCons $goal $rest))
    (LCons (classes:condition $map $goal) (classes:assumptions $map $rest)))
 
+; A private witness belongs to one member of an each premise. A rigid
+; instance of the whole rule cannot supply it as a closed assumption.
+(= (classes:without-private $term)
+   (if (== (get-metatype $term) Expression)
+       (gslt:all-fields classes:without-private (gslt:tuple-list $term))
+       (not (classes:private $term))))
+
 (= (classes:boundary $map $rule $direction $profile)
    (let* (((Operands $assumptions $type $left $right) (classes:operands rigid $rule))
           ($given (classes:assumptions $map (gslt:receipt-fields premises $assumptions)))
@@ -40,8 +47,10 @@
           ($after (gslt:stage-written-term $map $right))
           ($judgment (prove (gslt:stage-sort $map $type) $before $direction $after)))
      (case (gslt:bad-in ($given $judgment))
-       ((none (gslt:normalize-equation-term
-                (obligation (gslt:tagged premises $given) $judgment) 0 $profile))
+       ((none (if (gslt:all-fields classes:without-private $given)
+                  (gslt:normalize-equation-term
+                    (obligation (gslt:tagged premises $given) $judgment) 0 $profile)
+                  (gslt:bad "the image arguments need a closed substitution" $given)))
         ((some $bad) $bad)))))
 
 ; The endpoint, formal names and ordered premises come from the

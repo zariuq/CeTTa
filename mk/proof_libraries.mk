@@ -21,7 +21,7 @@ CHECK_MM0_LIBRARY = "$(abspath $(BIN))" --no-results --lang petta tools/check_mm
 
 PROOF_LIBRARY_TESTS := test-tcalc-libraries test-tcalc-hol-proofs test-tcalc-megalodon-library test-tcalc-hol-library test-tcalc-mm0-library
 .PHONY: $(PROOF_LIBRARY_TESTS)
-test-tcalc-megalodon-library: $(PROOF_CHECKER_DIR)/megalodon.tcalc $(PROOF_CHECKER_DIR)/megalodon.parser
+test-tcalc-megalodon-library: $(call file_checker,megalodon) $(PROOF_CHECKER_DIR)/megalodon.parser
 test-tcalc-hol-proofs test-tcalc-hol-library: $(PROOF_CHECKER_DIR)/hol_light.tcalc $(PROOF_CHECKER_DIR)/hol_light.reader
 test-tcalc-mm0-library: $(PROOF_CHECKER_DIR)/mm0.tcalc $(PROOF_CHECKER_DIR)/mm0.parser
 
@@ -37,7 +37,7 @@ test-tcalc-hol-proofs: | $(TCALC_TEST_DIR)
 
 test-tcalc-megalodon-library:
 	@test -n "$(MEGALODON_DOCUMENT)" || { echo "set MEGALODON_DOCUMENT to what megalodon -sexprinfo prints for a document" >&2; exit 2; }
-	$(CHECK_MEGALODON_LIBRARY) --reader parser $(PROOF_CHECKER_DIR)/megalodon.tcalc "$(MEGALODON_DOCUMENT)"
+	$(CHECK_MEGALODON_LIBRARY) --reader parser $(call file_checker,megalodon) "$(MEGALODON_DOCUMENT)"
 
 test-tcalc-mm0-library:
 	@test -n "$(MM0_LIBRARY)" || { echo "set MM0_LIBRARY to an MM0 file with its proofs as text (.mmu)" >&2; exit 2; }

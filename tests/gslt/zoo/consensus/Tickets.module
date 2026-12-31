@@ -1,0 +1,76 @@
+import "Reply.module" as R
+
+-- A validation takes time. Reading stores an outstanding ticket.
+-- A later validation may replace it before the earlier one finishes.
+-- Every publication checks the revision written on the ticket.
+Module Tickets {
+  Theory Jobs() {
+    R.Retain()
+    Terms {
+      Request . who:Voter, answer:Block |- : Msg;
+      Checking . who:Voter, answer:Block, at:Revision |- : Msg;
+    }
+  }
+  Theory Desk() {
+    Jobs()
+    Terms {
+      Vacant . |- : Msg;
+      Ticket . who:Voter, at:Revision |- : Msg;
+    }
+    Rewrites {
+      Begin . w:Voter, b:Block, n:Revision, rest:HashBag(Msg) |-
+        {"Request"(w,b), "Vacant"(), "Head"(n,"Free"()), ...rest}
+        ~> {"Checking"(w,b,n), "Ticket"(w,n), "Head"(n,"Free"()), ...rest};
+      Withdraw . w:Voter, b:Block, m:Revision, n:Revision, rest:HashBag(Msg) |-
+        {"Checking"(w,b,m), "Ticket"(w,n), ...rest} ~> {"Vacant"(), ...rest};
+    }
+  }
+
+  Theory Overlap() {
+    Desk()
+    Rewrites {
+      Replace . w:Voter, b:Block, u:Voter, m:Revision, n:Revision, rest:HashBag(Msg) |-
+        {"Request"(w,b), "Ticket"(u,m), "Head"(n,"Free"()), ...rest}
+        ~> {"Checking"(w,b,n), "Ticket"(w,n), "Head"(n,"Free"()), ...rest};
+    }
+  }
+
+  Theory Named(d: Desk) {
+    d
+    Rewrites {
+      Publish . w:Voter, b:Block, m:Revision, n:Revision, rest:HashBag(Msg) |-
+        {"Checking"(w,b,m), "Ticket"(w,n), "Head"(n,"Free"()), ...rest}
+        ~> {"Sent"(w,b,m,n), "Vacant"(), "Head"(n,"Spent"()), ...rest};
+    }
+  }
+
+  Theory Shared(d: Desk) {
+    d
+    Rewrites {
+      Publish . w:Voter, b:Block, u:Voter, m:Revision, n:Revision, rest:HashBag(Msg) |-
+        {"Checking"(w,b,m), "Ticket"(u,n), "Head"(n,"Free"()), ...rest}
+        ~> {"Sent"(w,b,m,n), "Vacant"(), "Head"(n,"Spent"()), ...rest};
+    }
+  }
+
+  Theory NamedSerial()   { Named(Desk()) }
+  Theory NamedOverlap()  { Named(Overlap()) }
+  Theory SharedSerial()  { Shared(Desk()) }
+  Theory SharedOverlap() { Shared(Overlap()) }
+  -- Return the revision with the work. Another reader owns a different
+  -- observation even when both requests have the same worker name.
+  Theory Carried() {
+    Jobs()
+    Rewrites {
+      Begin . w:Voter, b:Block, n:Revision, rest:HashBag(Msg) |-
+        {"Request"(w,b), "Head"(n,"Free"()), ...rest}
+        ~> {"Checking"(w,b,n), "Head"(n,"Free"()), ...rest};
+      Withdraw . w:Voter, b:Block, m:Revision, n:Revision, r:Right, rest:HashBag(Msg) |-
+        {"Checking"(w,b,m), "Head"(n,r), ...rest} ~> {"Head"(n,r), ...rest};
+      Publish . w:Voter, b:Block, n:Revision, rest:HashBag(Msg) |-
+        {"Checking"(w,b,n), "Head"(n,"Free"()), ...rest}
+        ~> {"Sent"(w,b,n,n), "Head"(n,"Spent"()), ...rest};
+    }
+  }
+  theory NamedSerial()
+}

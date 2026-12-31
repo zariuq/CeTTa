@@ -1,0 +1,3 @@
+(cesta ownership-unit/1
+  (check-unit)
+  (function bad_escape (returns-record ((store) (borrow 0)))))

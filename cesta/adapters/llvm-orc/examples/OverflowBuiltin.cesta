@@ -1,0 +1,4 @@
+(cesta native-c/1 compact-c/2
+  (unit
+    (ownership (check-all))
+    (native "#include <stdint.h>\nuint64_t saturating_add_u64(uint64_t a, uint64_t b) {\n    uint64_t out = 0;\n    if (__builtin_add_overflow(a, b, &out)) return UINT64_MAX;\n    return out;\n}\n")))

@@ -191,6 +191,12 @@
                                 (Return $l $r))))
                      (LCons $compare $tail))))
             ($_ (gslt:bad "a proof premise needs its path observation" $op)))))
+        ((form (LCons (token "once") (LCons $asked LNil)))
+         (let (Watched $question $reader) (watch:question $arities $e $names none $asked)
+           (LCons (OneAnswer $question $reader) $tail)))
+        ((form (LCons (token "collect") (LCons $type (LCons (token $bag) (LCons (token $each) (LCons $asked LNil))))))
+         (let (Watched $question $reader) (watch:question $arities $e $names (some $each) $asked)
+           (LCons (EveryAnswer $question $reader (gslt:binder-form $e (gslt:focus-term $e $type)) $e $bag) $tail)))
         ((form (LCons (token "absent") (LCons (form (LCons (token $j) $args)) LNil)))
          (let (LCons $n LNil) (gslt:str-map-get $arities $j)
            (if (== (gslt:length $args) $n)
@@ -202,6 +208,103 @@
              (gslt:bad "a goal needs a scoped premise" $j)
              (let (Body (Under $call) $next) (gslt:scope-site $arities $e $names $suffix $pending (if (== $layer none) direct True) $p $tail)
                (LCons (if (gslt:first-at $first $j) (FirstCall $call) (Under $call)) $next))))))))
+; `not`, `once` and `collect` watch the same kind of search and differ in
+; what they do with an answer and with the end. `not` is `collect` with a
+; test for the empty bag. It stops at the first answer, since that settles
+; the test. So these three are all: another observer would be one of them.
+;
+; `once` and `collect` ask the judgment with its inputs. An answer is
+; compared with the outputs that the premise writes, under the names around
+; it, and one that does not fit is a failure within the search. The element
+; of a bag is new for every answer.
+(= (watch:question $arities $e $names $each (form (LCons (token $j) $args)))
+   (let* (((LCons $n LNil) (gslt:str-map-get $arities $j))
+          (($inputs $outputs) (gslt:cut $n $args))
+          ($question (gslt:under $names (gslt:step-call (form (LCons (token $j) (gslt:focus-fields $e $inputs))))))
+          ($written (form (LCons (token "values") (gslt:focus-fields $e $outputs))))
+          ($used (gslt:step-tokens $written LNil))
+          ($got (gslt:unused-binder-name "got" $used))
+          ($then (gslt:unused-binder-name "then" $used))
+          ($answer (gslt:binary-form "@apply" (token $got) (gslt:package $names)))
+          ($reader (gslt:binder-form $got (gslt:binder-form $then
+             (gslt:ternary-form "return-values" (gslt:close-names $names $written)
+               (gslt:close-names $names $answer) (token $then))))))
+     (case $each
+       ((none (Watched $question $reader))
+        ((some $x)
+         ; The element has no value when the question is asked.
+         (if (gslt:member $x (gslt:step-tokens (form $inputs) LNil))
+             (Watched (gslt:bad "what collect gathers has to be an output of its judgment" $j) $reader)
+             (let $new (gslt:unused-binder-name "new" $used)
+               (Watched $question (gslt:binder-form $new (gslt:localize (OpeningName $x $new) $reader))))))))))
+; A collection carries its type, which the declaration of the bag's formal has.
+(= (watch:typed $context LNil) LNil)
+(= (watch:typed $context (LCons $call $rest))
+   (LCons (case $call
+            (((form (LCons (token "collect") (LCons (token $bag) $asked)))
+              (let (some $type) (gslt:lookup-type $context (str:char-slice $bag 1 (str:char-length $bag)))
+                (form (LCons (token "collect") (LCons (gslt:type-tree LNil $type) (LCons (token $bag) $asked))))))
+             ((form (LCons (token $word) $inside))
+              (if (gslt:member $word (gslt:tuple-list ("fresh" "with")))
+                  (form (LCons (token $word) (watch:typed $context $inside))) $call))
+             ($_ $call)))
+         (watch:typed $context $rest)))
+(= (watch:goals LNil LNil) LNil)
+(= (watch:goals (LCons (dinference $name $context $_ps $_head) $rules) (LCons (GoalClause $name $formals $goal $calls) $goals))
+   (LCons (GoalClause $name $formals $goal (watch:typed $context $calls)) (watch:goals $rules $goals)))
+; The judgments that premises watch, (One J) for `once` and (Every J) for `collect`.
+(= (watch:premises LNil) LNil)
+(= (watch:premises (LCons $premise $rest))
+   (let $more (watch:premises $rest)
+     (case $premise
+       (((onceof (judgment $j $_args)) (LCons (One $j) $more))
+        ((collecting $_bag $_each (judgment $j2 $_args2)) (LCons (Every $j2) $more))
+        ((opening $_hint $_type $inside) (gslt:append (watch:premises $inside) $more))
+        ((assuming $_fact $under) (gslt:append (watch:premises $under) $more))
+        ($_ $more)))))
+(= (watch:roots LNil) LNil)
+(= (watch:roots (LCons (dinference $_ $_1 $ps $_2) $rest))
+   (gslt:append (watch:premises $ps) (watch:roots $rest)))
+(= (watch:names LNil) LNil)
+(= (watch:names (LCons $root $rest))
+   (LCons (case $root (((One $j) $j) ((Every $j2) $j2) ($j3 $j3))) (watch:names $rest)))
+
+; An observer waits until its question is closed, as `not` does. The one
+; of a bag also waits for the pattern of its element, since every answer
+; is compared with it anew. The caller's own unknowns stay in the cell.
+; `once` hands an answer over and forgets the rest of the search. The bag
+; lives in the observer, outside of the branches, and an answer in it is
+; followed by a failure, so that the search goes on.
+(= (watch:one)
+   (gslt:tuple-list (
+     ("first" "(take (run $c (one-answer $q $read $k))) (make (first-waits $q $read $c $k) (await (w. (reader. (context. (next. (clauses (take (first-waits w reader context next)) (check (= w $q)) (make (restart (one $q reader context next) end nil)))))))))")
+     ("first-found" "(take (run (scan (one $q $read $c $k) $p end $s) (found-values $got))) (make (run (scan (one $q $read $c $k) $p end $s) (@apply $read $got (@ (fits)))))")
+     ("first-fits" "(take (run (scan (one $q $read $c $k) $p end $s) (fits))) (make (run $c (* $k)))")
+     ("first-none" "(take (failed (scan (one $q $read $c $k) $p end nil))) (make (failed $c))")
+   )))
+(= (watch:every)
+   (gslt:tuple-list (
+     ("every" "(take (run $c (every-answer $q $read $type $k))) (make (every-waits $q $read $type $c $k) (await (w. (reader. (type. (context. (next. (clauses (take (every-waits w reader type context next)) (check (= w $q) (= reader $read)) (make (restart (every $q $read type (e. ((@apply type e))) context next) end nil))))))))))")
+     ("every-found" "(take (run (scan (every $q $read $type $bag $c $k) $p end $s) (found-values $got))) (make (run (scan (every $q $read $type $bag $c $k) $p end $s) (@apply $read $new $got (@ (fits $new)))))")
+     ("every-fits" "(take (run (scan (every $q $read $type $bag $c $k) $p end $s) (fits $x))) (make (failed (scan (every $q $read $type (e. ((@apply $type e) (@apply $x e) (@rest (@apply $bag e)))) $c $k) $p end $s)))")
+     ("every-end" "(take (failed (scan (every $q $read $type $bag $c $k) $p end nil))) (make (run $c (@apply $k $bag)))")
+   )))
+(= (watch:steps LNil $ones $bags) (gslt:append (if $ones (watch:one) LNil) (if $bags (watch:every) LNil)))
+(= (watch:steps (LCons $root $rest) $ones $bags)
+   (case $root
+     (((One $_j) (watch:steps $rest True $bags))
+      ((Every $_j2) (watch:steps $rest $ones True))
+      ($_ (watch:steps $rest $ones $bags)))))
+; The question is asked with a new slot for every output.
+(= (watch:reading $prefix $kind $j $observer $all $outputs)
+   (token (gslt:format "(transform {} (take (restart {} $rp $s)) (make (run (scan {} (z. z) $rp $s) (under {} (@ (found-values (e. (values{}))))))))"
+     (gslt:written (gslt:format "{}{}.{}" $prefix $kind $j)) $observer $observer $all $outputs)))
+(= (watch:readings $prefix $j $roots $inputs $all $outputs $tail)
+   (let $bags (if (gslt:member (Every $j) $roots)
+                  (LCons (watch:reading $prefix "every" $j (gslt:format "(every {} $read $type $bag $c $k)" $inputs) $all $outputs) $tail) $tail)
+     (if (gslt:member (One $j) $roots)
+         (LCons (watch:reading $prefix "first" $j (gslt:format "(one {} $read $c $k)" $inputs) $all $outputs) $bags) $bags)))
+
 ; A computed input such as C[l] tests the substitution found by
 ; the other fields. Matching it as part of the head would ask the
 ; pattern solver to invert an arbitrary application. Bind that field
@@ -256,11 +359,14 @@
               ($arms (branch:emit $layer (gslt:str-map-build $ids) $ways))
               ($steps (if $tests (branch:tests $prefix $arms) $arms)))
          (if $recur (branch:progress $prefix $tests $steps) $steps)))
+      (($_first (Search $_id LNil $_live plain none) (some $_ports))
+       (gslt:direct-goals $first $normalize $layer plain $entries))
       ($_ (gslt:direct-goals $first $normalize $layer $scope $entries)))))
 (= (gslt:direct-goals $first $normalize $layer $scope LNil) LNil)
 (= (gslt:direct-goals $first $normalize $layer $scope (LCons (GoalClause $name $formals $head $calls) $rest))
    (let (Body $pattern $ps) (case $scope
            ((none (Body $head $calls))
+            (plain (Body (Under (branch:plain-request $head)) (branch:plain-body $calls)))
             ((some $arities) (gslt:close-goal $first $normalize $arities $layer $formals $head $calls))))
      (let (form (LCons (token $key) $_)) $head
        (gslt:goal-transform $layer $key $name $formals $pattern $ps False (gslt:direct-goals $first $normalize $layer $scope $rest)))))
@@ -287,18 +393,19 @@
 (= (gslt:first-at none $j) False)
 (= (gslt:first-at (some $map) $j) (not (== (gslt:str-map-get $map $j) LNil)))
 
-(= (gslt:search-layer $items $ordinary $chosen $ports $rules $equations $carrier $goals)
-   (let $negative (gslt:negative-roots $ordinary)
-     (case (gslt:append $chosen $negative)
+(= (gslt:search-layer $items $ordinary $chosen $first $ports $rules $equations $carrier $goals)
+   (let $asked (gslt:append (gslt:negative-roots $ordinary) (gslt:dedup (watch:roots $ordinary)))
+     (case (gslt:append $chosen (watch:names $asked))
        ((LNil none)
         ($roots (let* (($edges (gslt:str-map-build (gslt:asked-edges (gslt:append $ordinary (gslt:append $rules $equations)) (gslt:computed-edges $ports))))
                        ($seen (gslt:leads-to $edges $roots LNil))
                        ($live (gslt:str-map-build (gslt:observed-keys $seen)))
                        ; A collection can change arity and expose a
                        ; member as the entire term at a singleton.
-                       ($flow (if $carrier open (branch:mode $ports $ordinary $chosen $rules $equations))))
+                       ($flow (if (or $carrier (not (== ($rules $equations (gslt:computed-edges $ports)) (LNil LNil LNil))))
+                                  open (branch:mode $first $ports $ordinary $items $goals))))
                   (Search (gslt:local-prefix "search." (gslt:transform-rule-names $items))
-                          $negative $live $flow (branch:indices $flow $ports $live $goals))))))))
+                          $asked $live $flow (branch:indices $flow $ports $live $goals))))))))
 (= (gslt:goal-labels LNil) LNil)
 (= (gslt:goal-labels (LCons (GoalClause $name $formals (form (LCons (token $j) $args)) $ps) $rest))
    (LCons ($j $name) (gslt:goal-labels $rest)))
@@ -308,6 +415,9 @@
 (= (gslt:generic-arguments $i LNil) "")
 (= (gslt:generic-arguments $i (LCons $_ $rest))
    (gslt:format " (@apply $arg{} e){}" $i (gslt:generic-arguments (+ $i 1) $rest)))
+(= (gslt:plain-arguments $i LNil) "")
+(= (gslt:plain-arguments $i (LCons $_ $rest))
+   (gslt:format " $arg{}{}" $i (gslt:plain-arguments (+ $i 1) $rest)))
 (= (gslt:offer $timed $name $all $ways $guard)
    (if $timed (allowance:offer $name $all $ways $guard)
        (gslt:format "(transform {} (take (run (scan $r $p end $s) (under {} $k))){} (make (pick {} $r $p $s (under {} $k))))"
@@ -335,8 +445,9 @@
 (= (gslt:branch-sites $checked (Search $prefix $roots $live $flow $indices) $first $labels (LCons (JudgmentPorts $j $_ $in $out $mode) $rest))
    (let* (((form (LCons (token $key) LNil)) (gslt:premise-call (form (LCons (token $j) LNil))))
           ((form (LCons (token $op) LNil)) (gslt:step-call (form (LCons (token $key) LNil))))
-          ($args (gslt:generic-arguments 0 $in))
-          ($outputs (gslt:generic-arguments (gslt:length $in) $out))
+          ($fields (if (== $flow plain) gslt:plain-arguments gslt:generic-arguments))
+          ($args ($fields 0 $in))
+          ($outputs ($fields (gslt:length $in) $out))
           ($inputs (gslt:format "(e. ({}{}))" $op $args))
           ($all (gslt:format "(e. ({}{}{}))" $op $args $outputs))
           ($timed (case $labels (((Timed $_map) True) ((Registered $bit $_idx $_reg) $bit) ($_base False))))
@@ -360,7 +471,8 @@
              ($other LNil)))))
      (let* (($tail (gslt:branch-sites $checked (Search $prefix $roots $live $flow $indices) $first $labels $rest))
             ($branches (if (== (gslt:str-map-get $live $key) LNil) $tail
-                         (let $offer (gslt:offers $timed $offer-name $all $mode $ways $extra (gslt:append $lookup $tail))
+                         (let $offer (watch:readings $prefix $j $roots $inputs $all $outputs
+                                       (gslt:offers $timed $offer-name $all $mode $ways $extra (gslt:append $lookup $tail)))
                            (if (gslt:member $j $roots) (LCons (token $ask) $offer) $offer)))))
        (if (== $first none)
            (if (and (not $checked) (== $flow supplied)) (branch:project $prefix $j $op $in $out $branches) $branches)
@@ -517,7 +629,8 @@
              ((LNil (if $timed (Timed $index)
                        (Choices $index)))
               ((LCons $labels LNil) (Registered $timed $index (gslt:str-map-build $labels))))))
-          ($sites (gslt:branch-sites $checked $layer $first $options $ports)))
+          ($sites (gslt:step-lines $prefix (watch:steps $roots False False)
+                    (gslt:branch-sites $checked $layer $first $options $ports))))
      (if $timed (allowance:steps $prefix $sites
          (case $options (((Registered $_time $_index $_rows) True) ($_ordinary False))))
        (let* (($simple (and (== $first none)
@@ -607,6 +720,15 @@
                           (gslt:goal-chain $rest $k))))
 (= (gslt:goal-chain (LCons (NoAnswer $p) $rest) $k)
    (gslt:unary-form "@" (gslt:binary-form "no-answer" $p (gslt:goal-chain $rest $k))))
+(= (gslt:goal-chain (LCons (OneAnswer $question $reader) $rest) $k)
+   (gslt:unary-form "@" (gslt:ternary-form "one-answer" $question $reader (gslt:goal-chain $rest $k))))
+(= (gslt:goal-chain (LCons (EveryAnswer $question $reader $type $e $bag) $rest) $k)
+   (let* (($next (gslt:goal-chain $rest $k))
+          ($all (gslt:unused-binder-name "all" (gslt:step-tokens $next (LCons $e LNil))))
+          ($found (gslt:binder-form $e (gslt:unary-form "values" (gslt:binary-form "@apply" (token $all) (token $e)))))
+          ($formal (gslt:binder-form $e (gslt:unary-form "values" (gslt:focus-term $e (token $bag))))))
+     (gslt:unary-form "@" (form (gslt:tuple-list ((token "every-answer") $question $reader $type
+       (gslt:binder-form $all (gslt:ternary-form "return-values" $formal $found $next))))))))
 (= (gslt:goal-chain (LCons (form (LCons (token $name) $arguments)) $rest) $k)
    (case $name
      (("check" (case $arguments
@@ -1260,7 +1382,7 @@
           ($public (gslt:items-of-kind entry-contract $items))
           ($checked (not (== $public LNil)))
           ($source (gslt:declaration-bodies $ordinary))
-          ($replies (inhabitant:goals $known $ports $source $raw))
+          ($replies (inhabitant:goals $known $ports $source (watch:goals $source $raw)))
           ($carrier (gslt:has-collection-operation (gslt:language-terms $lang)))
           ($goals (if $carrier
                      (gslt:address-goals (gslt:local-prefix "reading.goal." (gslt:transform-rule-names $items))
@@ -1269,7 +1391,7 @@
           ($roots (if (== (gslt:items-of-kind registry $items) LNil) $chosen (gslt:port-roots $ports)))
           ($first (if (== $roots LNil) none (some (gslt:str-map-build (gslt:observed-keys $chosen)))))
           ((language $_ $_1 $terms $equations $rules) $lang)
-          ($layer (gslt:search-layer $items $source $roots $ports $rules $equations $carrier $goals))
+          ($layer (gslt:search-layer $items $source $roots $first $ports $rules $equations $carrier $goals))
           ($normalize (and (not (== $equations LNil)) (not (== $ports LNil))))
           ($scope (if (or (or (or $checked $normalize) (and (not (== $ports LNil))
                           (or (not (== $rules LNil)) (not (== (gslt:computed-edges $ports) LNil)))))

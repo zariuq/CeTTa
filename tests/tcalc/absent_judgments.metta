@@ -166,6 +166,14 @@
 !(case (gslt:computing-plan (absent:module) "Kernel" LNil "Answers")
    (((ComputingPlan (Compiled $rules $frames $text) $left) (absent:left $left))
     ($other (println! $other))))
+; A clause that is left out keeps its conclusion among the inferences,
+; so a question that only it could answer stays undecided.
+!(case (gslt:computing-inferences (absent:module) "Kernel" LNil "Answers")
+   (((ComputingPlan (Compiled $rules $frames $text) $left)
+     (absent:each $text (gslt:tuple-list ((query runs ("The" ("One"))) (query runs ("The" ("Name")))
+                                          (query runs ("New" ("Name"))) (query runs ("New" ("One")))
+                                          (query runs ("Untyped" ("Name")))))))
+    ($other (println! $other))))
 !(println! (gslt:compile-computing (absent:module) "Kernel" LNil "Answers"))
 
 ; The proof checker rechecks its negative guards on the supplied operands.

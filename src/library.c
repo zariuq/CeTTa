@@ -798,6 +798,7 @@ static void library_transform_register_heads(void) {
 static bool cetta_library_petta_translator_rule_host_contains(
     void *context, SymbolId head);
 static bool cetta_library_petta_translator_rule_host_any(void *context);
+static void cetta_library_petta_translator_rule_host_answers_changed(void *context);
 
 static bool library_context_init_services(CettaLibraryContext *ctx,
         CettaLanguageId language_id, const CettaProfile *profile,
@@ -814,21 +815,23 @@ static bool library_context_init_services(CettaLibraryContext *ctx,
     ctx->prime_interpretation = prime_interpretation_selection_new(language_id,
         cetta_language_uses_rust_he_compat_semantics(language_id, profile),
         language_id == CETTA_LANGUAGE_PRIME && !(profile && profile->quote_as_written));
-    int mutex_error = pthread_mutex_init(&ctx->named_mutexes_init_lock, NULL);
-    ctx->named_mutexes_init_lock_ready = mutex_error == 0;
+    int refused = ctx->prime_interpretation ? 0 : errno;
+    int error = pthread_mutex_init(&ctx->named_mutexes_init_lock, NULL);
+    ctx->named_mutexes_init_lock_ready = error == 0;
+    if (!refused) refused = error;
     ctx->named_mutexes = NULL;
-    int error = pthread_mutex_init(&ctx->nik_runtime_mutex, NULL);
+    error = pthread_mutex_init(&ctx->nik_runtime_mutex, NULL);
     ctx->nik_runtime_mutex_ready = error == 0;
-    if (!mutex_error) mutex_error = error;
+    if (!refused) refused = error;
     ctx->nik_runtime = NULL;
     error = pthread_mutex_init(&ctx->parser_cache_mutex, NULL);
     ctx->parser_cache_mutex_ready = error == 0;
-    if (!mutex_error) mutex_error = error;
+    if (!refused) refused = error;
     ctx->parser_cache = NULL;
     ctx->fixed_source_plan_anchor = 0;
     term_universe_init(&ctx->term_universe);
     ctx->owned_term_domain = NULL;
-    if (mutex_error) { errno = mutex_error; return false; }
+    if (refused) { errno = refused; return false; }
     ctx->active_mask = profile &&
         ((language_id == CETTA_LANGUAGE_HE &&
           profile->id == CETTA_PROFILE_HE_EXTENDED) ||
@@ -978,11 +981,13 @@ static bool library_context_init_services(CettaLibraryContext *ctx,
         petta_program_scope_lets(ctx->petta_program);
     /* A call's head is resolved against the program the call runs in: a plan
      * compiled before a head had equations is rebuilt when the heads it read
-     * change.  HE resolves heads when calls run, and every PeTTa version uses
-     * an equation once it is present, one added by add-atom included, as
-     * stable-fixed SWI-PeTTa does (tests/petta/swi_differences, 10). */
+     * change.  HE and Relay resolve heads when calls run, and every PeTTa
+     * version uses an equation once it is present, one added by add-atom
+     * included, as stable-fixed SWI-PeTTa does (tests/petta/swi_differences,
+     * 10). */
     if (ctx->petta_program &&
         (language_id == CETTA_LANGUAGE_HE ||
+         language_id == CETTA_LANGUAGE_RELAY ||
          language_id == CETTA_LANGUAGE_PETTA))
         (void)petta_program_enable_plan_revalidation(ctx->petta_program);
     /* PeTTa runs a translator rule where the code calling it is installed,
@@ -997,6 +1002,7 @@ static bool library_context_init_services(CettaLibraryContext *ctx,
                     .context = ctx,
                     .is_rule = cetta_library_petta_translator_rule_host_contains,
                     .any_rule = cetta_library_petta_translator_rule_host_any,
+                    .answers_changed = cetta_library_petta_translator_rule_host_answers_changed,
                 });
         }
     }
@@ -1794,6 +1800,12 @@ static bool cetta_library_petta_translator_rule_host_any(void *context) {
     return ctx && petta_declared(&ctx->petta_translator_rule_len) != 0u &&
            ctx->petta_translator_symbol_table_instance ==
                symbol_table_instance_id(g_symbols);
+}
+
+/* Whatever was decided under a rule's earlier answers is as stale as it is
+ * after a change of the rules themselves. */
+static void cetta_library_petta_translator_rule_host_answers_changed(void *context) {
+    cetta_library_petta_translator_rule_advance(context);
 }
 
 static void cetta_library_petta_tabled_relation_sync(

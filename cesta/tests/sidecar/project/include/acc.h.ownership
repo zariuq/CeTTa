@@ -1,0 +1,4 @@
+(cesta ownership-interface/1
+  (record Acc (field items (borrow read)))
+  (function acc_peek (returns-borrow 0 items nullable))
+  (function acc_advance))

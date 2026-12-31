@@ -19,8 +19,8 @@
                      (quote $text))
      $text))
 (= (verdict $checked) (case $checked (((Checked ($word . $_why) . $_more) $word))))
-!(test (let* (($t (claimed dedukti)) ((Checked $v $_asked) (dedukti $t))) (car-atom $v)) Refused)
-!(test (let* (($t (claimed lean)) ($l (str:trim $t)) ((Checked $v $_a $_c $_x $_s) (lean $l))) (car-atom $v)) Refused)
+!(test (let* (($t (claimed dedukti)) ((Checked $v $_asked) (dedukti $t))) (car-atom $v)) Invalid)
+!(test (let* (($t (claimed lean)) ($l (str:trim $t)) ((Checked $v $_a $_c $_x $_s) (lean $l))) (car-atom $v)) Invalid)
 
 ;; One premise is another row than it should be.
 (= (forged $last (row $id $request $premises))

@@ -1,0 +1,10 @@
+(inside 80 (both 10 (deeper 1)))
+(outer (both 10 (deeper 1)))
+(inner (both 10 101))
+(removed (both (later 1) (deeper 1)))
+true
+(later 8)
+(later 8)
+(both 40 (deeper 4))
+(both 10 (deeper 1))
+(both 10 (deeper 1))

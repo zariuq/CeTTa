@@ -37,8 +37,9 @@
 
 (= (gslt:inference-text LNil) "")
 (= (gslt:inference-text (LCons $form $rest))
-   (gslt:format "{}\n{}"
-       (gslt:transform-text $form) (gslt:inference-text $rest)))
+   ; Every declaration ends in a newline. Assemble the page once,
+   ; without retaining the entire remaining text for each line.
+   (str:concat (str:join "\n" (gslt:render-children (LCons $form $rest))) "\n"))
 
 ; Constructor folds share the same structural remainder and the same
 ; proper-part check as member contexts. A scoped field is a function of

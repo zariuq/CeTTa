@@ -529,7 +529,7 @@
   (pattern-kind variable)
   (pattern-kind atom)
   (pattern-kind expression)
-  (selection-judgment whnf-disjoint)
+  (selection-judgment apart)
   (state (call-frame $head $arguments select-equation))
   (state (call-frame $head $arguments demand-argument))
   (state (call-frame $head $arguments execute-body))
@@ -559,13 +559,23 @@
       (all-evidence revision-current ground-call
                     pure-head unique-match)
       (= (next-call-phase $call) execute-body)))
-  (rule whnf-disjoint-patterns
+  (rule patterns-apart-in-what-they-show
     (implies
-      (= (selection-judgment $left $right) whnf-disjoint)
+      (whnf-disjoint $left $right)
+      (= (selection-judgment $left $right) apart)))
+  (rule patterns-apart-below-a-shared-constructor
+    (implies
+      (all-evidence
+        (= (constructor $left) (constructor $right))
+        (= (selection-judgment (child $left $position) (child $right $position)) apart))
+      (= (selection-judgment $left $right) apart)))
+  (rule apart-patterns
+    (implies
+      (= (selection-judgment $left $right) apart)
       (= (same-match $left $right) False)))
   (rule unresolved-pattern-overlap
     (implies
-      (not (= (selection-judgment $left $right) whnf-disjoint))
+      (not (= (selection-judgment $left $right) apart))
       (= (call-execution $call) canonical-evaluator)))
   (rule ambiguous-or-unsupported
     (implies

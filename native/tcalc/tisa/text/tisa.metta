@@ -26,8 +26,7 @@
 ;               (section 8)
 ;
 ; Statement paths are tisa_print.c's: child indices joined by ".", "" the
-; root; SEQ first 0, second 1; IF then 1, else 2; a loop's body 0, a funded
-; loop's pause 1.
+; root; SEQ first 0, second 1; IF then 1, else 2; a loop's body 0 and pause 1.
 ; Input outside these forms stops the run with a message and exit status 3.
 
 !(import! &self str)
@@ -70,13 +69,6 @@
       (BinMulLo BinMulLo) (BinSAddChk BinSAddChk) (BinSSubChk BinSSubChk)
       (BinSMulChk BinSMulChk) (BinSDiv BinSDiv) (BinSRem BinSRem)
       ($o0 (tisa:reject (binary-operation $o0))))))
-
-; An operation at a type: the checked ones have words of 64 bits only.
-(= (tisa:binop-at $o $t)
-   (let* (($op (tisa:binop $o)) ($ty (tisa:ty $t)))
-     (if (and (or (== $op BinSAddChk) (or (== $op BinSSubChk) (== $op BinSMulChk))) (not (== $ty TyU64)))
-         (tisa:reject (checked-binary-type $op $ty))
-         (At $op $ty))))
 
 (= (tisa:shiftop $o)
    (case $o
@@ -178,18 +170,16 @@
 ;                             R : num->tisa_state->bool, as tisa_spec P S Q R
 ;   (Note KIND NAME (TEXT ...) S ...)   any other annotation
 ; and every datatype form: TSkip (TSeq A B) (TIf C A B) (TCountLoop X N CAP B)
-; (TEarlyLoop X N K CAP B) (TReturn O R) (TFund U) (TFundedLoop U BODY PAUSE)
-; TLeave (TInstr I). FUND and the funded loop have no shorthand: only a compiler
-; places the points where a program pays (SEMANTICS.txt, section 8). Each entry
-; of a funded loop pays U units and runs BODY, or runs PAUSE when they are not
-; there; TLeave, at the end of BODY, goes on behind the loop (tisa.h).
+; (TEarlyLoop X N K CAP B) (TReturn O R) (TFund U) (TInstr I)
+; (TFundedLoop U BODY PAUSE) pays U before each BODY. An unpaid entry
+; runs PAUSE once. TLeave at the tail of BODY skips PAUSE and ends the loop.
 ;
 ; Instructions (as statements), U64 unless a type comes first:
 ;   (Imm [T] D K)  (Mov [T] D A)
 ;   (Add D A B) (Sub ..) (And ..) (Or ..) (Xor ..) (Mul ..)  (Bin OP T D A B)
-;   (SAddChk D A B) (SSubChk ..) (SMulChk ..)     ends the run on overflow
-;   (SDiv D A B) (SRem ..)                        signed, towards zero (tisa.h)
-;   (AddI D A K) and so on, (BinI OP T D A K)     K a constant word
+;   (AddI D A K) (SubI ..) (AndI ..) (OrI ..) (XorI ..) (MulI ..) (BinI OP T D A K)
+;   (SAddChk D A B) (SSubChk ..) (SMulChk ..) (SAddChkI D A K) and so on, ending the run on overflow
+;   (SDiv D A B) (SRem ..) (SDivI D A K) (SRemI ..)     signed, towards zero (tisa.h)
 ;   (Shl D A S) (Shr D A S) (Sar D A S)  (Shift OP T D A S)
 ;   (Extract [T] D A LSB WIDTH)
 ;   (Cmp [T] COND D A B)  (CmpI [T] COND D A K)   COND: Eq Ne Ult Ule Slt Sle
@@ -220,21 +210,21 @@
       ((SAddChk $d45 $a45 $b45) (TBin BinSAddChk TyU64 $d45 $a45 $b45))
       ((SSubChk $d46 $a46 $b46) (TBin BinSSubChk TyU64 $d46 $a46 $b46))
       ((Bin $o11 $t11 $d11 $a11 $b11) (TBin $o11 $t11 $d11 $a11 $b11))
-      ((AddI $d47 $a47 $k47) (TBinImm BinAdd TyU64 $d47 $a47 $k47))
-      ((SubI $d48 $a48 $k48) (TBinImm BinSub TyU64 $d48 $a48 $k48))
-      ((AndI $d49 $a49 $k49) (TBinImm BinAnd TyU64 $d49 $a49 $k49))
-      ((OrI $d50 $a50 $k50) (TBinImm BinOr TyU64 $d50 $a50 $k50))
-      ((XorI $d51 $a51 $k51) (TBinImm BinXor TyU64 $d51 $a51 $k51))
-      ((MulI $d52 $a52 $k52) (TBinImm BinMulLo TyU64 $d52 $a52 $k52))
-      ((SAddChkI $d53 $a53 $k53) (TBinImm BinSAddChk TyU64 $d53 $a53 $k53))
-      ((SSubChkI $d54 $a54 $k54) (TBinImm BinSSubChk TyU64 $d54 $a54 $k54))
-      ((SMulChk $d57 $a57 $b57) (TBin BinSMulChk TyU64 $d57 $a57 $b57))
-      ((SMulChkI $d58 $a58 $k58) (TBinImm BinSMulChk TyU64 $d58 $a58 $k58))
-      ((SDiv $d59 $a59 $b59) (TBin BinSDiv TyU64 $d59 $a59 $b59))
-      ((SDivI $d60 $a60 $k60) (TBinImm BinSDiv TyU64 $d60 $a60 $k60))
-      ((SRem $d61 $a61 $b61) (TBin BinSRem TyU64 $d61 $a61 $b61))
-      ((SRemI $d62 $a62 $k62) (TBinImm BinSRem TyU64 $d62 $a62 $k62))
-      ((BinI $o55 $t55 $d55 $a55 $k55) (TBinImm $o55 $t55 $d55 $a55 $k55))
+      ((AddI $d $a $k) (TBinImm BinAdd TyU64 $d $a $k))
+      ((SubI $d $a $k) (TBinImm BinSub TyU64 $d $a $k))
+      ((AndI $d $a $k) (TBinImm BinAnd TyU64 $d $a $k))
+      ((OrI $d $a $k) (TBinImm BinOr TyU64 $d $a $k))
+      ((XorI $d $a $k) (TBinImm BinXor TyU64 $d $a $k))
+      ((MulI $d $a $k) (TBinImm BinMulLo TyU64 $d $a $k))
+      ((SAddChkI $d $a $k) (TBinImm BinSAddChk TyU64 $d $a $k))
+      ((SSubChkI $d $a $k) (TBinImm BinSSubChk TyU64 $d $a $k))
+      ((SMulChk $d $a $b) (TBin BinSMulChk TyU64 $d $a $b))
+      ((SMulChkI $d $a $k) (TBinImm BinSMulChk TyU64 $d $a $k))
+      ((SDiv $d $a $b) (TBin BinSDiv TyU64 $d $a $b))
+      ((SDivI $d $a $k) (TBinImm BinSDiv TyU64 $d $a $k))
+      ((SRem $d $a $b) (TBin BinSRem TyU64 $d $a $b))
+      ((SRemI $d $a $k) (TBinImm BinSRem TyU64 $d $a $k))
+      ((BinI $op $ty $d $a $k) (TBinImm $op $ty $d $a $k))
       ((Shl $d12 $a12 $s12) (TShift ShiftLeft TyU64 $d12 $a12 $s12))
       ((Shr $d13 $a13 $s13) (TShift ShiftRightU TyU64 $d13 $a13 $s13))
       ((Sar $d14 $a14 $s14) (TShift ShiftRightS TyU64 $d14 $a14 $s14))
@@ -262,7 +252,7 @@
       ((TImm $t34 $d34 $k34) $s)
       ((TMov $t35 $d35 $a35) $s)
       ((TBin $o36 $t36 $d36 $a36 $b36) $s)
-      ((TBinImm $o56 $t56 $d56 $a56 $k56) $s)
+      ((TBinImm $op $ty $d $a $k) $s)
       ((TShift $o37 $t37 $d37 $a37 $s37) $s)
       ((TExtract $t38 $d38 $a38 $l38 $w38) $s)
       ((TCmp $c39 $t39 $d39 $a39 $r39) $s)
@@ -274,17 +264,22 @@
       ((TStoreImm $w65 $r65 $p65 $o65 $k65) $s)
       ($other NotAnInstruction))))
 
+; An operation at a type: the checked ones have words of 64 bits only.
+(= (tisa:binary $form $o $t $d $a $rhs $env)
+   (let* (($op (tisa:binop $o))
+          ($ty (tisa:ty $t))
+          ($_ (if (and (or (== $op BinSAddChk) (or (== $op BinSSubChk) (== $op BinSMulChk))) (not (== $ty TyU64)))
+                  (tisa:reject (checked-binary-type $op $ty)) ok))
+          ($value (if (== $form TBinImm) (tisa:u64 $rhs) (tisa:reg $rhs $env))))
+     ($form $op $ty (tisa:reg $d $env) (tisa:reg $a $env) $value)))
+
 ; A datatype instruction with every name bound and every field checked.
 (= (tisa:instr $i $env)
    (case $i
      (((TImm $t1 $d1 $k1) (TImm (tisa:ty $t1) (tisa:reg $d1 $env) (tisa:u64 $k1)))
       ((TMov $t2 $d2 $a2) (TMov (tisa:ty $t2) (tisa:reg $d2 $env) (tisa:reg $a2 $env)))
-      ((TBin $o3 $t3 $d3 $a3 $b3)
-       (let (At $op $ty) (tisa:binop-at $o3 $t3)
-         (TBin $op $ty (tisa:reg $d3 $env) (tisa:reg $a3 $env) (tisa:reg $b3 $env))))
-      ((TBinImm $o14 $t14 $d14 $a14 $k14)
-       (let (At $op14 $ty14) (tisa:binop-at $o14 $t14)
-         (TBinImm $op14 $ty14 (tisa:reg $d14 $env) (tisa:reg $a14 $env) (tisa:u64 $k14))))
+      ((TBin $o $t $d $a $b) (tisa:binary TBin $o $t $d $a $b $env))
+      ((TBinImm $o $t $d $a $k) (tisa:binary TBinImm $o $t $d $a $k $env))
       ((TShift $o4 $t4 $d4 $a4 $s4)
        (TShift (tisa:shiftop $o4) (tisa:ty $t4) (tisa:reg $d4 $env) (tisa:reg $a4 $env) (tisa:u8 $s4 shift-amount)))
       ((TExtract $t5 $d5 $a5 $l5 $w5)
@@ -354,10 +349,11 @@
       ((TReturn $o7 $r7) (R (TReturn (tisa:outcome $o7) (tisa:reg $r7 $env)) $notes))
       ((Return $o8 $r8) (R (TReturn (tisa:outcome $o8) (tisa:reg $r8 $env)) $notes))
       ((TFund $u9) (R (TFund (tisa:in $u9 1 4294967296 fund-units)) $notes))
-      ((TFundedLoop $u12 $body12 $pause12)
-       (let* (((R $body12r $n12) (tisa:resolve $body12 $env (cons-atom 0 $path) $notes))
-              ((R $pause12r $n12b) (tisa:resolve $pause12 $env (cons-atom 1 $path) $n12)))
-         (R (TFundedLoop (tisa:in $u12 1 4294967296 entry-units) $body12r $pause12r) $n12b)))
+      ((TFundedLoop $u $body $pause)
+       (let* (($price (tisa:in $u 1 4294967296 entry-units))
+              ((R $paid $n) (tisa:resolve $body $env (cons-atom 0 $path) $notes))
+              ((R $unpaid $m) (tisa:resolve $pause $env (cons-atom 1 $path) $n)))
+         (R (TFundedLoop $price $paid $unpaid) $m)))
       ((TInstr $i10) (R (TInstr (tisa:instr $i10 $env)) $notes))
       ((Invariant $name11 $text11 $loop11)
        (tisa:annotate invariant $name11 ($text11) ($loop11) $env $path $notes))
@@ -509,8 +505,9 @@
        (tisa:cat ("(TMov " (tisa:sym $t2) " " (tisa:num $d2) " " (tisa:num $a2) ")")))
       ((TBin $o3 $t3 $d3 $a3 $b3)
        (tisa:cat ("(TBin " (tisa:sym $o3) " " (tisa:sym $t3) " " (tisa:num $d3) " " (tisa:num $a3) " " (tisa:num $b3) ")")))
-      ((TBinImm $o14 $t14 $d14 $a14 $k14)
-       (tisa:cat ("(TBinImm " (tisa:sym $o14) " " (tisa:sym $t14) " " (tisa:num $d14) " " (tisa:num $a14) " " (tisa:word-text $k14) ")")))
+      ((TBinImm $o $t $d $a $k)
+       (tisa:cat ("(TBinImm " (tisa:sym $o) " " (tisa:sym $t) " " (tisa:num $d) " "
+                  (tisa:num $a) " " (tisa:word-text $k) ")")))
       ((TShift $o4 $t4 $d4 $a4 $s4)
        (tisa:cat ("(TShift " (tisa:sym $o4) " " (tisa:sym $t4) " " (tisa:num $d4) " " (tisa:num $a4) " " (tisa:num $s4) ")")))
       ((TExtract $t5 $d5 $a5 $l5 $w5)
@@ -559,11 +556,12 @@
        (cons-atom ")" (tisa:stmt-pieces $body5
          (cons-atom (tisa:cat ("(TEarlyLoop " (tisa:num $x5) " " (tisa:num $n5) " " (tisa:num $k5) " " (tisa:num $cap5) " "))
                     $acc))))
-      ((TFundedLoop $u8 $body8 $pause8)
-       (cons-atom ")" (tisa:stmt-pieces $pause8 (cons-atom " " (tisa:stmt-pieces $body8
-         (cons-atom (tisa:cat ("(TFundedLoop " (tisa:num $u8) " ")) $acc))))))
       ((TReturn $o6 $r6) (cons-atom (tisa:cat ("(TReturn " (tisa:num $o6) " " (tisa:num $r6) ")")) $acc))
       ((TFund $u7) (cons-atom (tisa:cat ("(TFund " (tisa:num $u7) ")")) $acc))
+      ((TFundedLoop $u $body $pause)
+       (let* (($head (cons-atom (tisa:cat ("(TFundedLoop " (tisa:num $u) " ")) $acc))
+              ($paid (tisa:stmt-pieces $body $head)))
+         (cons-atom ")" (tisa:stmt-pieces $pause (cons-atom " " $paid)))))
       ($other (tisa:reject (print-statement $other))))))
 
 (= (tisa:stmt-text $s) (tisa:cat (reverse (tisa:stmt-pieces $s ()))))

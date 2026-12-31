@@ -52,7 +52,7 @@ def coins(cmd, folder):
                     ("(mu:Coin (lam X (bvar 1)))", "Toss"), ("(or:Side top:Coin bot:Side)", "T"),
                     ("(built:Show top:Coin)", "Toss"), ("(dia:TossT top:Side)", "H"),
                     ("(nu:Coin (lam x (not (bvar 0))))", "Toss")]:
-        assert "refused" in run(cmd, module, q, term, ok=False)
+        assert "at byte" in run(cmd, module, q, term, ok=False)
     print("Generated modalities respect both endpoints, direction, labels, positivity and subject sort")
 
 
@@ -74,7 +74,7 @@ def binders(cmd, folder):
     for q in ["(bound:Term (bvar 0))", "(built:Lam (lam x (bvar 0)))",
               "(nu:Term (lam X (bound:Term (bvar 0))))",
               "(built:Lam (lam x (mu:Term (lam P (bound:Term (bvar 0))))))"]:
-        assert "refused" in run(cmd, lam, q, "Ok", ok=False)
+        assert "at byte" in run(cmd, lam, q, "Ok", ok=False)
     typed_input = ("(built:PInput top:Name (lam outer (built:PInput top:Name "
                    "(lam inner (built:PDrop (bound:Name (bvar 1)))))))")
     communicating = bag(get(PUBLIC, "(PDrop (bvar 0))"), send(PUBLIC))
@@ -103,7 +103,7 @@ def spatial(cmd, folder):
         ("(single:Seen built:A)", "(set A)", "PredSetOfItem", True),
     ]
     queries(cmd, module, rows, folder)
-    assert "refused" in run(cmd, module, "(built:Seen empty:Pending)", "(Seen (set))", ok=False)
+    assert "at byte" in run(cmd, module, "(built:Seen empty:Pending)", "(Seen (set))", ok=False)
     conflicting = folder / "Conflict.module"
     conflicting.write_text(module.read_text().replace("Types {", "Types { SetOfItem;"))
     q, subject, _, yes = rows[-1]
@@ -144,7 +144,7 @@ def judgments(cmd, folder):
                 "(holds:Expr (lam x (judges:equal x (bvar 1))))",
                 "(holds:Expr (lam x (judges:self x)))",
                 "(mu:Expr (lam p (notHolds:Expr (lam x (judges:two p x)))))"]:
-        assert "refused" in run(cmd, module, bad, "One", ok=False)
+        assert "at byte" in run(cmd, module, bad, "One", ok=False)
 
     # One claim can be a question about programs or about their types.
     relay = Path("langdef/relay/Dependent.module")

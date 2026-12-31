@@ -4,6 +4,20 @@
 #include "atom.h"
 #include "match.h"
 
+/* HE can use a tuple as data through all its suffixes when each field
+ * is one of these literals and the space has only named heads. */
+static inline bool he_execution_literal_head(const Atom *head) {
+    if (!head || head->kind != ATOM_GROUNDED)
+        return false;
+    switch (head->ground.gkind) {
+    case GV_INT: case GV_FLOAT: case GV_BOOL: case GV_STRING:
+    case GV_BIGINT: case GV_RATIONAL:
+        return true;
+    default:
+        return false;
+    }
+}
+
 /* HE interpretation demand is a judgment about source syntax and its
  * expected type. It precedes execution; it is not PeTTa's post-value guard. */
 typedef enum {
@@ -209,7 +223,8 @@ typedef struct {
      * stands. The function types
      * `signature` takes in the valid typings of `call`. */
     uint32_t (*call_types)(void *context, Arena *arena, Atom *call,
-                           Atom *signature, Atom ***types);
+                           Atom *signature, Atom ***types,
+                           Atom ***errors, uint32_t *error_count);
     /* The remaining services are optional; NULL keeps HE's reading. They
      * serve a client whose telescope and type equality are richer. */
     /* Reads one domain. A binder that is not a variable is a name: it is

@@ -370,6 +370,30 @@ static TcDecision formed(TcTerms *terms, const TcProgram *program, TcTerm value,
     return tc_formed_at(terms, &view, value, sort, &work);
 }
 
+static void check_collection_permissions(void) {
+    TcTerms *terms = tc_terms_new();
+    TcProgram *program = tc_program_new(terms);
+    assert(program);
+    TcTerm head = word(terms, "Together");
+    TcContextPort once = {.head = head, .port = UINT32_MAX, .once = true};
+    TcContextPort changed = once;
+    changed.port = 0;
+    assert(tc_program_add_context_port(program, changed) == TC_DECIDED_DECLINED);
+    changed = once;
+    changed.body = true;
+    assert(tc_program_add_context_port(program, changed) == TC_DECIDED_DECLINED);
+    changed = once;
+    changed.equational = true;
+    assert(tc_program_add_context_port(program, changed) == TC_DECIDED_DECLINED);
+    assert(tc_program_add_context_port(program, once) == TC_DECIDED_ADMITTED);
+    assert(tc_program_add_context_port(program, once) == TC_DECIDED_ADMITTED);
+    changed = once;
+    changed.once = false;
+    assert(tc_program_add_context_port(program, changed) == TC_DECIDED_DECLINED);
+    tc_program_free(program);
+    tc_terms_free(terms);
+}
+
 /* Each of these declarations takes the sort away from a term that had it. */
 static bool added_declarations(void) {
     enum { PORT, LAW, CONSTRUCTOR, LITERALS, KINDS };
@@ -648,6 +672,7 @@ static bool work_follows_the_terms(void) {
 
 /* An argument chooses other random terms. */
 int main(int argc, char **argv) {
+    check_collection_permissions();
     uint64_t seed = argc > 1 ? strtoull(argv[1], NULL, 10) : 1;
     if (!added_declarations() || !numbers_run_out() || !long_texts() || !many_terms() || !many_names() ||
         !binders_around() || !work_follows_the_terms()) return 1;

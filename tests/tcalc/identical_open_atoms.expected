@@ -1,0 +1,3 @@
+(interpretation (step round) (ask after-tells) (space multiset) (matches symmetric) (solver mgu-first-order) (observe outcomes) (budget 100000) (backend c))
+(outcome (fact 5) (used 5))
+(explored (states 2) (work 6) (finished true) (cycle false))

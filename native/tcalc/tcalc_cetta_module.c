@@ -58,6 +58,7 @@
 #include "tcalc_memory.h"
 #include "tcalc_notation.h"
 #include "tcalc_parallel.h"
+#include "words/kernel_value.h"
 #include "tcalc_records.h"
 #include "tcalc_syntax.h"
 #include "deep_call.h"
@@ -5382,6 +5383,102 @@ static Atom *session_batch(Arena *a, Atom **args, char *error, size_t capacity) 
     return answer;
 }
 
+static bool module_text_call(struct CettaLibraryContext *ctx, Arena *a, Atom *head, Atom **args, uint32_t nargs, Operation op,
+                             TcalcStep **scan, CettaCallOutcome *out) {
+    const char *name = atom_name_cstr(head) + strlen(TCALC_HEAD);
+    char message[512] = {0};
+    /* the program and the profile, as the runner reads them */
+    bool program_text = is_string(args[0]);
+    if ((!program_text && args[0]->kind != ATOM_EXPR) || !is_string(args[1])) {
+        snprintf(message, sizeof message,
+                 "tcalc:%s takes a program as forms or text and a profile string", name);
+        *out = cetta_call_completed_value(refusal(a, head, args, nargs, message));
+        return true;
+    }
+    if (op == OP_PLANNED_OUTCOMES && (!args[2] || args[2]->kind != ATOM_GROUNDED ||
+        args[2]->ground.gkind != GV_INT || args[2]->ground.ival < 1 || args[2]->ground.ival > UINT32_MAX)) {
+        *out = cetta_call_completed_value(refusal(a, head, args, nargs,
+            "tcalc:planned-outcomes expects a positive 32-bit worker count"));
+        return true;
+    }
+    bool from_state = op == OP_STEP || op == OP_OUTCOMES_WITH;
+    if (from_state && (!args[2] || args[2]->kind != ATOM_EXPR)) {
+        snprintf(message, sizeof message, "tcalc:%s takes a state, an expression of atoms",
+                 op == OP_STEP ? "step" : "outcomes-with");
+        *out = cetta_call_completed_value(refusal(a, head, args, nargs, message));
+        return true;
+    }
+    size_t program_length = 0, third_length = 0;
+    char *printed = program_text ? NULL : lines_of(args[0], false, &program_length, message, sizeof message);
+    const char *program = program_text ? args[0]->ground.sval : printed;
+    if (program_text) program_length = args[0]->ground.slen;
+    char *third = from_state ? lines_of(args[2], true, &third_length, message, sizeof message)
+                : op == OP_QUERY ? text_of(args[2], &third_length, message, sizeof message) : NULL;
+    const char *profile = args[1]->ground.sval;
+    char *result_text = NULL, *error_text = NULL;
+    size_t result_length = 0, error_length = 0;
+    FILE *result = scan ? NULL : tc_text_open(&result_text, &result_length);
+    FILE *error = tc_text_open(&error_text, &error_length);
+    int status = 1;
+    if (scan && program && third && error) {
+        *scan = tcalc_step_open(program, program_length, third, third_length, profile, error, &status);
+    } else if (program && result && error && (op == OP_OUTCOMES || op == OP_PLANNED_OUTCOMES || third)) {
+        if (op == OP_OUTCOMES || op == OP_PLANNED_OUTCOMES) {
+            bool ask = op == OP_PLANNED_OUTCOMES;
+            TcalcRunOptions options = {
+                .planner = cetta_tcalc_host_planner ? cetta_tcalc_host_planner() : NULL,
+                .workers = ask ? (uint32_t)args[2]->ground.ival : 1,
+                .interrupted = eval_native_interrupted
+            };
+            status = tcalc_run_text_options(program, program_length, "tcalc", profile,
+                                            &options, result, error);
+        } else if (from_state) {
+            /* Take the slot, not the cache lock. Overlapping callers have
+             * independent term pools and never wait for another search. */
+            TcalcSpaceCache *cache = program_text ? tcalc_space_cache_get(ctx) : NULL;
+            TcalcStepProgram *step = cache ? atomic_exchange(&cache->step, NULL) : NULL;
+            status = (op == OP_STEP ? tcalc_step_reuse : tcalc_outcomes_with)(
+                cache ? &step : NULL, program, program_length, third, third_length, profile, result, error);
+            if (step) tcalc_step_free(atomic_exchange(&cache->step, step));
+        } else
+            status = tcalc_query_text(program, program_length, third, third_length, profile, result, error);
+    }
+    bool whole = result && tc_text_close(result);
+    if (error) tc_text_close(error);
+    Atom *value = status == 0 && whole ? output_atoms(a, result_text, result_length) : NULL;
+    if (scan && status == 1) {
+        free(printed); free(third); free(error_text);
+        return false;
+    }
+    if (!value && !(scan && !status))
+        value = refusal(a, head, args, nargs, error_text && error_text[0] ? error_text :
+                        message[0] ? message : "error: out of memory");
+    free(printed); free(third); free(result_text); free(error_text);
+    *out = cetta_call_completed_value(value);
+    return true;
+}
+
+bool cetta_tcalc_step_open(Arena *a, Atom **args, TcalcStep **reader, Atom **refused) {
+    Atom *head = atom_symbol(a, TCALC_HEAD "step");
+    CettaCallOutcome result;
+    *reader = NULL;
+    if (!head || !module_text_call(NULL, a, head, args, 3, OP_STEP, reader, &result)) return false;
+    *refused = result.term;
+    return true;
+}
+
+Atom *cetta_tcalc_step_result(Arena *a, TcalcStep *reader) {
+    size_t length = 0;
+    char *text = NULL;
+    FILE *out = tc_text_open(&text, &length);
+    if (!out) return NULL;
+    bool ok = tcalc_step_write(reader, out);
+    ok = tc_text_close(out) && ok;
+    Atom *value = ok ? output_atoms(a, text, length) : NULL;
+    free(text);
+    return value;
+}
+
 bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Arena *a,
                              Atom *head, Atom **args, uint32_t nargs, CettaCallOutcome *out) {
     if (!head || head->kind != ATOM_SYMBOL) return false;
@@ -5419,6 +5516,28 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
             answer = session_call(a, session, args, message, sizeof message);
         else snprintf(message, sizeof message, "tcalc:%s takes %u arguments", name, session_operations[session].arity);
         *out = cetta_call_completed_value(answer ? answer : refusal(a, head, args, nargs, message));
+        return true;
+    }
+    if (!strcmp(name, "kernel_call") && nargs == 2) {
+        if (!cetta_word_kernel_call(a, space, args[0], args[1], out, message, sizeof message))
+            *out = cetta_call_completed_value(refusal(a, head, args, nargs, message));
+        return true;
+    }
+    if (!strcmp(name, "kernel") && nargs == 2 && is_string(args[0])) {
+        Atom *kernel = cetta_word_kernel(a, args[0]->ground.sval, args[0]->ground.slen, args[1], message, sizeof message);
+        *out = cetta_call_completed_value(kernel ? kernel : refusal(a, head, args, nargs, message));
+        return true;
+    }
+    if (!strcmp(name, "kernel_holds") && nargs == 4) {
+        const bool holds = atom_is_symbol(args[2], "True") || atom_is_symbol(args[2], "true") ||
+            (args[2]->kind == ATOM_GROUNDED && args[2]->ground.gkind == GV_BOOL && args[2]->ground.bval);
+        const bool said = cetta_word_kernel_holds(space, args[0], args[1], holds, args[3], message, sizeof message);
+        *out = cetta_call_completed_value(said ? args[0] : refusal(a, head, args, nargs, message));
+        return true;
+    }
+    if (!strcmp(name, "term_word") && nargs == 1) {
+        Atom *word = cetta_term_word(a, args[0]);
+        *out = cetta_call_completed_value(word ? word : refusal(a, head, args, nargs, "this term has no word of its own"));
         return true;
     }
     Operation op;
@@ -5625,67 +5744,5 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
         return true;
     }
 
-    /* the program and the profile, as the runner reads them */
-    bool program_text = is_string(args[0]);
-    if ((!program_text && args[0]->kind != ATOM_EXPR) || !is_string(args[1])) {
-        snprintf(message, sizeof message,
-                 "tcalc:%s takes a program as forms or text and a profile string", name);
-        *out = cetta_call_completed_value(refusal(a, head, args, nargs, message));
-        return true;
-    }
-    if (op == OP_PLANNED_OUTCOMES && (!args[2] || args[2]->kind != ATOM_GROUNDED ||
-        args[2]->ground.gkind != GV_INT || args[2]->ground.ival < 1 || args[2]->ground.ival > UINT32_MAX)) {
-        *out = cetta_call_completed_value(refusal(a, head, args, nargs,
-            "tcalc:planned-outcomes expects a positive 32-bit worker count"));
-        return true;
-    }
-    bool from_state = op == OP_STEP || op == OP_OUTCOMES_WITH;
-    if (from_state && (!args[2] || args[2]->kind != ATOM_EXPR)) {
-        snprintf(message, sizeof message, "tcalc:%s takes a state, an expression of atoms",
-                 op == OP_STEP ? "step" : "outcomes-with");
-        *out = cetta_call_completed_value(refusal(a, head, args, nargs, message));
-        return true;
-    }
-    size_t program_length = 0, third_length = 0;
-    char *printed = program_text ? NULL : lines_of(args[0], false, &program_length, message, sizeof message);
-    const char *program = program_text ? args[0]->ground.sval : printed;
-    if (program_text) program_length = args[0]->ground.slen;
-    char *third = from_state ? lines_of(args[2], true, &third_length, message, sizeof message)
-                : op == OP_QUERY ? text_of(args[2], &third_length, message, sizeof message) : NULL;
-    const char *profile = args[1]->ground.sval;
-    char *result_text = NULL, *error_text = NULL;
-    size_t result_length = 0, error_length = 0;
-    FILE *result = tc_text_open(&result_text, &result_length);
-    FILE *error = tc_text_open(&error_text, &error_length);
-    int status = 1;
-    if (program && result && error && (op == OP_OUTCOMES || op == OP_PLANNED_OUTCOMES || third)) {
-        if (op == OP_OUTCOMES || op == OP_PLANNED_OUTCOMES) {
-            bool ask = op == OP_PLANNED_OUTCOMES;
-            TcalcRunOptions options = {
-                .planner = cetta_tcalc_host_planner ? cetta_tcalc_host_planner() : NULL,
-                .workers = ask ? (uint32_t)args[2]->ground.ival : 1,
-                .interrupted = eval_native_interrupted
-            };
-            status = tcalc_run_text_options(program, program_length, "tcalc", profile,
-                                            &options, result, error);
-        } else if (from_state) {
-            /* Take the slot, not the cache lock. Overlapping callers have
-             * independent term pools and never wait for another search. */
-            TcalcSpaceCache *cache = program_text ? tcalc_space_cache_get(ctx) : NULL;
-            TcalcStepProgram *step = cache ? atomic_exchange(&cache->step, NULL) : NULL;
-            status = (op == OP_STEP ? tcalc_step_reuse : tcalc_outcomes_with)(
-                cache ? &step : NULL, program, program_length, third, third_length, profile, result, error);
-            if (step) tcalc_step_free(atomic_exchange(&cache->step, step));
-        } else
-            status = tcalc_query_text(program, program_length, third, third_length, profile, result, error);
-    }
-    bool whole = result && tc_text_close(result);
-    if (error) tc_text_close(error);
-    Atom *value = status == 0 && whole ? output_atoms(a, result_text, result_length) : NULL;
-    if (!value)
-        value = refusal(a, head, args, nargs, error_text && error_text[0] ? error_text :
-                        message[0] ? message : "error: out of memory");
-    free(printed); free(third); free(result_text); free(error_text);
-    *out = cetta_call_completed_value(value);
-    return true;
+    return module_text_call(ctx, a, head, args, nargs, op, NULL, out);
 }

@@ -392,7 +392,7 @@ typedef struct FastKernel {
     bool        document;
     bool        hidden;
     unsigned    skipped_literals;
-    uint64_t    remaining, work, attempt;
+    uint64_t    remaining, work, attempt, attempt_truncations;
     uint32_t    attempts;
     size_t      line, checked;
     uintptr_t   stack_anchor;
@@ -662,7 +662,7 @@ bool fk_tick_slow(FastKernel *k, uintptr_t frame, bool ticked);
 static inline __attribute__((always_inline)) bool fk_tick(FastKernel *k) {
     if (__builtin_expect(k->status != LEAN_ACCEPT || !k->remaining, 0))
         return fk_tick_slow(k, (uintptr_t)__builtin_frame_address(0), false);
-    --k->remaining;
+    k->remaining -= (k->remaining != UINT64_MAX);
     uint64_t w = ++k->work;
     if (__builtin_expect((w & 1023u) == 0, 0))
         return fk_tick_slow(k, (uintptr_t)__builtin_frame_address(0), true);

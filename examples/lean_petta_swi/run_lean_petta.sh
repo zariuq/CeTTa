@@ -1,21 +1,22 @@
 #!/bin/sh
 # Run CeTTa's unmodified PeTTa Lean kernel (lib/lean_search.metta and
-# lib/lean_check.metta) on CeTTa PeTTa, SWI-PeTTa (stable-fixed), or both
-# with cross-runtime witness replay verification.
+# lib/lean_check.metta) on native CeTTa PeTTa or the stable-fixed
+# PeTTa translator running on SWI-Prolog or CeTTa Prolog.
+# Use both for SWI-PeTTa and native PeTTa, or all to include CeTTa Prolog.
+# Multi-runtime searches replay every stream on every other host.
 #
 # Exit status contract:
 #   0  only if every started run printed a complete single-line `(Verified N ...)`
-#      verdict with exit 0 (and in `both` mode, both searches and both cross-replays
-#      agreed on the exact same N and axioms);
+#      verdict with exit 0 and every replay agreed on N and the axioms.
 #   1  if every started run found the export invalid (`(Invalid N ...)` with exit 1,
 #      excluding `(Invalid 0 (Unread ...))`) and agreed on the exact verdict line
-#      (both searches and both cross-replays in `both` mode);
+#      across the requested readers and their cross-replays.
 #   2  otherwise (Declined, Unproved, Unread, Failed, signals, mktemp failure,
 #      malformed/missing verdict, invalid CLI arguments, or any disagreement).
 #
 # Usage:
-#   examples/lean_petta_swi/run_lean_petta.sh [--runtime cetta|swi|both] \
-#       [--budget 155000] [--policy open|standard|sealed] [--petta-dir PATH] \
+#   examples/lean_petta_swi/run_lean_petta.sh [--runtime cetta|swi|cetta-prolog|both|all] \
+#       [--budget 155000] [--policy open|standard|sealed] [--petta-dir PATH] [--cetta FILE] \
 #       [--conversion derivable|release] [--opaque-by-declaration] [--witnesses FILE] EXPORT.ndjson
 #
 # With --opaque-by-declaration an admitted opaque binary Nat operation
@@ -124,7 +125,7 @@ if [ $# -gt 0 ]; then
 fi
 
 if [ -z "$EXPORT" ]; then
-    echo "usage: $0 [--runtime cetta|swi|both] [--budget N] [--policy NAME] [--conversion NAME] [--opaque-by-declaration] [--witnesses FILE] EXPORT.ndjson" >&2
+    echo "usage: $0 [--runtime cetta|swi|cetta-prolog|both|all] [--budget N] [--policy NAME] [--conversion NAME] [--opaque-by-declaration] [--witnesses FILE] EXPORT.ndjson" >&2
     exit 2
 fi
 
@@ -144,9 +145,9 @@ case "$BUDGET" in
 esac
 
 case "$RUNTIME" in
-    swi|cetta|both) ;;
+    swi|cetta|cetta-prolog|both|all) ;;
     *)
-        echo "unknown --runtime: $RUNTIME (expected cetta, swi, or both)" >&2
+        echo "unknown --runtime: $RUNTIME (expected cetta, swi, cetta-prolog, both, or all)" >&2
         exit 2
         ;;
 esac
@@ -243,12 +244,12 @@ classify_run() {
 run_reader() (
     cd "$REPO_ROOT" || exit 2
     case "$1" in
-        swi)
+        swi|cetta-prolog)
             tmp="$WORKDIR/run.metta"
             printf '%s\n' "!(import! &self \"$REPO_ESC/lib/petta/swi_stdlib_shim.metta\")
 !(swi:foreground-gc)
 !(swi:set-entry-dir \"$REPO_ESC\")" "$2" > "$tmp" || exit 2
-            run_proof_engine sh "$PETTA_DIR/run.sh" --silent "$tmp"
+            run_translated_petta "$1" "$tmp"
             ;;
         cetta)
             run_proof_engine "$CETTA_BIN" --lang petta --no-results -e "$2"
@@ -293,98 +294,93 @@ run_single() {
 }
 
 case "$RUNTIME" in
-    swi)
-        run_single swi
-        ;;
-    cetta)
-        run_single cetta
-        ;;
-    both)
-        if [ -n "$WITNESS_ABS" ]; then
-            out_swi="$WORKDIR/swi.replay.out"
-            out_cet="$WORKDIR/cet.replay.out"
-            run_saved swi > "$out_swi"
-            rc_swi=$?
-            run_saved cetta > "$out_cet"
-            rc_cet=$?
-            v_swi=$(last_nonempty_line "$out_swi") || exit 2
-            v_cet=$(last_nonempty_line "$out_cet") || exit 2
-            n_swi=$(nonempty_line_count "$out_swi") || exit 2
-            n_cet=$(nonempty_line_count "$out_cet") || exit 2
-            printf 'SWI-PeTTa   rc=%d  %s\n' "$rc_swi" "$v_swi" || exit 2
-            printf 'CeTTa-PeTTa rc=%d  %s\n' "$rc_cet" "$v_cet" || exit 2
-            s_swi=$(classify_run "$rc_swi" "$v_swi" "$n_swi" 1)
-            s_cet=$(classify_run "$rc_cet" "$v_cet" "$n_cet" 1)
-            if [ "$s_swi" -ne "$s_cet" ] || [ "$v_swi" != "$v_cet" ]; then
-                echo "DISAGREEMENT between SWI-PeTTa and CeTTa-PeTTa" >&2
-                exit 2
-            fi
-            exit "$s_swi"
-        fi
-
-        w_swi="$WORKDIR/swi.witnesses"
-        w_cet="$WORKDIR/cetta.witnesses"
-        out_swi="$WORKDIR/swi.out"
-        out_cet="$WORKDIR/cetta.out"
-        rep_c="$WORKDIR/replay_cetta.out"
-        rep_s="$WORKDIR/replay_swi.out"
-
-        run_search swi true > "$out_swi"
-        rc_swi=$?
-        run_search cetta true > "$out_cet"
-        rc_cet=$?
-
-        v_swi=$(last_nonempty_line "$out_swi") || exit 2
-        v_cet=$(last_nonempty_line "$out_cet") || exit 2
-        n_swi=$(nonempty_line_count "$out_swi") || exit 2
-        n_cet=$(nonempty_line_count "$out_cet") || exit 2
-        printf 'SWI-PeTTa   rc=%d  %s\n' "$rc_swi" "$v_swi" || exit 2
-        printf 'CeTTa-PeTTa rc=%d  %s\n' "$rc_cet" "$v_cet" || exit 2
-
-        s_swi=$(classify_run "$rc_swi" "$v_swi" "$n_swi" 0)
-        s_cet=$(classify_run "$rc_cet" "$v_cet" "$n_cet" 0)
-
-        if [ "$s_swi" -ne "$s_cet" ]; then
-            echo "DISAGREEMENT between SWI-PeTTa (class $s_swi) and CeTTa-PeTTa (class $s_cet)" >&2
-            exit 2
-        fi
-
-        # A negative result can depend on witnesses for the whole accepted prefix
-        # and a checked counterexample at the failing declaration.
-        # A policy decline has a checked prefix and a checked type too.
-        if [ "$s_swi" -eq 0 ] || [ "$s_swi" -eq 1 ] ||
-           { is_policy_decline "$rc_swi" "$v_swi" && is_policy_decline "$rc_cet" "$v_cet"; }; then
-            if [ "$v_swi" != "$v_cet" ]; then
-                echo "DISAGREEMENT on verdict between SWI-PeTTa and CeTTa-PeTTa" >&2
-                exit 2
-            fi
-            sed '$d' "$out_swi" > "$w_swi" || exit 2
-            sed '$d' "$out_cet" > "$w_cet" || exit 2
-            if cmp -s "$w_swi" "$w_cet"; then
-                echo "Witness stream: BYTE-EXACT MATCH ($(wc -l < "$w_swi") lines)" || exit 2
-            else
-                echo "Witness stream: differs in wording (replaying across runtimes)" || exit 2
-            fi
-            run_transcript cetta "$w_swi" > "$rep_c"
-            rc_rc=$?
-            run_transcript swi "$w_cet" > "$rep_s"
-            rc_rs=$?
-            v_rc=$(last_nonempty_line "$rep_c") || exit 2
-            v_rs=$(last_nonempty_line "$rep_s") || exit 2
-            n_rc=$(nonempty_line_count "$rep_c") || exit 2
-            n_rs=$(nonempty_line_count "$rep_s") || exit 2
-            printf 'Cross-replay SWI->CeTTa (rc=%d): %s\n' "$rc_rc" "$v_rc" || exit 2
-            printf 'Cross-replay CeTTa->SWI (rc=%d): %s\n' "$rc_rs" "$v_rs" || exit 2
-            sc_rc=$(classify_run "$rc_rc" "$v_rc" "$n_rc" 1)
-            sc_rs=$(classify_run "$rc_rs" "$v_rs" "$n_rs" 1)
-            if [ "$n_rc" -ne 1 ] || [ "$n_rs" -ne 1 ] ||
-               [ "$rc_rc" -ne "$rc_swi" ] || [ "$rc_rs" -ne "$rc_cet" ] ||
-               [ "$sc_rc" -ne "$s_swi" ] || [ "$sc_rs" -ne "$s_cet" ] || [ "$v_rc" != "$v_swi" ] || [ "$v_rs" != "$v_cet" ]; then
-                echo "CROSS-REPLAY MISMATCH or FAILURE" >&2
-                exit 2
-            fi
-            exit "$s_swi"
-        fi
-        exit 2
-        ;;
+    swi|cetta|cetta-prolog) run_single "$RUNTIME" ;;
+    both) set -- swi cetta ;;
+    all)  set -- swi cetta cetta-prolog ;;
 esac
+
+engine_name() {
+    case "$1" in
+        swi) echo SWI ;;
+        cetta) echo CeTTa ;;
+        cetta-prolog) echo CeTTa-Prolog ;;
+    esac
+}
+
+# Search once per selected runtime. A saved witness is already an
+# independent input and each checker must report just its verdict.
+first=$1
+agreed=yes
+for engine in "$@"; do
+    out="$WORKDIR/$engine.out"
+    if [ -n "$WITNESS_ABS" ]; then
+        run_saved "$engine" > "$out"
+        rc=$?
+        single=1
+    else
+        run_search "$engine" true > "$out"
+        rc=$?
+        single=0
+    fi
+    verdict=$(last_nonempty_line "$out") || exit 2
+    nlines=$(nonempty_line_count "$out") || exit 2
+    status=$(classify_run "$rc" "$verdict" "$nlines" "$single")
+    label=$(engine_name "$engine")
+    if [ "$engine" != cetta-prolog ]; then label="$label-PeTTa"; fi
+    printf '%-11s rc=%d  %s\n' "$label" "$rc" "$verdict" || exit 2
+    if [ "$engine" = "$first" ]; then
+        first_rc=$rc
+        first_verdict=$verdict
+        first_status=$status
+    elif [ "$status" -ne "$first_status" ] || [ "$rc" -ne "$first_rc" ] ||
+         [ "$verdict" != "$first_verdict" ]; then
+        agreed=no
+    fi
+done
+if [ "$agreed" != yes ]; then
+    echo "DISAGREEMENT on verdict between runtimes" >&2
+    exit 2
+fi
+if [ -n "$WITNESS_ABS" ]; then exit "$first_status"; fi
+# A negative result can require a checked prefix and a counterexample. Policy
+# declines also replay their prefix, retaining the undecided exit status.
+if [ "$first_status" -eq 2 ] && ! is_policy_decline "$first_rc" "$first_verdict"; then
+    exit 2
+fi
+
+same=yes
+for engine in "$@"; do
+    sed '$d' "$WORKDIR/$engine.out" > "$WORKDIR/$engine.witnesses" || exit 2
+    if ! cmp -s "$WORKDIR/$first.witnesses" "$WORKDIR/$engine.witnesses"; then
+        same=no
+    fi
+done
+if [ "$same" = yes ]; then
+    echo "Witness stream: BYTE-EXACT MATCH ($(wc -l < "$WORKDIR/$first.witnesses") lines)" || exit 2
+else
+    echo "Witness stream: differs in wording (replaying across runtimes)" || exit 2
+fi
+
+# Each ordered pair gets a fresh checker process, even for equal streams.
+# Continue after a mismatch to show which directions disagreed.
+for writer in "$@"; do
+    for reader in "$@"; do
+        if [ "$reader" = "$writer" ]; then continue; fi
+        out="$WORKDIR/replay.out"
+        run_transcript "$reader" "$WORKDIR/$writer.witnesses" > "$out"
+        rc=$?
+        verdict=$(last_nonempty_line "$out") || exit 2
+        nlines=$(nonempty_line_count "$out") || exit 2
+        printf 'Cross-replay %s->%s (rc=%d): %s\n' "$(engine_name "$writer")" \
+            "$(engine_name "$reader")" "$rc" "$verdict" || exit 2
+        if [ "$nlines" -ne 1 ] || [ "$rc" -ne "$first_rc" ] ||
+           [ "$verdict" != "$first_verdict" ]; then
+            agreed=no
+        fi
+    done
+done
+if [ "$agreed" != yes ]; then
+    echo "CROSS-REPLAY MISMATCH or FAILURE" >&2
+    exit 2
+fi
+exit "$first_status"

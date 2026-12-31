@@ -195,6 +195,38 @@ prolog:compound notation. Restrictions on variables are exported as
 put_attrs terms. Inspecting a projection does not call an attribute's
 user-defined printing hook.
 
+For example, examples/prolog/xml_text.metta keeps its facts in a
+native database. It passes a string to the SGML package on the SWI
+engine, then stores the escaped text back in the native database.
+With the swipl pkg-config package and library(sgml) installed, run
+
+    make BUILD=core ENABLE_LIB_PROLOG=1 cetta
+    ./cetta --lang petta --no-results examples/prolog/xml_text.metta
+
+The result pairs "one < two & three" with "one &lt; two &amp; three".
+The installed engine owns the foreign predicate. Loading the package
+there leaves the native database and its predicate table independent.
+Without that engine the example prints Skipped.
+
+Checking a theorem found by Prolog
+----------------------------------
+
+    make BUILD=core ENABLE_LIB_PROLOG=0 proof-checkers
+    ./cetta --no-results --lang petta examples/prolog/group_theory.metta
+
+The native SWI profile searches for a right inverse, a right unit
+and a double inverse using associativity, a left unit and left
+inverses. A later search can use an earlier result. Before presenting
+a proof to a checker, the program expands each earlier result into
+steps using just the hypotheses. Each English proof is followed by
+the judgments of the HOL Light kernel and the compiled definitions
+of Dedukti and Lean. All three checks run in the same CeTTa process.
+
+tests/prolog/theorems.metta also changes the claimed conclusion and
+a premise. For an independent check with the portable Lean kernel,
+including the PeTTa translator running on native Prolog, see
+examples/lean_petta_swi/README.md.
+
 PeTTa predicate imports
 -----------------------
 
@@ -320,9 +352,8 @@ looked for in the module user, so a script that is a module must export it.
 Double quotes produce length-delimited strings. The list [] and the atom
 '[]' are distinct. At the CeTTa boundary a list cell has head [|] and the
 terminator is the nullary expression ([]). In the ISO profiles the head
-is . and the terminator is the atom []. The SWI profile admits
-decimal integers beyond the machine range and promotes exact arithmetic
-using CeTTa's integer operations. Both ISO profiles remain bounded.
+is . and the terminator is the atom []. Integers have any size in every
+profile, as numbers in a text and as results of exact arithmetic.
 term_factorized/3,4 writes a term with shared or cyclic parts as a tree and
 equations: for X = f(Y,Y) and Y = g(a) term_factorized(X,T,S) gives T = f(A,A)
 and S = [A=g(a)]. term_minimal/2 gives the smallest graph for the same term,
@@ -687,6 +718,20 @@ A file of the same name supplied here comes first. A library may use
 engines and, where the threads flag is true, thread_create/3. Check
 dependencies on foreign extensions separately. Adding a search path
 does not provide an implementation of a foreign predicate.
+
+For example, set SWIPL_SRC to a swipl-devel checkout including its
+clpqr package. The following query runs the package's Prolog code
+on the native engine, including with ENABLE_LIB_PROLOG=0.
+
+    CLPQR="$SWIPL_SRC/packages/clpqr" ./cetta --lang prolog --profile swi \
+      --query "getenv('CLPQR',D),assertz(user:file_search_path(library,D)),use_module(library(clpr)),{X+Y=9,X-Y=3},writeln(point(X,Y)),halt."
+
+This prints point(6.0,3.0). The directory containing clpr.pl on an
+installed system also works, for example library/ext/clpqr below
+SWI's home directory. Add a directory for each required library root.
+The search does not descend into every package in the checkout.
+When a dependency needs SWI's C interface, use the optional engine
+from MeTTa as in examples/prolog/xml_text.metta.
 
 Installed packs are found in the directories where SWI-Prolog keeps them, or in
 those that the environment variable SWIPL_PACK_PATH lists. attach_packs/1,2 and
@@ -1401,24 +1446,28 @@ domain notifies its interested relations without waking a freeze/2
 waiting for a value. Retry restores both the domain and the observers.
 copy_term/3 returns goals that can constrain fresh variables again.
 
-The arithmetic reducer collects equal variables before narrowing the
-domains of a linear relation. It keeps type restrictions on variables
-whose coefficients cancel. For Y #= X+K and Y #= K-X, the two domains
-are intersected in common coordinates. A gap in one remains a gap in
-the other. For instance, X in 1\/4..6, Y #= 10-X gives Y in 4..6\/9.
-Other linear bounds use the minimum possible contribution of the
-remaining terms. For unbounded domains an endpoint can keep moving
-forever, so a change of that endpoint alone need not cause another
-pass. Binding a variable still rechecks the relation.
+A relation collects equal variables first. A variable that cancels still
+has to be an integer. A sum compares the least and the greatest value of
+each variable, and all of their values once only two variables are left:
+X in 1\/4..6, Y #= 10-X gives Y in 4..6\/9. If two variables have the same
+value in any case, they become one. All values that are found together are
+bound before a goal of freeze/2 runs that waits for one of them. Numbers
+have any size. A domain without an end could get smaller for ever, as with
+X #> Y, Y #> X. Then the search for its new end stops after some rounds, and
+the relations wait for the next change.
 
-all_different/1 excludes values already assigned. all_distinct/1 can
-also remove values that cannot participate in any complete matching.
-For example, after [X,Y] ins 1..2, Z in 1..4, all_distinct([X,Y,Z]),
-Z ranges over 3..4. CeTTa's distinct representative service computes
-supports and the values occupied in every matching. For n unassigned
-places, only domains with fewer than n remaining values need to be
-enumerated. The others keep their interval representation. Unbounded
-domains receive only the fixed exclusions until they become finite.
+all_different/1 takes the values that some variables have from the others.
+all_distinct/1 leaves only values that occur in some choice of different
+values for all: after [X,Y] ins 1..2, Z in 1..4, all_distinct([X,Y,Z]),
+Z ranges over 3..4. Among n variables without a value, one that has at least
+n values left takes nothing from the others. So wide domains are never
+enumerated, and those without an end lose only the values that others have.
+
+A formula waits as it was stated, less what has been decided. After
+B #<==> X #> Y #/\ C, C = 1 the goal B #<==> X #> Y is left. A formula about
+one variable is a range: X #> 3 #/\ X #< 7 #<==> B waits as X in 4..6 #<==> B.
+tuples_in/2 waits with the rows that are still possible.
+
 For a finite search use label/1 or labeling/2. Propagation alone does
 not decide satisfiability of a conjunction of relations.
 
@@ -1427,8 +1476,12 @@ values with #<==>/2 and its relatives, sum/3, scalar_product/4, chain/2,
 lex_chain/1, element/3, tuples_in/2, global_cardinality/2, circuit/1,
 serialized/2, cumulative/2, disjoint2/1 and automaton/3. A constraint that
 waits is the goal itself, so copy_term/3 shows it as a program can state it.
-Domains are often narrower than in SWI-Prolog. A relation with a term that
-has no value, such as X // 0, is false.
+Domains are often narrower than in SWI-Prolog. So labeling/2 can choose
+another variable first with ff, ffc, min or max, and give the same answers in
+another order. After X in 1..6, Y in 0..1, X mod 4 #= 1 the domain of X is
+1\/5 here and 1..5 in SWI-Prolog. The option ff begins with X here, and
+with Y there. A relation with a term that has no value, such as X // 0, is
+false.
 
 library(clpb) decides formulas over Boolean variables with sat/1, taut/2,
 sat_count/2 and weighted_maximum/3. A constraint is refused as soon as no
@@ -2447,8 +2500,8 @@ selector that needs the full goal builds it before saving the cursor.
 Direct text queries and structured calls use the same search context
 for predicate calls, equations, structural operations and
 ordinary compound control. A query can combine conjunction, disjunction,
-conditionals, negation, cut and call/1 through call/8. A meta-call fixes
-its control structure on entry and delimits its own cut. For example,
+conditionals, negation, cut and call with further arguments. A meta-call
+fixes its control structure on entry and delimits its own cut. For example,
 after selecting an answer from pick(X), a direct cut commits to that
 answer. Executing call(!) leaves the remaining answers available.
 once/1 runs its goal as such a call, then commits exactly the alternatives
@@ -3181,16 +3234,12 @@ standard allows alternatives. They do not constitute certification.
             sentence. Quotes and comments can contain periods. A malformed
             UTF-8 character read consumes its invalid prefix. A peek leaves
             the prefix in place. The next valid character is preserved.
-            Integers outside the literal range give representation errors
-            min_integer or max_integer according to sign. Overflow or
-            complete underflow in a floating literal gives syntax_error(float).
-            Some nesting is limited and gives resource_error beyond the
-            limit. The reason is goal_depth for a grammar body of more
-            than 16,384 levels, where the right side of a sequence or
-            alternative adds none. It is term_depth for more than 512
-            levels in an expression of library(clpfd) or in a value
-            passed to or from Python, and include_depth for more than 128
-            nested sources. Exhausted file descriptors give open_streams.
+            Overflow or complete underflow in a floating literal gives
+            syntax_error(float). Terms, goals, grammar bodies and sources
+            nest to any depth. A value passed to or from Python nests to
+            512 levels, and beyond that raises
+            resource_error(term_depth). Exhausted file descriptors give
+            open_streams.
 
             In the SWI profile stack_limit is a soft byte limit on the
             query's terms, goals, choices and undo records. It defaults
@@ -3260,23 +3309,25 @@ standard allows alternatives. They do not constitute certification.
 8.14.6,     visible on the next call. Saved stream terms remain unique
 8.17.2      across close and reopen, even with the same alias.
 
-8.15–8.17   Negation, once, repeat, call through arity eight and false.
+8.15–8.17   Negation, once, repeat, false and call. The standard lists
+            call/1 to call/8, and iso-strict keeps to that. In iso a
+            goal can get any number of further arguments.
             Atom length, concatenation and substring relations, atom and
             number character/code conversions, char_code, flags and halt.
-            Defaults are bounded(true), integer_rounding_function(toward_zero),
-            max_arity(65535), unknown(error), char_conversion(on),
+            Defaults are bounded(false), integer_rounding_function(toward_zero),
+            max_arity(unbounded), unknown(error), char_conversion(on),
             debug(off) and double_quotes(codes). Debug is a flag only.
             With unknown(warning) a missing procedure writes a diagnostic
             and fails. With unknown(fail) it fails silently. halt stops
             the session and returns status zero. halt/1 uses its integer as
-            the host C exit status. The maximum integer is
-            9223372036854775807 and the minimum is -9223372036854775808.
+            the host C exit status. The flags max_integer and min_integer have
+            no value (7.11.1).
             For number_chars and number_codes, a complete sequence is
             parsed even when the number is bound.
             A variable element or tail selects canonical output.
 
-9           Exact small-integer arithmetic reports overflow at the signed
-            64-bit bounds. // and rem truncate toward zero. div and mod
+9           Integer arithmetic is exact and has no bounds.
+            // and rem truncate toward zero. div and mod
             use floor. Mixed min and max return an original argument,
             choosing the first on a tie. There is one zero, so -0.0 is
             read, computed and written as 0.0. Floating values use finite
@@ -3291,7 +3342,6 @@ standard allows alternatives. They do not constitute certification.
             integer, so round(-3.5) gives -3.
             Negative shift counts reverse direction. Bitwise operations
             use signed two's complement with arithmetic right shift.
-            Shifting left beyond the integer range reports int_overflow.
             Floating output uses the first precision from 1 to 17
             significant digits that reproduces the same host double.
             Unary signs, abs, sign, float, integer and fractional parts,
@@ -3393,15 +3443,14 @@ depend on its extensions or an implementation-defined choice.
   notes in Ciao's tests cite the editor of the standard for this.
   Comparing it with the current stream fails. Attempting to read it
   reports an existence error (7.10.2.1, 8.11.1, 8.11.2, 8.12).
-* Use max_arity to obtain the arity bound (7.11, 8.9). CeTTa uses that
-  bound for both terms and predicates. There is no separate flag for a
-  procedure limit.
+* The flag max_arity is unbounded (7.11, 8.9). A term, a call and a
+  predicate have as many arguments as there is memory for.
 * The alternative spelling in number_chars(3.3,['3','.','3','E',+,'0'])
   parses to the same double as 3.3 and succeeds (8.16.7.4). A spelling
   such as ['4','2','.','0'] fails against integer 42. A complete list
   with no number, such as [], raises a syntax error.
 * Integer 0^(-1) raises evaluation_error(undefined) (9.3.10).
-  A power outside the bounded integer range raises int_overflow.
+  A power that does not fit into the memory raises resource_error.
   A floating base with a large integer exponent keeps its exact parity.
   For example (-1.0)^9007199254740993 evaluates to -1.0.
 * A clause/2 body is a pattern. A compound such as (a,3) can be used
@@ -3801,6 +3850,21 @@ of PeTTa in PROLOG_PROVER_PETTA. bench-prolog-import-growth covers all
 eight files. Each reader must reproduce the complete ordered output
 before the timed counts run in rotating order.
 
+For an application-level breakdown, set PETTA to the translator
+directory and BC to the absolute phase2/bc directory of the proof
+corpus. The comparison uses patham9/PeTTa at ee5cacb6 and
+yenat/ai-mathematician at 62327509. Run each in a fresh process.
+
+    B=benchmarks/prolog/petta_library_phases.metta
+    sh "$PETTA/run.sh" "$B" "$BC" --silent
+    ./cetta --lang prolog --profile swi "$PETTA/src/main.pl" -- "$B" "$BC" --silent
+
+The twelve time measurements separate the imports of the prover,
+its levels, the eight libraries and their order from the construction
+of the searchable rules. They measure CPU seconds inside PeTTa.
+Check for (rules 2517). This diagnostic omits process startup and
+proof search. The full batches check the answers and proof terms.
+
 bench-prolog-retained-collections times PROLOG_COLLECTIONS collections
 of an unread global list, checks each item and reports the stack after
 deletion. bench-prolog-grammar-scans checks the suffix of each call to
@@ -3881,25 +3945,23 @@ CeTTa process with the selected profile. The adapter supplies the Ciao
 library helpers used by these tests, adjusts quoting and test paths,
 uses a pseudo-terminal and pipes, and checks specified output bytes.
 It compares the first outcome and the postcondition. It omits two
-Ciao-specific counterparts and 17 tests for unbounded integers.
-
-Run ciao.py with --supplement instead of --profile for those 19 cases.
-The native swi profile runs catch_test4b and abolish_test12b as written.
-For the other 17 it checks that integers are unbounded and enables the
-iso flag. These results are separate from the two bounded ISO scores.
+Ciao-specific counterparts, catch_test4b and abolish_test12b.
 
 This command prints every difference and exits nonzero if any occur.
-Of the 1,074 adapted assertions, the following differ in both profiles.
+Of the 1,091 adapted assertions, the following differ in both profiles.
 See the choices above for their interpretation.
 
     catch_test4                      outer test handler catches the ball
     abolish_test12                   nonstandard max_procedure_arity flag
+    functor_test17, univ_test18,     arithmetic with the flag max_arity,
+    read_test21                      which is unbounded (7.11.2.3)
     bagof_test9, setof_test11        nested ^/2
     getchar_test22, getcode_test33   zero character on input
     peekchar_test22, peekcode_test33 zero character on lookahead
     char_conversion_test2            unterminated input
     numberchars_test5                equivalent floating representation
-    eval_test69i, eval_test69l        undefined power and bounded overflow
+    eval_test69i, eval_test69l       undefined power and the name of the
+                                     resource that 2^(2^60) runs out of
 
 Two further cases differ in iso-strict. current_op_test4 reports a
 domain error for specifier 0. In putbyte_test9 the culprit of the
@@ -3932,10 +3994,11 @@ The 192 tests.lgt files used for this comparison have the combined
 SHA-256 3b98568beac66714ec24688a75ce36facd8848390363353ec648c25216575cdb
 (hash the sorted relative file list in sha256sum format). On a
 non-root Unix account the selected branches contain 3,633 declarations.
-Of these, 33 are disabled in the source, 1,041 are in extension units and
+Of these, 33 are disabled in the source, 930 are in extension units and
 six are properties sampled separately on 100 inputs each. A precondition
-excludes 11 more in iso and 12 in iso-strict. Of the remaining cases
-2,483 agree and 59 differ in iso, 2,474 agree and 67 differ in iso-strict.
+excludes 39 more in iso and 40 in iso-strict, 19 of them because they ask
+for bounded integers. Of the remaining cases 2,564 agree and 61 differ in
+iso, 2,555 agree and 69 differ in iso-strict.
 
 The following differences occur in both profiles.
 
@@ -3951,6 +4014,7 @@ The following differences occur in both profiles.
   with the current stream. The issued handle is a stream term here
   and the comparison fails (7.10.2.1, 8.11.1 and 8.11.2).
 * lgt_number_30 expects 0'' to denote a quote. Use 0''' for code 39.
+* Two of the tests for unbounded integers use format/2 and format/3.
 
 Two further cases in iso expect a syntax error for 1e33 and 1E33.
 The strict profile has ten further differences. Three use the

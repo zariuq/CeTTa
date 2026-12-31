@@ -89,11 +89,15 @@ class LangReport:
 # LOW-LEVEL CETTA INTERFACE (ONLY SERIALIZED QUERIES — NO SHARED SEMANTICS)
 # =============================================================================
 
-def compile_module(ctx: Ctx, mod_path: Path, out_tc: Path, theory: str = "") -> tuple[bool, str]:
+def compile_module(ctx: Ctx, mod_path: Path, out_tc: Path, theory: str = "",
+                   *, focus: bool = False) -> tuple[bool, str]:
+    # Proof, canonicalization and outcome queries use the infer declarations.
+    # The fresh-name oracle drives explicit focus continuations instead.
+    compiler = "gslt:compile-transform" if focus else "gslt:compile-inferences"
     drv = out_tc.with_suffix(".compile.metta")
     drv.write_text(
         f'!(import! &self {json.dumps(str(LIB_MODAL))})\n'
-        f'!(let $c (gslt:compile-transform {json.dumps(str(mod_path))} {json.dumps(theory)} LNil) '
+        f'!(let $c ({compiler} {json.dumps(str(mod_path))} {json.dumps(theory)} LNil) '
         f'(case $c (((Compiled $r $f $t) (let $_ (fs:write {json.dumps(str(out_tc))} $t) (println! (OK $r $f)))) '
         f'($e (println! (ERR $e))))))\n'
     )
@@ -314,7 +318,7 @@ def run_modal_query(
     drv = ctx.work / f"{tag}_mod.metta"
     drv.write_text(
         f'!(import! &self {json.dumps(str(LIB_MODAL))})\n'
-        f'!(RES "m" (gslt:observe-transform-modal declared '
+        f'!(RES "m" (gslt:observe-transform-modal (receipts declared) '
         f'(at (stage {json.dumps(str(mod_path))} "") "{sort}" {term_s}) {formula_s} LNil {budget}))\n'
     )
     proc = subprocess.run([str(ctx.binary), str(drv)], capture_output=True, text=True)
@@ -341,6 +345,7 @@ def run_mutations(
     theory: str = "",
     pass_mod_path: bool = False,
     require_execution: bool = False,
+    focus: bool = False,
 ):
     if not ctx.mutations:
         return
@@ -361,7 +366,7 @@ def run_mutations(
         m_tc = ctx.work / f"mut_{rep.name}_{idx}_{mname}.tcalc"
         mut_text = orig_text.replace(old, new, 1)
         m_mod.write_text(mut_text)
-        ok, tc_or_err = compile_module(ctx, m_mod, m_tc, theory=theory)
+        ok, tc_or_err = compile_module(ctx, m_mod, m_tc, theory=theory, focus=focus)
         if not ok:
             if require_execution or "gslt:invalid" not in tc_or_err or "import of a module" in tc_or_err:
                 raise RuntimeError(f"mutation {mname} did not reach its definition: {tc_or_err}")
@@ -914,7 +919,7 @@ def py_rho_with_new_reachable(start_cfg, fresh_table: dict) -> tuple[set, set]:
 def test_rho_with_new(ctx: Ctx) -> LangReport:
     rep = LangReport("Group1_NamesScope", "RhoWithNew")
     mod_path = GSLT_MODS / "RhoWithNew.module"
-    ok, tc = compile_module(ctx, mod_path, ctx.work / "g1_RhoWithNew.tcalc")
+    ok, tc = compile_module(ctx, mod_path, ctx.work / "g1_RhoWithNew.tcalc", focus=True)
     if not ok:
         rep.wrongs.append(f"compile failed: {tc}")
         return rep
@@ -1033,7 +1038,7 @@ def test_rho_with_new(ctx: Ctx) -> LangReport:
         ("drop_Compute", 'Compute : if p ~> q then "Config"(w,p) ~> "Config"(w,q);', ""),
         ("break_Allocate_subst", '"Config"("WorldExtend"(w,n),[n/#0]p);', '"Config"("WorldExtend"(w,n),"PZero");'),
     ]
-    run_mutations(ctx, rep, mod_path, muts, checker, require_execution=True)
+    run_mutations(ctx, rep, mod_path, muts, checker, require_execution=True, focus=True)
     return rep
 
 

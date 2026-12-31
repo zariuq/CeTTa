@@ -1,0 +1,57 @@
+-- Premises that look at a whole search: `once` takes its first answer, `collect`
+-- the bag of all, `not` says that there is none. Here a search of one of them
+-- stands inside the search of another, over the same judgment.
+Module Searches {
+  Theory Base() {
+    Types { T; }
+    Terms {
+      A . |- "a" : T;
+      B . |- "b" : T;
+      C . |- "c" : T;
+      D . |- "d" : T;
+      E . |- "e" : T;
+      F . |- "f" : T;
+      G . |- "g" : T;
+      H . |- "h" : T;
+      Pair . x:T, y:T |- "(" x "," y ")" : T;
+      Bag . xs:HashBag(T) |- "{" xs sep(",") "}" : T;
+      Under . ^x.body:[T -> T] |- "under" x body : T;
+    }
+    Judgments { value(T) -> (T); }
+    Inferences {
+      -- one answer stands twice
+      A1 . |- value("A", "A");
+      A2 . |- value("A", "B");
+      A3 . |- value("A", "A");
+      -- a bag inside of the search of a bag
+      D1 . vs:HashBag(T) | collect(vs, v, value("A", v)) |- value("D", "Bag"({...vs}));
+      D2 . |- value("D", "C");
+      E1 . vs:HashBag(T) | collect(vs, v, value("D", v)) |- value("E", "Bag"({...vs}));
+      -- a first answer behind a bag, which leaves the next inference in its place
+      F1 . v:T, ws:HashBag(T) | collect(ws, w, value("A", w)), once value("D", v) |- value("F", "Pair"(v, "Bag"({...ws})));
+      F2 . |- value("F", "B");
+      -- an answer, and a search without an end
+      G1 . |- value("G", "A");
+      G2 . v:T | value("G", v) |- value("G", v);
+      H1 . v:T | once value("G", v) |- value("H", v);
+      H2 . v:T | value("A", v) |- value("H", v);
+      PairOf . x:T, y:T, v:T, w:T | value(x, v), value(y, w) |- value("Pair"(x, y), "Pair"(v, w));
+      -- under a binder
+      Below . | once value(i, r) |- value("Under"(^x.i), "Under"(^x.r));
+    }
+  }
+  Theory Searches() {
+    Base()
+    Judgments { all(T) -> (T); one(T) -> (T); both(T) -> (T); fits(T); firsts(T) -> (T); none(T); below(T) -> (T); }
+    Inferences {
+      All . x:T, vs:HashBag(T) | collect(vs, v, value(x, v)) |- all(x, "Bag"({...vs}));
+      One . x:T, v:T | once value(x, v) |- one(x, v);
+      Both . x:T, v:T, ws:HashBag(T) | collect(ws, w, value(x, w)), once value(x, v) |- both(x, "Pair"("Bag"({...ws}), v));
+      -- what is written for the answer belongs to the question
+      Fits . x:T | once value(x, "B") |- fits(x);
+      Firsts . x:T, vs:HashBag(T) | collect(vs, v, value(x, "Pair"(v, "B"))) |- firsts(x, "Bag"({...vs}));
+      None . x:T | not one(x) |- none(x);
+      AllBelow . | collect(vs, v, value(i, v)) |- below("Under"(^x.i), "Bag"({...vs}));
+    }
+  }
+}

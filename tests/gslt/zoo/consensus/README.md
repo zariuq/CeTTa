@@ -1,11 +1,12 @@
 # When one agent gives two answers
 
 Two people can both act reasonably on their own messages and still make
-incompatible decisions. These experiments separate three questions.
+incompatible decisions. These experiments separate four questions.
 
 * How many different people authorized the answer?
 * Is it still an answer to the current question?
 * Has anyone already used the right to publish?
+* Which call did the checking?
 
 Run from the root of the CeTTa checkout.
 
@@ -129,6 +130,54 @@ gives the least number of labels for an equality test. It is
 labels, two revisions close enough for a single job to cross must share
 a label. The owner has to enforce the edit bound independently. A short
 counter alone cannot tell how often it has wrapped.
+
+## Which call did the checking?
+
+[Tickets](Tickets.module) starts with one desk for a question. When a
+worker begins, the desk records the worker's name and the current
+revision on a ticket. To publish, the ticket must still be current
+and the right must be free. Vary two rules.
+
+* May a new check replace the ticket while the first worker is busy?
+* Can a different worker use that ticket?
+
+Alice and Bob each have one request. The question can change once.
+
+| Whose ticket works? | Wait for the desk | Allow replacement |
+| --- | ---: | ---: |
+| Same worker | 32 states, fresh | 54 states, fresh |
+| Any worker | 32 states, fresh | 56 states, stale |
+
+The shortest failure takes four moves.
+
+1. Alice reads revision 0.
+2. The question changes to revision 1.
+3. Bob reads revision 1 and replaces the ticket.
+4. Alice publishes her old answer. The desk checks Bob's ticket.
+
+Now give both requests to Alice. With replacement, **both** rows
+reach 53 states and both admit an old answer. A worker name cannot
+distinguish two calls by the same worker.
+
+There is also a way to get stuck without a single edit. Alice starts,
+Bob replaces her ticket, then Bob withdraws. Alice has a current draft
+and the right is free. The empty desk has no ticket to check. There
+is only one state from here, counting the state itself.
+
+In `Carried` the saved revision travels with the work. On return, one
+step checks that revision and spends the right. With either assignment
+of names there are 45 states, all fresh. After the withdrawal there
+are three possibilities including the starting state. Alice can
+withdraw too, or publish. This is a local progress result. Scheduling,
+crashes and delivery to an external service are separate questions.
+
+In Lean, `GSLT.Coordination.ReplySlot.Tickets.safe_iff` shows that for
+all finite batches of distinct requests a single ticket is safe exactly
+when checks are serialized or the publication labels distinguish
+requests. `four_required` and `crossed` give the sharp length of the
+failure. `Carried.project` maps every safe desk run to one with the
+revision carried by each worker. `Carried.stranded` explains the extra
+move that the desk loses.
 
 ## Further reading
 

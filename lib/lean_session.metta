@@ -504,6 +504,7 @@
          (case $answer
            (((cons $_operation (cons answered $_terms)) (Admitted))
             ((cons $_operation (cons empty $_terms)) (NotAdmitted))
+            ((cons $_operation (cons refused $_terms)) (NotAdmitted))
             ($_ (lean-session:asked $question $answer))))))
       ($_ (lean-session:type $question $levels $variables)))))
 ; What a type is when it is computed. The question is asked under the level parameters and the
@@ -546,6 +547,7 @@
            (cons $parts ()))))
          (let $_kept (lean-session:keep $entries $first) (lean-session:parts $parts)))
         ((cons asked (cons empty $_more)) (empty))
+        ((cons asked (cons refused $_more)) (empty))
         ((cons asked (cons $end $_more))
          (let $why (checker:ended $judgment $end) (lean-session:ends $judgment $why)))
         ((Error $_call $why)

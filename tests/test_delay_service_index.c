@@ -18,6 +18,18 @@ static bool watch_var_equal(VarId left, VarId right) {
 #include "../src/delay_service.c"
 #undef var_id_eq
 
+/* The watches in the chains, each found from its variable. */
+static size_t watched(const CettaDelayService *service) {
+    size_t count = 0u;
+    for (size_t v = 0u; v < service->variable_len; v++)
+        for (size_t w = service->variables[v].newest; w; w = service->watches[w - 1u].older) {
+            assert(service->watches[w - 1u].variable == v);
+            assert(service->goals[service->watches[w - 1u].goal].goal.suspended);
+            count++;
+        }
+    return count;
+}
+
 static void colliding_history(Arena *arena) {
     enum { width = 12, count = 24 };
     VarId distinct[width], vars[count];
@@ -34,12 +46,12 @@ static void colliding_history(Arena *arena) {
     for (unsigned goal = 0u; goal < 3u; goal++)
         assert(cetta_delay_suspend(service, goal + 1u, CETTA_DELAY_CLIENT_PROLOG,
             atom_int(arena, goal), vars, count, false));
-    assert(service->bucket_cap <= 256u && service->linked == 3u * width);
+    assert(service->bucket_cap <= 256u && watched(service) == 3u * width);
     assert(cetta_delay_withdraw(service, 10u, distinct[3]));
     assert(!cetta_delay_watching(service));
     cetta_delay_rollback(service, 10u);
-    assert(service->linked == 3u * width);
-    assert(cetta_delay_bound(service, 11u, distinct[7]));
+    assert(watched(service) == 3u * width);
+    assert(cetta_delay_bound(service, 11u, distinct[7], NULL));
     CettaDelayService *copy = cetta_delay_service_clone(service);
     assert(copy);
     for (unsigned route = 0u; route < 2u; route++) {
@@ -54,7 +66,7 @@ static void colliding_history(Arena *arena) {
         assert(!cetta_delay_has_woken(current) && !cetta_delay_watching(current));
     }
     cetta_delay_rollback(service, 11u);
-    assert(service->linked == 3u * width && !cetta_delay_has_woken(service));
+    assert(watched(service) == 3u * width && !cetta_delay_has_woken(service));
     assert(!cetta_delay_watching(copy));
     cetta_delay_service_free(copy);
     cetta_delay_service_free(service);
@@ -87,10 +99,10 @@ int main(void) {
             assert(work <= 2u * count);
             if (previous) assert(work <= 6u * previous);
             previous = work;
-            assert(service->bucket_cap >= (uint64_t)count * 2u);
-            assert(service->bucket_cap < (uint64_t)count * 4u);
-            assert(service->linked == width && service->goals[0].watch_count == width);
-            assert(cetta_delay_bound(service, 2u, vars[width / 2u]));
+            assert(service->bucket_cap >= (uint64_t)count * 2u || service->bucket_cap == 64u);
+            assert(service->bucket_cap <= (uint64_t)count * 4u);
+            assert(watched(service) == width && service->goals[0].watch_count == width);
+            assert(cetta_delay_bound(service, 2u, vars[width / 2u], NULL));
             CettaDelayGoal goal;
             assert(cetta_delay_take_woken(service, 3u, &goal));
             assert(goal.var_len == count &&

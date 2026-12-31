@@ -36,7 +36,7 @@ MEGALODON_ABY_DEPS = $(MEGALODON_ABY_NAMES) \
 	native/rule_components/rc_intern.c native/rule_components/rc_memo.c \
 	$(wildcard native/rule_components/*.h)
 MEGALODON_HEADERS = $(wildcard native/megalodon/*.h) native/rule_module/rc_hole_ledger.h src/deep_call.h \
-	native/ranked_comparison_provider_v1.h
+	native/ranked_comparison_provider_v1.h native/mam/cetta_mam_sym_relation.h native/mam/cetta_mam_row_index.h
 MEGALODON_TEST_CFLAGS ?= -O2 -g -std=c11 -Wall -Wextra -Wpedantic -Werror -D_GNU_SOURCE -pthread
 # The sanitized units also inject allocation failure at every allocation
 # site they exercise (MG_TEST_HOOKS).

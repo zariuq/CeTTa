@@ -1,14 +1,14 @@
 #!/bin/sh
-# Engine-agnostic PeTTa CLI adapter for SWI-PeTTa (stable-fixed) that mirrors
-# CeTTa's `--lang petta [--no-results] [-e PROGRAM | FILE]` interface so
-# tests/lean/metta_kernel/check_lean_kernel.py qualifies both runtimes with
-# zero engine-specific logic in the test harness and zero temp files in the
-# repository worktree.
+# Run the PeTTa translator with CeTTa's --lang petta CLI conventions.
+# PETTA_HOST chooses swi (default) or cetta-prolog. Both use the same
+# prelude and preserve the source directory for relative imports.
 set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
 PETTA_DIR="${PETTA_DIR:-$REPO_ROOT/../PeTTa}"
+PETTA_HOST="${PETTA_HOST:-swi}"
+CETTA_BIN="${CETTA_BIN:-$REPO_ROOT/cetta}"
 
 EXPR=""
 FILE=""
@@ -47,7 +47,7 @@ tmp="$WORKDIR/run.metta"
 if [ -n "$EXPR" ]; then
     PWD_ESC=$(metta_escape "$PWD")
     printf '!(import! &self "%s")\n!(swi:foreground-gc)\n!(swi:set-entry-dir "%s")\n%s\n' "$SHIM_ESC" "$PWD_ESC" "$EXPR" > "$tmp"
-    run_proof_engine sh "$PETTA_DIR/run.sh" --silent "$tmp"
+    run_translated_petta "$PETTA_HOST" "$tmp"
     exit $?
 fi
 
@@ -56,7 +56,7 @@ if [ -n "$FILE" ]; then
     FILE_DIR_ESC=$(metta_escape "$FILE_DIR")
     printf '!(import! &self "%s")\n!(swi:foreground-gc)\n!(swi:set-entry-dir "%s")\n' "$SHIM_ESC" "$FILE_DIR_ESC" > "$tmp"
     cat "$FILE" >> "$tmp"
-    run_proof_engine sh "$PETTA_DIR/run.sh" --silent "$tmp"
+    run_translated_petta "$PETTA_HOST" "$tmp"
     exit $?
 fi
 

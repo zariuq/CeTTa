@@ -43,6 +43,12 @@ static uint64_t drain(CettaRelationalCountCursor *cursor, const Space *space,
 
 #ifdef CETTA_RELATIONAL_FAULT_CONTROLS
 static size_t allocation_budget = SIZE_MAX;
+
+/* A refused allocation is reported to its caller, as under a memory limit. */
+bool cetta_native_memory_recover(void);
+bool cetta_native_memory_recover(void) {
+    return allocation_budget != SIZE_MAX;
+}
 void *__real_malloc(size_t size);
 void *__real_calloc(size_t count, size_t size);
 void *__real_realloc(void *pointer, size_t size);
@@ -569,6 +575,141 @@ static void stored_variables(TermUniverse *universe, Arena *arena) {
     assert(cetta_relational_plan_count(plan, &space, &count, NULL));
     assert(count == reference(&space, arena, single, 1u, NULL) && count == 2u);
     cetta_relational_plan_free(plan);
+    space_free(&space);
+}
+
+typedef struct {
+    size_t slot, len;
+    AtomId ids[64];
+    uint64_t weights[64];
+} SeenValues;
+
+static bool see_value(void *context, const AtomId *values, uint64_t weight) {
+    SeenValues *seen = context;
+    size_t i = 0u;
+    while (i < seen->len && seen->ids[i] != values[seen->slot])
+        i++;
+    if (i == seen->len) {
+        assert(i < 64u);
+        seen->ids[seen->len++] = values[seen->slot];
+    }
+    seen->weights[i] += weight;
+    return true;
+}
+
+/* An enumeration that shows one variable gives its values as often as nested
+ * loops do, whatever the other variables have. */
+static void check_view(Space *space, Arena *arena, Atom **patterns, size_t count,
+                       Atom *variable) {
+    const CettaRelationalView view = {&variable->var_id, 1u};
+    CettaRelationalPlan *plan = NULL;
+    assert(cetta_relational_plan_prepare_view(space, arena, patterns, count, &view, &plan));
+    SeenValues seen = {.slot = cetta_relational_plan_variable_index(plan, variable->var_id)};
+    uint64_t total = 0u;
+    assert(cetta_relational_plan_enumerate(plan, space, see_value, &seen, &total, NULL));
+    cetta_relational_plan_free(plan);
+    BindingSet answers;
+    binding_set_init(&answers);
+    space_query_conjunction(space, arena, patterns, (CettaExprLen)count, NULL, &answers);
+    assert(total == answers.len && total > 0u);
+    for (size_t i = 0u; i < answers.len; i++) {
+        AtomId id = term_universe_lookup_atom_id(space->native.universe,
+            bindings_apply(&answers.items[i], arena, variable));
+        size_t at = 0u;
+        while (at < seen.len && seen.ids[at] != id)
+            at++;
+        assert(at < seen.len && seen.weights[at]-- > 0u);
+    }
+    binding_set_free(&answers);
+}
+
+/* Open atoms whose variables lie inside other terms. What they hold where no
+ * other pattern reads does not matter: those that leave the same query are
+ * counted by one plan. One whose value no other atom has is left out. */
+static void stored_terms(TermUniverse *universe, Arena *arena) {
+    Atom *family = parse(arena, "(, (edge $x $y) (edge $y $x) (label $x $y $n $t))");
+    Atom **patterns = family->expr.elems + 1u;
+    Space space;
+    space_init_with_universe(&space, universe);
+    space.kind = SPACE_KIND_STACK;
+    const char *facts[] = {
+        "(edge 1 2)", "(edge 2 1)", "(edge 3 3)", "(edge 2 3)", "(edge 4 4)",
+        "(label $a $b first (pair $a $b))", "(label $a $b second (pair $b $a))",
+        "(label $a $a same (one $a))", "(label 1 $b from (one $b))",
+        "(label 7 $b nowhere (one $b))", "(label 3 3 closed end)",
+    };
+    for (size_t i = 0u; i < sizeof(facts) / sizeof(*facts); i++)
+        add(&space, arena, facts[i]);
+    CettaRelationalPlan *plan = NULL;
+    assert(cetta_relational_plan_prepare(&space, arena, patterns, 3u, NULL,
+        CETTA_RELATIONAL_ADMIT_FULL_QUERY, &plan));
+    assert(plan->open_part_count == 3u && plan->open_parts[0].times == 2u &&
+           plan->open_parts[1].times == 1u && plan->open_parts[2].times == 1u);
+    for (uint64_t cap = 1u; cap <= 14u; cap++) {
+        uint64_t observed = 0u;
+        assert(cetta_relational_plan_probe(plan, &space, cap, NULL, NULL, &observed, NULL));
+        assert(observed == (cap < 12u ? cap : 12u));
+    }
+    cetta_relational_plan_free(plan);
+    /* Each solution makes the term that the open atom gives it, and two open
+     * atoms that leave the same query show it each in its own way. */
+    assert(cetta_relational_plan_prepare(&space, arena, patterns, 3u, NULL,
+        CETTA_RELATIONAL_ADMIT_ENUMERATION, &plan));
+    assert(plan->open_part_count == 3u && plan->open_parts[0].times == 2u);
+    for (uint64_t cap = 1u; cap <= 14u; cap++) {
+        uint64_t weights = 0u, observed = 0u;
+        assert(cetta_relational_plan_probe(plan, &space, cap, add_weights, &weights,
+                                           &observed, NULL));
+        assert(observed == (cap < 12u ? cap : 12u) && weights == observed);
+    }
+    cetta_relational_plan_free(plan);
+#ifdef CETTA_RELATIONAL_FAULT_CONTROLS
+    /* Whichever allocation is refused, there is a whole plan or none. */
+    size_t refused = 0u;
+    for (bool prepared = false; !prepared; refused++) {
+        assert(refused < 4096u);
+        plan = NULL;
+        allocation_budget = refused;
+        prepared = cetta_relational_plan_prepare(&space, arena, patterns, 3u, NULL,
+                                                 CETTA_RELATIONAL_ADMIT_ENUMERATION, &plan);
+        allocation_budget = SIZE_MAX;
+        assert(prepared == (plan != NULL));
+    }
+    uint64_t whole = 0u, shown = 0u;
+    assert(cetta_relational_plan_enumerate(plan, &space, add_weights, &whole, &shown, NULL));
+    assert(refused > 40u && whole == 12u && shown == 12u);
+    cetta_relational_plan_free(plan);
+#endif
+    check_open(&space, arena, patterns, 3u, true);
+    for (CettaExprIndex c = 1u; c < 5u; c++)
+        check_view(&space, arena, patterns, 3u, patterns[2]->expr.elems[c]);
+    /* A term cannot be inside itself. */
+    add(&space, arena, "(mark 1 $u (next $u))");
+    add(&space, arena, "(mark 1 $u $u)");
+    add(&space, arena, "(mark 2 a a)");
+    add(&space, arena, "(mark 2 a b)");
+    check_open(&space, arena, parse(arena, "(, (edge $x $y) (mark $x $n $n))")->expr.elems + 1u,
+               2u, false);
+    add(&space, arena, "(turn 1 $u (next $v) $v (next $u))");
+    add(&space, arena, "(turn 1 $u (next $v) (next $u) $w)");
+    check_open(&space, arena, parse(arena, "(, (edge $x $y) (turn $x $n $n $m $m))")->expr.elems + 1u,
+               2u, false);
+    /* All atoms of one pattern are open, and some of each other one. */
+    add(&space, arena, "(edge $u $u)");
+    add(&space, arena, "(edge 5 $u)");
+    add(&space, arena, "(note $any first)");
+    add(&space, arena, "(note $any (second $any))");
+    check_open(&space, arena, patterns, 3u, false);
+    Atom **notes = parse(arena, "(, (edge 1 $y) (note $y $n))")->expr.elems + 1u;
+    check_open(&space, arena, notes, 2u, false);
+    check_open(&space, arena, parse(arena, "(, (edge $x $y) (note $y $n))")->expr.elems + 1u,
+               2u, false);
+    /* A variable that stays open does not matter to an enumeration that does
+     * not show it. */
+    add(&space, arena, "(rule $x (if $p $q $x) kept)");
+    add(&space, arena, "(rule 2 $r kept)");
+    Atom **rules = parse(arena, "(, (edge $x 2) (rule $x $r $k))")->expr.elems + 1u;
+    check_view(&space, arena, rules, 2u, rules[1]->expr.elems[3]);
     space_free(&space);
 }
 
@@ -1231,6 +1372,7 @@ int main(void) {
     overflow(&universe, &arena);
     bounded_questions(&universe, &arena);
     stored_variables(&universe, &arena);
+    stored_terms(&universe, &arena);
     part_publication(&universe, &arena);
     dense_counts(&universe, &arena);
     dense_conditional_domains(&universe, &arena);

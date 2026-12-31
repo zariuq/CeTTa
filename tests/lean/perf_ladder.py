@@ -34,7 +34,7 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
-from lean_test_support import command, prepare, require, result
+from lean_test_support import command, grammar_file, prepare, require, result
 
 DEFAULT_BASELINE = Path(__file__).resolve().with_name("perf_ladder_baseline.json")
 
@@ -564,7 +564,7 @@ def measure_setup(binary, example, work_dir, checker):
     if checker:
         verify_stock_leanchecker(checker, data, "accepted", example.name)
     setup = {"prepare": {"program_sha256": sha256_file(kernel),
-                         "reader_sha256": sha256_file(kernel.with_suffix(".reader")),
+                         "reader_sha256": sha256_file(grammar_file(kernel, "transform")),
                          "wall_s": round(elapsed, 4)}}
     for reader in ("json", "transform"):
         run = run_computed_lean(binary, kernel, data, work=160_000_000, reader=reader)

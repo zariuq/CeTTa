@@ -32,6 +32,8 @@
 #include "prime_semantics.h"
 #include "prime_arith_oracle.h"
 #include "space.h"
+#include "deep_call.h"
+#include "thread_signals.h"
 #include "eval.h"
 #ifdef __GLIBC__
 #include <malloc.h>
@@ -6422,6 +6424,26 @@ cleanup: {
 }
 }
 
+typedef struct {
+    int argc;
+    char **argv;
+    int status;
+    sigset_t signals; /* those that the program has blocked */
+} CettaMainRun;
+
+static void *cetta_main_run(void *context) {
+    CettaMainRun *run = context;
+    pid_t process = getpid();
+    cetta_program_thread_enter();
+    (void)pthread_sigmask(SIG_SETMASK, &run->signals, NULL);
+    run->status = cetta_main(run->argc, run->argv);
+    /* The run guard goes on in a child of the process that it began in.  A
+     * fork takes no other thread along, so nobody there joins this one. */
+    if (getpid() != process)
+        exit(cetta_run_guard_finish(run->status));
+    return NULL;
+}
+
 int main(int argc,char **argv) {
 #ifdef __GLIBC__
     /* A fixed mapping threshold.  glibc raises its threshold after freeing a
@@ -6432,6 +6454,23 @@ int main(int argc,char **argv) {
      * kept. */
     if (!getenv("MALLOC_MMAP_THRESHOLD_"))
         (void)mallopt(M_MMAP_THRESHOLD, 1 << 20);
+    /* glibc then stops adapting the threshold from which it gives the end of
+     * the heap back, too.  Its 128 KB are less than one request takes and
+     * frees, and the heap shrank and grew with every directive of a program:
+     * 1,885 system calls for 1,200 directives, and half of its system time. */
+    if (!getenv("MALLOC_TRIM_THRESHOLD_"))
+        (void)mallopt(M_TRIM_THRESHOLD, 1 << 22);
 #endif
-    return cetta_run_guard_finish(cetta_main(argc,argv));
+    /* Terms are read by calls that nest as deep as the terms do, so the program
+     * runs on a deep stack.  Without room for one it runs on this.  The signals of
+     * the process are for the program, wherever it runs. */
+    CettaMainRun run = {.argc = argc, .argv = argv};
+    pthread_t thread;
+    (void)cetta_thread_blocks_signals(&run.signals);
+    if (cetta_deep_thread_create(&thread, 16u, cetta_main_run, &run) != 0)
+        (void)cetta_main_run(&run);
+    else
+        (void)pthread_join(thread, NULL);
+    (void)pthread_sigmask(SIG_SETMASK, &run.signals, NULL);
+    return cetta_run_guard_finish(run.status);
 }

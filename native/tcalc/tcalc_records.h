@@ -695,9 +695,14 @@ bool tc_products_from_inputs(const TcTerms *terms, const ProgramView *program,
                              const TcStoredRule *rule);
 bool tc_program_declare_objects(TcProgram *program, TcTerm signature);
 
-/* Closed outcome searches share this comparison in both stores. The
- * scratch array holds one term per occurrence. Live atoms are unchanged. */
+/* The states that a run meets are compared up to a renaming of the names that it
+ * issues, when only the run knows these names and nothing can tell them apart:
+ * nothing in the program (tc_private_issuance), and nothing in the atoms that the
+ * run starts from (tc_private_atoms), be they the program's or those of a state
+ * whose single step is asked for. Both stores share the comparison. The scratch
+ * array holds one term per occurrence. Live atoms are unchanged. */
 bool tc_private_issuance(TcProgram *program, const TcInterpretation *how);
+bool tc_private_atoms(TcTerms *terms, const TcTerm *atoms, size_t count);
 TcTerm tc_name_key(TcTerms *terms, TcTerm *scratch, uint32_t count);
 
 /* A state: a bag of atoms (tcalc_store.c, the table of states). */

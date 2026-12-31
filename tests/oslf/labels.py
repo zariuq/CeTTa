@@ -196,7 +196,7 @@ def attached_issuer(cmd, folder):
     checked = [("(dia:Allocate top:Configuration)", state, True),
                ("(before:Allocate top:Configuration)", config("PZero"), False)]
     original = batch(cmd, EXT, checked)
-    assert original == batch(cmd, f"{EXT}#Allocation", checked)
+    assert original == batch(cmd, f"{EXT}#Allocation(rho.RhoCalc())", checked)
     assert original[0]["allocation"]["relation"] == "FreshAtom"
     assert '"new:0"' in original[0]["observations"][0]["provider"]
     base = json.loads(run(cmd, "--ntt", f"{EXT}#rho.RhoCalc"))
@@ -229,7 +229,7 @@ Module Selected {
   Strategy Here for ops.«Allocation» { Given { FreshAtom(w, _); } issue: FreshAtom; }
   theory ops.Allocation(base.RhoCalc)
 }''')
-    batch(cmd, f"{module}#ops.Allocation", checked)
+    batch(cmd, f"{module}#ops.Allocation(base.RhoCalc)", checked)
     batch(cmd, f"{module}#Outside", [("(dia top)", state, None)])
 
     for bad in ["FreshAtom(_, n)", "FreshAtom(_, _)", "FreshAtom(w, n)", "FreshAtom(w)",
@@ -238,7 +238,7 @@ Module Selected {
         assert "issue" in run(cmd, "--ntt", module, ok=False)
     for bad in ["FreshAtom@X", "1", "FreshAtom, Other", ""]:
         module.write_text(text.replace("issue: FreshAtom", f"issue: {bad}"))
-        assert "issue" in run(cmd, "--ntt", module, ok=False)
+        assert "plain" in run(cmd, "--ntt", module, ok=False)
     module.write_text(text.replace('"FreshAtom"(w,n)', '"FreshAtom"(n,w)'))
     assert "allocation needs a supply and a separate unused output" in run(cmd, "--ntt", module, ok=False)
     print("Selected, qualified and renamed issuers preserve private names and reject malformed supplies")

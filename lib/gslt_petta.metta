@@ -113,7 +113,7 @@
 ; The function that an equation is for, as a text, or none.
 (= (petta:defined-name $text)
    (if (str:starts-with $text "(=")
-       (let* (($equation (parse $text)) ($head (index-atom $equation 1))) (if (== (get-metatype $head) Expression) (repr (car-atom $head)) (repr $head))) none))
+       (let* (($equation (parse $text)) ($head (index-atom $equation 1))) (if (== (get-metatype $head) Expression) (let $name (car-atom $head) (repr $name)) (repr $head))) none))
 (= (petta:defined-names LNil) LNil)
 (= (petta:defined-names (LCons $text $texts))
    (let* (($name (petta:defined-name $text)) ($more (petta:defined-names $texts))) (if (or (== $name none) (gslt:member $name $more)) $more (LCons $name $more))))
@@ -121,7 +121,7 @@
 (= (petta:remember $space (LCons $text $texts))
    (let $name (petta:defined-name $text) (let $_ (if (== $name none) () (add-atom &gslt-defined (Defined $space $name $text))) (petta:remember $space $texts))))
 (= (petta:define-beside $space $texts)
-   (let* (($there (collapse (match &gslt-defined (Beside $space $text) $text))) ($new (subtraction-atom (gslt:list-to-tuple $texts) $there)) ($list (ast:tuple->list $new))
+   (let* (($there (collapse (match &gslt-defined (Beside $space $text) $text))) ($written (gslt:list-to-tuple $texts)) ($new (subtraction-atom $written $there)) ($list (ast:tuple->list $new))
           ($_ (petta:remember-beside $space $list))) (petta:define $space $list)))
 (= (petta:remember-beside $space LNil) remembered)
 (= (petta:remember-beside $space (LCons $text $texts)) (let $_ (add-atom &gslt-defined (Beside $space $text)) (petta:remember-beside $space $texts)))

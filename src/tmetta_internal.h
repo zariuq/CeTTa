@@ -79,6 +79,7 @@ typedef struct {
 
 typedef struct {
     SymbolId head;  /* tm_equation_head of the left side */
+    uint64_t publication;
     Atom *left;
     TmCode *body;
     BindingsFrameSchema *schema;
@@ -119,6 +120,7 @@ typedef struct TmStrategy {
 /* Declarations or equations as written, in the order written. */
 typedef struct TmStatement {
     Atom *atom;
+    uint64_t publication;
     struct TmStatement *next;
 } TmStatement;
 
@@ -261,6 +263,10 @@ bool tm_same_typing_context(const TmProgram *before, const TmProgram *after);
 SymbolId tm_equation_head(const Atom *term);
 void tm_note_open_equation_heads(SpaceTheoryReads *reads);
 void tm_equation_range(const TmProgram *program, SymbolId head,
+    size_t *begin, size_t *end);
+/* Narrow a single head range in AFTER to the inserted occurrences
+ * when all earlier equations and their relative order are preserved. */
+bool tm_equation_insertion(const void *before, const void *after,
     size_t *begin, size_t *end);
 TmOpcode tm_expression_opcode(const Atom *source, bool relay);
 bool tm_relay_default(TmOpcode op, const Atom *head);

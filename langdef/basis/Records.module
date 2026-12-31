@@ -1,0 +1,169 @@
+import "Registers.module" as R
+import "Division.module" as D
+
+-- Terms in the registers of the processor.
+--
+-- A term is a word. An even word is a whole number of 63 bits, twice its value. An odd
+-- one says in its three lowest bits what it is: a name (1), an expression (3), a truth
+-- value (5). What stands above them is the number of the name, or the place of the
+-- expression: a word with its length, and then its parts, a word each. A word that ends in
+-- 7 is a term of another kind. It is no name, no number and no expression, so it meets no
+-- pattern but a variable.
+--
+-- So a function over terms is a function of whole numbers with a few operations more.
+-- One of them reads: the word that stands i words behind a place is an operation with two
+-- operands, the place and i. What is read, what is read once and what waits on the stack
+-- is decided for it as for a sum.
+--
+-- What a function asks of a term becomes choices between plain bodies, in the pass in
+-- which quotients do. A part is only read behind the choice that says it is there.
+--
+-- A new expression is written behind the end of the heap, and then the end is behind it.
+-- Nobody looks behind the end, so a turn that stops in the middle has done nothing. When
+-- there is no room, the program stops, and begins again in a larger heap: places are
+-- counted from its beginning, so nothing has to be changed when it moves.
+Module Records {
+  Theory PartsOf(w: R.Words) {
+    w
+    Terms {
+      Fetched . |- "fetched" : Operation;
+      Bits . |- "bits" : Operation;
+      Without . |- "without" : Operation;
+      Signed . |- "signed" : Operation;
+      Marked . |- "marked" : Operation;
+      Single . |- "single" : Literal;
+      Three . |- "three" : Literal;
+      Lowest . |- "lowest" : Literal;
+      -- Whether a word stands in front of the end of the heap
+      Reach . |- "reach" : Word;
+      Within . |- "within" : Order;
+    }
+  }
+
+  -- A turn that does something before it goes on.
+  Theory StepsOf(c: R.CallsOf) {
+    c
+    Terms {
+      Then . c:Command, b:Body |- "then" c b : Body;
+      -- The end of what is in the heap, and a new end
+      End . |- "end" : Word;
+      Ends . a:Word |- "ends" a : Command;
+      Write . at:Word, a:Word |- "write" at a : Command;
+      -- There is no room for what the turn makes.
+      NoRoom . |- "noroom" : Body;
+      Crowded . |- "crowded" : Command;
+    }
+    Inferences {
+      TurnThen . ps:Words, c:Command, b:Body, d:Command | turn(ps, b, d) |- turn(ps, (Then c b), (Seq c d));
+      TurnNoRoom . ps:Words |- turn(ps, (NoRoom), (Crowded));
+      InnerThen . c:Command, b:Body |- inner((Then c b));
+      PutThen . x:Word, c:Command, b:Body, d:Command | put(x, b, d) |- put(x, (Then c b), (Seq c d));
+      PutNoRoom . x:Word |- put(x, (NoRoom), (Crowded));
+      CallsThen . c:Command, b:Body | calls(b) |- calls((Then c b));
+      StepsThen . c:Command, b:Body, ps:Words, st:Stack, all:Names, new:Names, i:Place, k:Path, d:Command |
+        steps(b, ps, st, all, new, i, k, d) |- steps((Then c b), ps, st, all, new, i, k, (Seq c d));
+      StepsNoRoom . ps:Words, st:Stack, all:Names, new:Names, i:Place, k:Path |-
+        steps((NoRoom), ps, st, all, new, i, k, (Crowded));
+      PlacesThen . c:Command, b:Body, ps:Words, st:Stack, all:Names, i:Place, k:Path, q:Places |
+        places(b, ps, st, all, i, k, q) |- places((Then c b), ps, st, all, i, k, q);
+      PlacesNoRoom . ps:Words, st:Stack, all:Names, i:Place, k:Path |-
+        places((NoRoom), ps, st, all, i, k, (NoPlace));
+      WaitingThen . c:Command, b:Body | waiting(b) |- waiting((Then c b));
+      LinkThen . c:Command, b:Body, ds:Functions, main:Callee, self:Callee, d:Body |
+        linkedBody(b, ds, main, self, d) |- linkedBody((Then c b), ds, main, self, (Then c d));
+      LinkNoRoom . ds:Functions, main:Callee, self:Callee |- linkedBody((NoRoom), ds, main, self, (NoRoom));
+      SimpleEnds . a:Word |- simple((Ends a));
+      SimpleWrite . at:Word, a:Word |- simple((Write at a));
+      SimpleCrowded . |- simple((Crowded));
+    }
+  }
+
+  Theory TermsOf(d: D.DivisionOf, p: PartsOf, s: StepsOf) {
+    { d \/ p \/ s }
+    Terms {
+      -- Whether a term is this very word: a name, a number, a truth value
+      Same . a:Word, w:Word, yes:Body, no:Body |- "same" a w yes no : Body;
+      -- Whether it is an expression with so many parts. Its place has a name then.
+      Open . a:Word, n:Literal, ^p.yes:[Word -> Body], no:Body |- "open" a n p yes no : Body;
+      -- The whole number that a term is. With any other term the turn is the language's.
+      Counted . a:Word, ^x.b:[Word -> Body] |- "counted" a x b : Body;
+      -- A new expression with these n parts. r is its word.
+      Make . n:Literal, as:Words, ^r.b:[Word -> Body] |- "make" n as r b : Body;
+    }
+    Judgments {
+      behind(Words, Place) -> (Place);
+      wrote(Words, Word, Place, Body) -> (Body);
+    }
+    Inferences {
+      SameWord . rs:Rems, ks:Known, a:Word, w:Word, yes:Body, no:Body, c:Body, e:Body |
+        dividedIn(rs, ks, yes, c), dividedIn(rs, ks, no, e)
+        |- dividedIn(rs, ks, (Same a w yes no), (Choose (Compare (Eq) a w) c e));
+      -- Its length is only there where it is an expression. That all its parts are in the heap
+      -- is asked once, for the last of them, and then for none any more. Where nothing else is
+      -- asked otherwise, the choices are enough. Else the answer is kept, so that the other way
+      -- is written once.
+      OpenedOnly . rs:Rems, ks:Known, a:Word, n:Literal, yes:Word -> Body, c:Word -> Body |
+        fresh p:Word in { dividedIn(rs, ks, ?yes[p], ?c[p]) }
+        |- dividedIn(rs, ks, (Open a n ^p.?yes[p] (Other)),
+          (Choose (Compare (Eq) (Compute (Bits) a (Number (Lowest))) (Number (Three)))
+            (Let (Answer (Compute (Without) a (Number (Three)))) ^p.
+              (Choose (Compare (Within) (Compute (Up) p (Number n)) (Reach))
+                (Choose (Compare (Eq) (Compute (Fetched) p (Number (Zero))) (Number n)) ?c[p] (Other))
+                (Other)))
+            (Other)));
+      OpenedOrElse . rs:Rems, ks:Known, a:Word, n:Literal, yes:Word -> Body, no:Body, c:Word -> Body, e:Body |
+        [Body] no /= (Other), fresh p:Word in { dividedIn(rs, ks, ?yes[p], ?c[p]) }, dividedIn(rs, ks, no, e)
+        |- dividedIn(rs, ks, (Open a n ^p.?yes[p] no),
+          (Let (Answer (Compute (Without) a (Number (Three)))) ^p.
+            (Let (Choose (Compare (Eq) (Compute (Bits) a (Number (Lowest))) (Number (Three)))
+                (Choose (Compare (Eq) (Compute (Fetched) p (Number (Zero))) (Number n))
+                  (Answer (Number (Single)))
+                  (Answer (Number (Zero))))
+                (Answer (Number (Zero))))
+              ^r.(Choose (Compare (Eq) r (Number (Zero))) e ?c[p]))));
+      CountedWord . rs:Rems, ks:Known, a:Word, b:Word -> Body, c:Word -> Body |
+        fresh x:Word in { dividedIn(rs, ks, ?b[x], ?c[x]) }
+        |- dividedIn(rs, ks, (Counted a ^x.?b[x]),
+          (Choose (Compare (Eq) (Compute (Bits) a (Number (Single))) (Number (Zero)))
+            (Let (Answer (Compute (Signed) a (Number (Single)))) ^x.?c[x])
+            (Other)));
+      -- Two words stand in front of the parts: one that is zero here, for the host, and
+      -- the number of the parts, where the place of the expression is.
+      Made . rs:Rems, ks:Known, n:Literal, as:Words, b:Word -> Body, e:Place, c:Word -> Body, w:Word -> Body |
+        behind(as, (Next (First)), e),
+        fresh r:Word in { dividedIn(rs, ks, ?b[r], ?c[r]) },
+        fresh h:Word in { wrote(as, h, (Next (Next (First))),
+          (Then (Ends (Compute (Up) h (Number (Index (Next e)))))
+            (Let (Answer (Compute (Marked) (Compute (Up) h (Number (One))) (Number (Three)))) ^r.?c[r])), ?w[h]) }
+        |- dividedIn(rs, ks, (Make n as ^r.?b[r]),
+          (Let (Answer (End)) ^h.
+            (Choose (Compare (Within) (Compute (Up) h (Number (Index e))) (Reach))
+              (Then (Write h (Number (Zero))) (Then (Write (Compute (Up) h (Number (One))) (Number n)) ?w[h]))
+              (NoRoom))));
+      BehindNone . i:Place |- behind((None), i, i);
+      BehindMore . a:Word, as:Words, i:Place, e:Place | behind(as, (Next i), e) |- behind((Some a as), i, e);
+      WroteNone . h:Word, i:Place, b:Body |- wrote((None), h, i, b, b);
+      WroteMore . a:Word, as:Words, h:Word, i:Place, b:Body, c:Body |
+        wrote(as, h, (Next i), b, c)
+        |- wrote((Some a as), h, i, b, (Then (Write (Compute (Up) h (Number (Index i))) a) c));
+    }
+  }
+
+  Theory RegistersWithTerms() {
+    let b = R.Words() in (
+      let o = D.DivOpsOf(b) in (
+        let p = PartsOf(o) in (
+          let a = R.ArithmeticOf(p) in (
+            let f = R.FunctionsOf(p) in (
+              let t = R.CallsOf(R.TurnsOf(f, R.CommandsOf(p)), a) in (
+                { TermsOf(D.DivisionOf(f, a, p), p, StepsOf(t)) \/ R.RoomOf(t) }
+              )
+            )
+          )
+        )
+      )
+    )
+  }
+
+  theory RegistersWithTerms()
+}

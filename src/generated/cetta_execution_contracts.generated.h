@@ -2,7 +2,7 @@
 #define CETTA_EXECUTION_CONTRACTS_GENERATED_H
 
 /* Generated from lib/gslt_execution_contracts.metta.
- * Source SHA-256: 6d54a0745bc7d7bc75237cafd8724b513b3390580650b954ccf6205c39ecb1a6
+ * Source SHA-256: 4f8215c963dfa407c0f5993b145746f4b46a0599a734e3605c3851b8d2baa0ba
  */
 
 #include <stdbool.h>
@@ -822,10 +822,11 @@ typedef enum {
     CETTA_GSLT_PATTERN_EXPRESSION = 2,
 } CettaGsltPatternKind;
 
-/* Executable unique-match evidence generated from the pure-call component.
- * The runtime projects representation facts into this judgment; uncertainty
- * (including differences below a shared constructor) is deliberately not
- * evidence of determinacy. */
+/* Executable unique-match evidence generated from the pure-call component:
+ * whether two patterns differ in what their outermost nodes show. The runtime
+ * projects representation facts into this judgment. Two patterns are apart
+ * when it holds at some position below constructors that they share, and the
+ * runtime walks there. Uncertainty is deliberately not evidence. */
 static inline bool cetta_gslt_pure_call_whnf_disjoint(
     CettaGsltPatternKind left_kind,
     CettaGsltPatternKind right_kind,

@@ -82,21 +82,104 @@ static const char *resolve_document(GsltReader *o, Catalog *catalog, const char 
     return result;
 }
 
-/* A Strategy block selects among the steps and derivations that the
- * theories allow. It declares none. An import takes only the theories of
- * a file, and an observer asks only about theories, so both read the file
- * without these blocks. A compiler needs those of its entry file. */
-static CeTree *without_strategies(GsltReader *o, CeTree *root, bool imported) {
-    if ((o->declared && !imported) || !tag(o,root,"MFileAttached")) return root;
-    CeTree **parts=ce_alloc(o->arena,4*sizeof(*parts));
-    for (size_t i=0;i<3;++i) parts[i]=child(root,i);
-    parts[3]=child(root,root->len-1);
-    CeTree *file=ce_alloc(o->arena,sizeof(*file));
-    *file=*root;
-    file->children=parts;
-    file->len=4;
-    return file;
+/* Attached blocks live in their declaring module, outside the theory.
+ * The grammar admits identifiers at keyword positions so guest syntax
+ * can reuse those words. Check those positions even when no strategy
+ * is selected. Field resolution and evaluation belong to selection. */
+static bool strategy_word(GsltReader *o, CeTree *item, const char *word) {
+    return ce_is(item->spelling,word) ||
+           ce_error(o->error,item->offset,"expected %s in Strategy declaration",word);
 }
+
+static bool control_fields(GsltReader *o, CeTree *fields) {
+    for (size_t i=0;i<fields->len;++i) {
+        CeTree *m=child(fields,i);
+        if ((tag(o,m,"LocalRequired") || tag(o,m,"LocalGuard")) &&
+            !strategy_word(o,child(m,0),"Value")) return false;
+    }
+    return true;
+}
+
+static bool control_entries(GsltReader *o, CeTree *entries, bool questions) {
+    bool fallback=false;
+    for (size_t i=0;i<entries->len;++i) {
+        CeTree *entry=child(entries,i);
+        bool star=tag(o,entry,"FallbackWord");
+        if (star && !questions) {
+            if (fallback) return ce_error(o->error,entry->offset,"a Strategy may have only one fallback word");
+            fallback=true;
+        }
+        CeTree *items=child(entry,star?0:1);
+        for (size_t j=0;j<items->len;++j) {
+            CeTree *p=child(items,j);
+            if (questions) {
+                if (tag(o,p,"FallbackSimple") || tag(o,p,"WordUnits") ||
+                    (tag(o,p,"WordVisit") && tag(o,child(p,0),"PlainVisit"))) continue;
+                return ce_error(o->error,p->offset,"a Strategy for questions requires plain words or units");
+            }
+            if (star) {
+                bool demand=ce_is(child(p,0)->spelling,"demanded");
+                if (tag(o,p,"FallbackSimple") && (demand || ce_is(child(p,0)->spelling,"root"))) continue;
+                if (tag(o,p,"FallbackRetry") && demand && ce_is(child(p,1)->spelling,"root")) continue;
+                return ce_error(o->error,p->offset,"expected root, demanded or demanded(root)");
+            }
+            if (tag(o,p,"WordUnits"))
+                return ce_error(o->error,p->offset,"only a Strategy for questions counts units");
+            if (tag(o,p,"WordGuard")) {
+                CeTree *test=child(p,1);
+                if (!ce_is(test->spelling,"when") && !ce_is(test->spelling,"unless"))
+                    return ce_error(o->error,test->offset,"expected when or unless in a Strategy guard");
+                if (!strategy_word(o,child(p,3),"is")) return false;
+            }
+        }
+    }
+    return true;
+}
+
+static bool check_strategy(GsltReader *o, CeTree *s) {
+    if (!strategy_word(o,child(s,0),"Strategy") || !strategy_word(o,child(s,2),"for")) return false;
+    if (tag(o,s,"NormalWords")) return control_entries(o,child(s,4),false);
+    if (tag(o,s,"NumberWords")) {
+        if (!strategy_word(o,child(s,4),"Given") || !strategy_word(o,child(s,6),"Digits") ||
+            !strategy_word(o,child(s,8),"Arithmetic")) return false;
+        CeTree *rows=child(s,9);
+        for (size_t i=0;i<rows->len;++i)
+            if (!strategy_word(o,child(child(rows,i),2),"by")) return false;
+        return control_entries(o,child(s,10),true);
+    }
+    if (tag(o,s,"ValuedWords") && ce_is(child(s,4)->spelling,"Given"))
+        return control_entries(o,child(s,6),true);
+    if (!strategy_word(o,child(s,4),"Value")) return false;
+    CeTree *values=child(s,5);
+    for (size_t i=0;i<values->len;++i) {
+        CeTree *v=child(values,i);
+        if (tag(o,v,"HeadValue") && !control_fields(o,child(v,1))) return false;
+    }
+    if (tag(o,s,"ValuedWords")) return control_entries(o,child(s,6),false);
+    CeTree *kind=child(s,6), *directives=child(s,7);
+    bool focus=ce_is(kind->spelling,"Focus");
+    if (!focus && !ce_is(kind->spelling,"Eval"))
+        return ce_error(o->error,kind->offset,"expected Eval or Focus in Strategy declaration");
+    for (size_t i=0;i<directives->len;++i) {
+        CeTree *d=child(directives,i);
+        if (!tag(o,d,focus?"Context":"LocalSeq"))
+            return ce_error(o->error,d->offset,"Strategy directive outside its section");
+        if (focus ? !control_fields(o,child(d,1)) : !strategy_word(o,child(d,0),"seq")) return false;
+    }
+    return true;
+}
+
+static bool check_module(GsltReader *o, CeTree *root) {
+    if (tag(o,root,"MFile")) return true;
+    if (!tag(o,root,"MFileAttached"))
+        return ce_error(o->error,root->offset,"expected a theory module");
+    if (!check_strategy(o,child(root,3))) return false;
+    CeTree *rest=child(root,4);
+    for (size_t i=0;i<rest->len;++i) if (!check_strategy(o,child(rest,i))) return false;
+    return true;
+}
+
+static bool notation_source(GsltReader *, CeText, CeTree **);
 
 static Source *load_source(GsltReader *o, Catalog *catalog, const char *path, const char *relative, size_t depth) {
     if (depth>256) { ce_error(o->error,0,"import depth exceeded"); return NULL; }
@@ -126,11 +209,9 @@ static Source *load_source(GsltReader *o, Catalog *catalog, const char *path, co
         CeText text;
         if (item) text=ce_text(o->arena,(const unsigned char *)item->bytes,item->length);
         else if (!ce_read_file(o->arena,s->path,&text,o->error)) return NULL;
-        if (!parse(o,text,&s->root)) return NULL;
+        if (!parse(o,text,&s->root) && !notation_source(o,text,&s->root)) return NULL;
     }
-    CeTree *file=without_strategies(o,s->root,depth>0);
-    if (!tag(o,file,"MFile") && !tag(o,file,"MFileAttached")) { ce_error(o->error,0,"expected a theory module"); return NULL; }
-    s->root=file;
+    if (!check_module(o,s->root)) return NULL;
     s->next=catalog->loaded;
     catalog->loaded=s;
     s->visiting=true;
@@ -406,6 +487,23 @@ static bool same_readings(const Theory *required, const CeTree *row,
     }
 }
 
+/* Inductive declarations introduce their universe in read_signature.
+ * The same sort satisfies a plain sort requirement before a join.
+ * A user-specified carrier or family has its own declaration to check. */
+static bool supplied_universe(GsltReader *o, CeTree *row, const ModuleValue *have) {
+    if (!tag(o,row,"SRow") || !ce_is(child(row,0)->spelling,"Type")) return false;
+    bool supplied=false;
+    for (size_t i=0;i<have->count;++i) {
+        CeTree *b=have->blocks[i];
+        if (tag(o,b,"BInductives") && child(b,0)->len) supplied=true;
+        if (!tag(o,b,"BTypes")) continue;
+        CeTree *rows=child(b,0);
+        for (size_t j=0;j<rows->len;++j)
+            if (ce_is(child(child(rows,j),0)->spelling,"Type")) return false;
+    }
+    return supplied;
+}
+
 /* A different origin needs each required declaration, including the
  * domains, collection laws, guards and endpoints. Extra declarations
  * may still change observations in the resulting theory. */
@@ -431,7 +529,7 @@ static bool includes_interface(GsltReader *o, ModuleValue *need, const ModuleVal
         }
         CeTree *rows=child(block,0);
         for (size_t j=0;j<rows->len;++j) {
-            bool found=false;
+            bool found=tag(o,block,"BTypes") && supplied_universe(o,child(rows,j),have);
             for (size_t k=0;k<have->count && !found;++k) {
                 CeTree *other=have->blocks[k];
                 if (block->production!=other->production) continue;
@@ -476,6 +574,7 @@ static CeTree *resolve_in(GsltReader *o, ModuleScope scope, Source **at, const c
 }
 
 static ModuleValue *module_expr(GsltReader *, ModuleScope, CeTree *, size_t);
+static bool read_written_blocks(GsltReader *, ModuleValue *, size_t);
 
 /* A generic instance supplies each formal with a fresh generic
  * instance of its declared interface. Actual arguments are evaluated
@@ -541,7 +640,10 @@ static ModuleValue *instantiate_theory(GsltReader *o, ModuleScope caller, Source
 
 static ModuleValue *module_expr(GsltReader *o, ModuleScope scope, CeTree *expr, size_t depth) {
     if (depth>256) { ce_error(o->error,expr->offset,"cyclic or deep theory expression"); return NULL; }
-    if (tag(o,expr,"MBlocks")) return apply_exports(o,block_value(o,expr,scope),0);
+    if (tag(o,expr,"MBlocks")) {
+        ModuleValue *v=block_value(o,expr,scope);
+        return read_written_blocks(o,v,0)?apply_exports(o,v,0):NULL;
+    }
     bool reference=tag(o,expr,"MRef");
     if (reference || tag(o,expr,"MApply")) {
         const char *name=path_text(o,child(expr,0));
@@ -569,7 +671,8 @@ static ModuleValue *module_expr(GsltReader *o, ModuleScope scope, CeTree *expr, 
             v->origins[i]->prefix=v->origins;
             v->origins[i]->before=i;
         }
-        return !v || join?v:apply_exports(o,v,first->count);
+        if (!v || join) return v;
+        return read_written_blocks(o,v,first->count)?apply_exports(o,v,first->count):NULL;
     }
     if (tag(o,expr,"MLet")) {
         ModuleValue *value=module_expr(o,scope,child(expr,1),depth+1);

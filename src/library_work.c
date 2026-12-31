@@ -114,13 +114,14 @@ static Atom *source_epoch(Arena *arena, SpaceReadToken read, Atom *expected) {
  * delay service together. An edit is a reason to run the original
  * question again, never evidence that its condition now holds. */
 Atom *cetta_work_observe_source(Arena *arena, SpaceReadToken version, Atom *expected, Atom *owner,
-                                CettaDelayService **wait) {
+                                Atom *guard, CettaDelayService **wait) {
     Atom *answer = source_epoch(arena, version, expected);
     if (!wait || !answer || !atom_is_symbol(answer, "Work:Current")) return answer;
     Atom *space = atom_space(arena, (Space *)version.space);
     /* A private store can belong to a separate native owner. Keep its
      * lifetime through the check without returning its mutable handle. */
-    Atom *condition = space && owner ? atom_expr3(arena, space, expected, owner) : NULL;
+    Atom *fields[] = {space, expected, owner, guard};
+    Atom *condition = space && owner ? atom_expr(arena, fields, guard ? 4 : 3) : NULL;
     CettaDelayService *service = condition ? cetta_delay_service_new() : NULL;
     if (!service || !cetta_delay_suspend(service, 0, CETTA_DELAY_CLIENT_SPACE,
                                          condition, NULL, 0, false)) {
@@ -132,22 +133,34 @@ Atom *cetta_work_observe_source(Arena *arena, SpaceReadToken version, Atom *expe
     return answer;
 }
 
-static bool source_still_current(void *unused, const CettaDelayGoal *goal) {
-    (void)unused;
+typedef struct {
+    CettaWorkGuardCurrent current;
+    void *context;
+} SourceVisit;
+
+static bool source_still_current(void *context, const CettaDelayGoal *goal) {
     if (goal->client != CETTA_DELAY_CLIENT_SPACE) return true;
     Atom *condition = goal->goal;
-    if (!condition || condition->kind != ATOM_EXPR || condition->expr.len != 3 ||
+    if (!condition || condition->kind != ATOM_EXPR ||
+        (condition->expr.len != 3 && condition->expr.len != 4) ||
         condition->expr.elems[0]->kind != ATOM_GROUNDED ||
         condition->expr.elems[0]->ground.gkind != GV_SPACE ||
         condition->expr.elems[1]->kind != ATOM_EXPR || condition->expr.elems[1]->expr.len != 4)
         return false;
+    if (condition->expr.len == 4) {
+        const SourceVisit *visit = context;
+        if (!visit->current || !visit->current(visit->context, condition->expr.elems[2],
+                                               condition->expr.elems[3])) return false;
+    }
     Space *space = condition->expr.elems[0]->ground.ptr;
     CETTA_SCOPED_SPACE_READ(transition, space);
     return source_matches(space_read_token(space), condition->expr.elems[1]);
 }
 
-bool cetta_work_source_changed(const CettaDelayService *service) {
-    return !cetta_delay_visit_live(service, source_still_current, NULL);
+bool cetta_work_source_changed(const CettaDelayService *service, CettaWorkGuardCurrent current,
+                               void *context) {
+    SourceVisit visit = {current, context};
+    return !cetta_delay_visit_live(service, source_still_current, &visit);
 }
 
 static Atom *source_view(Arena *arena, Space *self, Atom *reference, Atom *expected, bool require) {

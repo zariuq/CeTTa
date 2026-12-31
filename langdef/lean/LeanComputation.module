@@ -2290,13 +2290,18 @@ Module LeanComputation {
   -- A type computed for its actual witness can instead expose an incompatible
   -- observation. In particular a diagonal pair of arguments of a type former
   -- requires the corresponding arguments of the requested type to agree.
-  Theory Observations() {
+  Theory ComparisonQuestions() {
     Disproofs()
     Judgments {
       incompatible(Scheme);
       clashes(Expr, Expr);
       comparedAt(Expr, Expr, Expr);
-      waitingAgainst(Expr, Expr, Expr);
+    }
+  }
+
+  Theory DirectObservations(questions: ComparisonQuestions) {
+    questions
+    Judgments {
       bareData(Expr);
       familyCases(Expr) -> (Constructors);
       unexpanded(Constructors);
@@ -2370,10 +2375,12 @@ Module LeanComputation {
         [Expr] x /= y, maker(x, h), bareData(A),
         type(x, B), agree(B, A), head(y, w, C), agree(C, A), arrested(w)
         |- comparedAt(A, x, y);
-      -- A closed term can still wait on an opaque proof. Look for an
-      -- obstruction at the supplied terms before trying to run a program.
-      WaitingLeft . A:Expr, x:Expr, y:Expr | waitingAgainst(A, x, y) |- comparedAt(A, x, y);
-      WaitingRight . A:Expr, x:Expr, y:Expr | waitingAgainst(A, y, x) |- comparedAt(A, x, y);
+    }
+  }
+
+  Theory ComputedObservations(direct: DirectObservations) {
+    direct
+    Inferences {
       AtComputed . A:Expr, x:Expr, y:Expr, v:Expr, w:Expr, B:Expr, C:Expr |
         [Expr] x /= y, bareData(A), closed(x), closed(y),
         evaluated(x, B, v), agree(B, A), evaluated(y, C, w), agree(C, A), contrast(v, w)
@@ -2523,6 +2530,10 @@ Module LeanComputation {
         instance(F, g, k, ^d.?q[d], D), says(g, (Inductive l E r I)), limitedToProp(E)
         |- stopsIn((Nested F A ^x.?B[x]), (First));
     }
+  }
+
+  Theory Observations() {
+    ComputedObservations(DirectObservations(ComparisonQuestions()))
   }
 
   -- What the results mean.  A premise of the files before that asks for one of these judgments

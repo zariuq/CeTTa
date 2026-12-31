@@ -23,7 +23,7 @@
 (= (names:theories $page $questions LNil) LNil)
 (= (names:theories $page $questions (LCons $theory $rest))
    (gslt:append
-     (case (gslt:compile-transform $page $theory LNil)
+     (case (gslt:compile-inferences $page $theory LNil)
        (((Compiled $rules $frames $text) (names:compare $theory $text $questions))
         ($other (LCons (unexpected $theory $other) LNil))))
      (names:theories $page $questions $rest)))
@@ -37,7 +37,7 @@
 
 ; What holds after every step, or after some step, from a state.
 (= (names:observed $page $theory $state $formula)
-   (let* (($answer (gslt:observe-transform-modal declared (at (stage $page $theory) "T" $state) $formula LNil 15000))
+   (let* (($answer (gslt:observe-transform-modal (receipts declared) (at (stage $page $theory) "T" $state) $formula LNil 15000))
           ($fields (cdr-atom $answer)))
      (car-atom $fields)))
 (= (names:observe $page $theory $expected $state $formula)

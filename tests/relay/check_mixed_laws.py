@@ -35,7 +35,7 @@ def peel_binders(expr, head):
     return bs, cur
 
 
-def verify_source_contract():
+def verify_source_terms():
     header_text, summary_text = example_parts()
     header_forms = parse_sexprs(header_text, source=f"{EXAMPLE}:header")
     summary_forms = parse_sexprs(summary_text, source=f"{EXAMPLE}:summary")
@@ -196,7 +196,7 @@ def main():
     args = parser.parse_args()
     check(args.runs >= 1, "--runs must be >= 1")
     binary = args.binary.resolve(strict=True)
-    verify_source_contract()
+    verify_source_terms()
     verify_example(binary)
     verify_controls(binary)
     print("PASS: mixed laws, policy-independent proof, changed result and refused bias")

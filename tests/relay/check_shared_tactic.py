@@ -47,8 +47,12 @@ def inspect(text):
     return text.splitlines()[:3 + decl["type"]]
 
 
-def verify_export(binary, program, path, text, count, refused_line=None, reason="NotAdmitted"):
-    """Run both CeTTa implementations with every extra axiom forbidden."""
+def verify_export(binary, program, path, text, count, refused_line=None, reason=None):
+    """Run both CeTTa implementations with every extra axiom forbidden.
+
+    A wrong proof is refused at its line. The generated checker finds no
+    proof, or it also sees that the types disagree and says TypeMismatch.
+    """
     path.write_text(text)
     native = subprocess.run([binary, "--quiet", "--lang", "lean", "--profile", "sealed", path],
                             cwd=ROOT, text=True, capture_output=True, timeout=90)
@@ -59,8 +63,9 @@ def verify_export(binary, program, path, text, count, refused_line=None, reason=
     status = 0 if refused_line is None else 1
     n = (f"(lean:accepted {count} " if status == 0 else
          f'(lean:refused "line {refused_line}:')
-    g = (f"(Checked (Stated {count})" if status == 0 else
-         f"(Checked (Refused {count} {refused_line} ({reason} ")
+    reasons = (reason,) if reason else ("NotAdmitted", "TypeMismatch")
+    g = ((f"(Checked (Stated {count})",) if status == 0 else
+         tuple(f"(Checked (Invalid {count} {refused_line} ({why} " for why in reasons))
     if (native.returncode != status or not (native.stdout + native.stderr).startswith(n) or
             generated.returncode != status or not generated.stdout.startswith(g) or
             "(axioms ()) (aside ())" not in generated.stdout or generated.stderr):
@@ -68,7 +73,7 @@ def verify_export(binary, program, path, text, count, refused_line=None, reason=
 
 
 def change_occurrence(binary, program, path, text, rows, expr, decl, count, field, steps, change,
-                      reason="NotAdmitted"):
+                      reason=None):
     """Copy one route in a shared expression. Keep every other use intact."""
     claim = rows[decl]["thm"]
     node = claim[field]
@@ -708,8 +713,10 @@ def sum_scores(binary, program, path, run, flags, setup):
     rows, expr, (last,), _ = claims_in(setup, text, [("factor", sum_statement())])
     verify_export(binary, program, path, text, 23)
     # Duplicate l in the right-hand join, leaving the proof unchanged.
+    # Already l = [] and r = [1] separate the two statements.
     change_occurrence(binary, program, path, text, rows, expr, last, 22, "type",
-                      [("forallE", "body")] * 2 + [("app", "arg")] * 3, change_index(0, 1))
+                      [("forallE", "body")] * 2 + [("app", "arg")] * 3, change_index(0, 1),
+                      reason="TypeMismatch")
 
     controls = (ROOT / "tests/relay/sum_scores.metta").read_text()
     bad_join = "[(Residual changed-join)]"
@@ -1020,6 +1027,28 @@ def route_transport(binary, program, path, run):
     print("PASS: generated induction, two endpoints, local cancellation, changed index and three recursive fields")
 
 
+def open_annotations(binary, program, path, run, flags, setup):
+    # Reopening each field in isolation would give the same one-variable
+    # pattern. The original binders select two different naturals.
+    source = """!(include "measure_receiver.metta")
+!(bind! &series (quote (
+  (Claim "inner" (Statement (Pi x Nat (Pi y Nat (Id Nat (Ann Nat y) y)))) End
+     (fn x (fn y (Refl y))))
+  (Claim "outer" (Statement (Pi x Nat (Pi y Nat (Id Nat (Ann Nat x) x)))) End
+     (fn x (fn y (Refl x)))))))
+!(reading:over &measure (reading:base) &series)"""
+    raw, = run(*flags, "-e", source)
+    text, = json.loads(raw)
+    def target(i):
+        point = (("lam", "Nat", 0), i)
+        return ("forallE", "Nat", ("forallE", "Nat", ((("Eq", "Nat"), point), i)))
+    claims_in(setup, text, [("inner", target(0)), ("outer", target(1))])
+    verify_export(binary, program, path, text, 24)
+    raw, = run(*flags, "-e", source.replace("(Ann Nat x)", "(Ann Nat y)"))
+    bad, = json.loads(raw)
+    verify_export(binary, program, path, bad, 23, len(bad.splitlines()))
+
+
 def transported(binary, program, path):
     """The original theory contains definitions of propositions, no proofs."""
     receiver = EXAMPLE.with_name("Measure.ndjson")
@@ -1040,6 +1069,7 @@ def transported(binary, program, path):
         if run(*flags, "rotation_lean.metta") != [f"[{reason}]"]:
             raise AssertionError(reason)
     flags = ["--relay-text", "measure", receiver]
+    open_annotations(binary, program, path, run, flags, setup)
     sum_scores(binary, program, path, run, flags, setup)
     subset_scores(binary, program, path, run, flags, setup)
     reply, = run(*flags, "rotation_lean.metta")
@@ -1172,7 +1202,7 @@ def transported(binary, program, path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "cetta")
-    parser.add_argument("--program", type=Path, default=ROOT / "runtime/checkers/lean.tcalc")
+    parser.add_argument("--program", type=Path, default=ROOT / "runtime/checkers/lean.inferences.tcalc")
     args = parser.parse_args()
     binary, program = args.binary.resolve(strict=True), args.program.resolve(strict=True)
 

@@ -415,7 +415,7 @@ static Atom *object(Pl *p, Atom *value, Presentation how, const Outer *outer, un
         return constant(p, "none");
     bool keyed = !strcmp(word, "dict"), tuple = !strcmp(word, "tuple");
     if ((keyed || tuple) && n >= PL_MAX_ARITY) {
-        pl_error(p, "representation_error", "max_arity", NULL);
+        pl_too_wide(p);
         return NULL;
     }
     Atom **parts = pl_raw(&p->scratch, (n + 1) * sizeof(*parts));

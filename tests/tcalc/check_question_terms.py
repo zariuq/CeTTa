@@ -33,6 +33,7 @@ from check_first_answers import page_text, random_page
 from check_random_circles import generate_program, generate_waiting_circle, render_program
 from check_sessions import LOGIC, TYPES, commands_of, derivations, operations
 from check_sorts_of_steps import Page
+from fixture_jobs import fixture_jobs
 
 HERE = Path(__file__).resolve().parent
 ALL_STAY, NO_ROOM, LITTLE_ROOM, MIDDLE_ROOMS = str(2**64 - 1), "0", "2000", ("100000", "200000")     # bytes
@@ -535,6 +536,32 @@ def numbers(runner):
           "answers say the same where the terms go that they do not need")
 
 
+def retained_work(runner):
+    """The equation sends the question to the queue. Both facts stay
+    available to it, so there is no discarded work to refund."""
+    page = """(mode fact (in $n)) (mode top (in $n))
+(infer first --- (fact (a)))
+(infer other --- (fact (b)))
+(infer top (= $x $y) (= $x $n) (= $y $n) (fact (a)) (fact (b)) --- (top $n))"""
+    commands = ["(ask t (top (a)))"]
+
+    def answer(room, budget):
+        return measured(runner, page, commands, room, budget)[0]
+
+    # Find the boundary from the ordinary run, independently of unit prices.
+    low, high = 0, 32
+    assert answer(ALL_STAY, high) == ANSWERED
+    while high - low > 1:
+        mid = (low + high) // 2
+        if answer(ALL_STAY, mid) == ANSWERED:
+            high = mid
+        else:
+            low = mid
+    assert answer(NO_ROOM, high) == ANSWERED
+    before = answer(ALL_STAY, low)
+    assert open_answer(before) and answer(NO_ROOM, low) == before, ("refunded work kept by the queue", low)
+
+
 def budgets(runner):
     """The smallest budget that is enough where all terms stay is enough for these pages where they go. An inference with an
     allowance pays for what it asks again, and with an endless one beside it twice as much is enough."""
@@ -639,6 +666,7 @@ def costs(runner):
 
 def main():
     runner, names = Path(sys.argv[1]).resolve(), sys.argv[2:]
+    if names in ([], ["--pages"]): retained_work(runner)
     if names in ([], ["--pages"], ["--numbers"]): numbers(runner)
     if names in ([], ["--pages"]):
         budgets(runner)
@@ -646,7 +674,7 @@ def main():
         costs(runner)
     if names and names[0].startswith("--"): return
     fixtures = [HERE / f"{name}.tcalc" for name in names] or [f for f in sorted(HERE.glob("*.tcalc")) if "(query" in f.read_text()]
-    with ThreadPoolExecutor(os.cpu_count()) as threads:
+    with ThreadPoolExecutor(fixture_jobs(os.cpu_count() or 1)) as threads:
         try:
             found = list(threads.map(lambda fixture: fixture_questions(runner, fixture), fixtures))
             others = [] if names else list(threads.map(lambda seed: random_answers(runner, seed), range(SEEDS)))

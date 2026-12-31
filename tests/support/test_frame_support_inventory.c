@@ -66,7 +66,7 @@ static void frame_chronology_preserves_implicit_slots(CettaFrameIdentity epoch) 
         VarId first = var_id_from_base(1u);
         assert(bindings_frame_index_register(&source, &first, 1u, epoch));
         assert(bindings_frame_index_grow_slots(&source, epoch, widths[i]));
-        BindingsFrameIndexEntry *frame = bindings_frame_index_find_frame(source.frame_index, epoch);
+        BindingsFrameIndexEntry *frame = bindings_frame_index_own_frame(&source, epoch);
         uint32_t written = widths[i] > 5u ? 5u : 1u;
         assert(bindings_frame_index_replace_slot_version(frame, written, 91u));
         source.frame_index->write_clock = 91u;
@@ -87,9 +87,9 @@ static void frame_chronology_preserves_implicit_slots(CettaFrameIdentity epoch) 
             }
         }
         assert(bindings_frame_index_detach(&source));
-        frame = bindings_frame_index_find_frame(source.frame_index, epoch);
+        frame = bindings_frame_index_own_frame(&source, epoch);
         assert(bindings_frame_index_replace_slot_version(frame, written, 92u));
-        const BindingsFrameIndexEntry *old = bindings_frame_index_find_frame_const(captured.frame_index, epoch);
+        const BindingsFrameIndexEntry *old = bindings_frame_index_find_frame(captured.frame_index, epoch);
         assert(bindings_frame_slot_version(old, written) == 91u);
         if (widths[i] > BINDINGS_DIRECT_FRAME_SLOT_CAP)
             assert(frame->cap < frame->slot_len && old->cap < old->slot_len);
@@ -155,6 +155,45 @@ static void recycled_frame_reads_back_own_names(Arena *arena) {
         cetta_frame_identity_release(frames[1]);
     }
     puts("PASS: a variable bound after backtracking reads back under its own name");
+}
+
+/* The storage of a frame with two named slots goes to a frame with one, which
+ * grows to two: neither slot shows a name that the new frame was not given. */
+static void recycled_frame_grows_without_old_names(Arena *arena) {
+    const VarId sources[] = {var_id_from_base(1u), var_id_from_base(2u)};
+    for (int keyed = 0; keyed < 2; keyed++) {
+        CettaFrameIdentity frames[2];
+        BindingsBuilder builder;
+        assert(bindings_builder_init(&builder, NULL));
+        assert(cetta_frame_identity_acquire(&frames[0]));
+        assert(cetta_frame_identity_acquire(&frames[1]));
+        uint32_t mark = bindings_builder_save(&builder);
+        assert(bindings_builder_register_frame(&builder, sources, 2u, frames[0]));
+        for (uint32_t slot = 0u; slot < 2u; slot++) {
+            VarId id = var_epoch_id(sources[slot], frames[0]);
+            Atom *number = atom_int(arena, (int64_t)slot);
+            Atom *named = keyed
+                ? atom_var_with_name_key(arena, atom_expr2(arena, atom_symbol(arena, "old"), number), id)
+                : atom_var_with_id(arena, slot ? "old-second" : "old-first", id);
+            assert(bindings_builder_add_var_fresh(&builder, named, number));
+        }
+        bindings_builder_rollback(&builder, mark);
+        assert(bindings_builder_register_frame(&builder, sources, 1u, frames[1]));
+        assert(bindings_frame_index_grow_slots(&builder.current, frames[1], 2u));
+        const BindingsFrameIndexEntry *frame = bindings_frame_index_find_frame(
+            builder.current.frame_index, frames[1]);
+        assert(frame && frame->slot_len == 2u);
+        for (uint32_t slot = 0u; slot < 2u; slot++) {
+            assert(!bindings_frame_slot_name_key(frame, slot));
+            assert(bindings_frame_slot_spelling(frame, slot) ==
+                   (slot < frame->schema->len ? SYMBOL_ID_NONE
+                                              : g_builtin_syms.petta_machine_spelling));
+        }
+        bindings_builder_free(&builder);
+        cetta_frame_identity_release(frames[0]);
+        cetta_frame_identity_release(frames[1]);
+    }
+    puts("PASS: a grown frame shows no name of the frame before it");
 }
 
 static uint64_t nanoseconds(void) {
@@ -237,6 +276,7 @@ int main(int argc, char **argv) {
         puts("PASS: ordered frame support agrees with the metadata-free leaf oracle");
         printf("FrameSupportInventorySummary %u\n", checks);
         recycled_frame_reads_back_own_names(&arena);
+        recycled_frame_grows_without_old_names(&arena);
     }
     arena_free(&arena);
     symbol_table_free(&symbols);

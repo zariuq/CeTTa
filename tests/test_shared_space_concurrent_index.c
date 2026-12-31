@@ -923,6 +923,112 @@ static void check_world_pause(void) {
     cetta_shared_transition_scope_leave();
 }
 
+/* Every round starts with a rigid posting still available after a swap.
+ * An enumeration asks the bucket to restore branch order while the other
+ * readers select one key. No reader may see a partial replacement. */
+enum { EQUATION_ROUNDS = 12 };
+
+static void meet_equation_readers(pthread_barrier_t *barrier) {
+    int result = pthread_barrier_wait(barrier);
+    assert(result == 0 || result == PTHREAD_BARRIER_SERIAL_THREAD);
+}
+
+static void *equation_reader(void *opaque) {
+    ReaderTask *task = opaque;
+    CettaNameContext previous = cetta_name_context_current();
+    cetta_name_context_install(&task->names);
+    Arena scratch;
+    arena_init(&scratch);
+    cetta_shared_transition_scope_enter();
+    for (unsigned round = 1u; round <= EQUATION_ROUNDS; round++) {
+        meet_equation_readers(task->start);
+        ArenaMark mark = arena_mark(&scratch);
+        {
+            CETTA_SCOPED_SPACE_OBSERVE(observe, task->space);
+            CettaRuleDescriptor rule;
+            Atom *key = task->stable_exact_pattern;
+            SpaceEquationCursor cursor;
+            assert(space_equation_cursor_init(task->space, atom_head_symbol_id(key), &cursor));
+            SpaceEquationOccurrence row;
+            assert(space_rule_cursor_read(&cursor, &row) == SPACE_EQUATION_CURSOR_ITEM);
+            if (space_rule_single_candidate(task->space, key,
+                    CETTA_RULE_SYNTAX_ORDINARY, &rule))
+                assert(rule.body->kind == ATOM_GROUNDED && rule.body->ground.ival == 0);
+            QueryResults answers;
+            query_results_init(&answers);
+            query_equations(task->space, task->query, &scratch, &answers);
+            assert(answers.len == (key == task->query ? 1u : BASE_ATOM_COUNT - round));
+            assert(space_rule_single_candidate(task->space, key,
+                CETTA_RULE_SYNTAX_ORDINARY, &rule));
+            assert(rule.body->ground.ival == 0);
+            for (unsigned i = 1u; i < BASE_ATOM_COUNT - round; ++i) {
+                CettaIndex previous = row.id.logical_index;
+                assert(space_rule_cursor_read(&cursor, &row) == SPACE_EQUATION_CURSOR_ITEM);
+                assert(row.id.logical_index > previous);
+                assert(row.id.equation_id ==
+                    space_get_atom_id_at64(task->space, row.id.logical_index));
+            }
+            assert(space_rule_cursor_read(&cursor, &row) == SPACE_EQUATION_CURSOR_END);
+            query_results_free(&answers);
+        }
+        arena_reset(&scratch, mark);
+        meet_equation_readers(task->start);
+    }
+    cetta_shared_transition_scope_leave();
+    arena_free(&scratch);
+    bindings_thread_cache_free();
+    cetta_name_context_install(&previous);
+    return NULL;
+}
+
+static void check_equation_readers(TermUniverse *universe, Arena *arena,
+                                    SymbolId head, SymbolId variable) {
+    Space s;
+    space_init_with_universe(&s, universe);
+    AtomId ids[BASE_ATOM_COUNT];
+    AtomId data = term_universe_store_atom_id(universe, NULL, atom_int(arena, -1));
+    assert(data != CETTA_ATOM_ID_NONE);
+    for (unsigned i = 0u; i < EQUATION_ROUNDS; i++)
+        space_add_atom_id(&s, data);
+    Atom *equal = atom_symbol_id(arena, g_builtin_syms.equals);
+    for (unsigned i = 0u; i < BASE_ATOM_COUNT; i++) {
+        Atom *eq = atom_expr3(arena, equal, atom(arena, head, i), atom_int(arena, i));
+        ids[i] = term_universe_store_atom_id(universe, NULL, eq);
+        assert(ids[i] != CETTA_ATOM_ID_NONE);
+        space_add_atom_id(&s, ids[i]);
+    }
+    assert(space_equations_may_match_known_head(&s, head));
+    Atom *all = atom_query(arena, head, variable);
+    Atom *key = atom(arena, head, 0);
+    pthread_barrier_t start;
+    assert(!pthread_barrier_init(&start, NULL, READER_COUNT + 1u));
+    pthread_t workers[READER_COUNT];
+    ReaderTask tasks[READER_COUNT];
+    for (unsigned i = 0u; i < READER_COUNT; i++) {
+        tasks[i] = (ReaderTask){.space = &s, .start = &start,
+            .stable_exact_pattern = key, .query = (i & 1u) ? all : key,
+            .names = cetta_name_context_current()};
+        assert(!pthread_create(&workers[i], NULL, equation_reader, &tasks[i]));
+    }
+    cetta_shared_transition_scope_enter();
+    for (unsigned i = 1u; i <= EQUATION_ROUNDS; i++) {
+        {
+            CETTA_SCOPED_SPACE_WRITE(edit, &s);
+            assert(space_remove_atom_id(&s, data));
+            assert(!s.native.eq_idx_dirty);
+            assert(space_remove_atom_id(&s, ids[i]));
+            assert(!s.native.eq_idx_dirty);
+        }
+        meet_equation_readers(&start);
+        meet_equation_readers(&start);
+    }
+    cetta_shared_transition_scope_leave();
+    for (unsigned i = 0u; i < READER_COUNT; i++)
+        assert(!pthread_join(workers[i], NULL));
+    assert(!pthread_barrier_destroy(&start));
+    space_free(&s);
+}
+
 int main(void) {
     check_guard_storage();
     check_world_pause();
@@ -951,6 +1057,7 @@ int main(void) {
     term_universe_set_persistent_arena(&universe, &persistent);
     atom_symbol = symbol_intern_cstr(&symbols, "concurrent-index-atom");
     value_spelling = symbol_intern_cstr(&symbols, "concurrent-index-value");
+    check_equation_readers(&universe, &construction, atom_symbol, value_spelling);
 
     for (size_t i = 0u; i < BASE_ATOM_COUNT; i++) {
         base_ids[i] = term_universe_store_atom_id(

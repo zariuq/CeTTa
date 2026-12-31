@@ -200,6 +200,9 @@ static void retained_stream_ownership(const char *source, bool wrap_return, unsi
     size_t position = 0u;
     Atom *expression = parse_sexpr(&fixture->persistent, source, &position);
     assert(expression);
+    /* HE replaces a bound word when the text is read, not when it runs. */
+    expression = eval_capture_registry_tokens(&fixture->runtime.registry, &fixture->persistent, expression);
+    assert(expression);
     CettaEvalQuery *query = eval_query_open(&fixture->runtime.space, &fixture->persistent,
         &fixture->runtime.registry, expression, -1);
     assert(query);

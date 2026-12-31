@@ -1,0 +1,101 @@
+{
+  "SUM": [
+    "",
+    "#include <stddef.h>",
+    "static int total(const int *values, size_t count) {",
+    "    int sum = 0;",
+    "    for (size_t i = 0; i < count; i++)",
+    "        sum += values[i];",
+    "    return sum;",
+    "}",
+    "",
+    "typedef struct Row {",
+    "    int cells[4];",
+    "} Row;",
+    "",
+    "int row_sum(const Row *row) {",
+    "    return total(&row->cells[0], 4);",
+    "}",
+    ""
+  ],
+  "SECOND": [
+    "",
+    "int doubled(int value) {",
+    "    return value * 2;",
+    "}",
+    ""
+  ],
+  "HARNESS": [
+    "",
+    "#include <stdio.h>",
+    "typedef struct Row { int cells[4]; } Row;",
+    "int row_sum(const Row *row);",
+    "int doubled(int value);",
+    "int main(void) {",
+    "    Row row = {{1, 2, 3, 4}};",
+    "    printf(\"%d %d\\n\", row_sum(&row), doubled(21));",
+    "    return 0;",
+    "}",
+    ""
+  ],
+  "declared-only": [
+    "int outside(int);",
+    "int caller(int x) {",
+    "    return outside(x);",
+    "}",
+    ""
+  ],
+  "pointer-origin": [
+    "static int *pick(int *a) {",
+    "    return a + 1;",
+    "}",
+    "int use(int *a) {",
+    "    return *pick(a);",
+    "}",
+    ""
+  ],
+  "foreign-pointer-origin": [
+    "int *outside(int *a);",
+    "int use(int *a) {",
+    "    return *outside(a);",
+    "}",
+    ""
+  ],
+  "foreign-undeclared": [
+    "int f(int x) {",
+    "    return x;",
+    "}",
+    ""
+  ],
+  "caller-still-checked": [
+    "static void both(int *a, int *b) {",
+    "    *a = *b;",
+    "}",
+    "void f(int *a) {",
+    "    both(a, a);",
+    "}",
+    ""
+  ],
+  "last": [
+    "static int last(const int *values, size_t count) {",
+    "    return values[count - 1];",
+    "}",
+    ""
+  ],
+  "peek": [
+    "static int *peek(int *p) {",
+    "    return p;",
+    "}",
+    ""
+  ],
+  "extension": [
+    "#include <stdint.h>",
+    "__extension__ static inline uint32_t one(void) {",
+    "    return 1;",
+    "}",
+    "uint32_t two(void) {",
+    "    return one() + one();",
+    "}",
+    ""
+  ]
+}

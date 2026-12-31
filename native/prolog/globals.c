@@ -171,12 +171,10 @@ PlValueUse pl_assign(Pl *p, Name op, Atom *const *args) {
     p->context = op;
     p->context_arity = 3;
     const Atom *index = pl_scan_resolve(p, args[0]), *t = pl_scan_resolve(p, args[1]);
-    if (index->kind == ATOM_GROUNDED && index->ground.gkind == GV_BIGINT)
-        return pl_fault(p, unary(p, "representation_error",
-                                 unary(p, "size_t", culprit(p, args[0]))));
-    if (index->kind != ATOM_GROUNDED || index->ground.gkind != GV_INT)
+    if (!pl_is_int64(index) && !pl_is_bigint(index))
         return pl_type(p, "integer", culprit(p, args[0]));
-    int64_t n = index->ground.ival;
+    int64_t n;
+    pl_int_argument(p, args[0], &n);
     if (n <= 0)
         return n ? pl_domain(p, "not_less_than_zero", culprit(p, args[0])) : false;
     if (atom_is_rational_value(t))

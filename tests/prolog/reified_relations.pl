@@ -62,6 +62,14 @@ law(( member(G-Vs, [( X #= Y #<==> B )-[X, Y, B], ( X #< Y #\/ Y #< Z )-[X, Y, Z
      ( ( X #= 1 #\ Y #= 2 ) #<==> B )-[X, Y, B], ( X // Y #= 1 #<==> B )-[X, Y, B], ( #\ ( X #= 1 #/\ Y #= 2 ) )-[X, Y]]),
      G, copy_term(Vs, Ws, Gs), findall(Ws, ( maplist(call, Gs), Ws ins 0..2, label(Ws) ), L), findall(Vs, ( Vs ins 0..2, label(Vs) ), M), L \== M ), G, []).
 
+/* A formula that waits is shown as it was stated, less what is decided. */
+named(V, N) :- ( var(V) -> V = N ; true ).
+law(( Vs = [A, B, C, X, Y],
+      member(G, [B #<==> X+2 #> Y*3, ( ( X #> Y #/\ C ) #\/ Y #> X, C = 1 ), ( X #> 3 #/\ X #< 7 ) #<==> B, #\ X // Y #= 2, B #<==> #\ C, ( X #> Y #<==> C, C = 0 ),
+                 ( ( B #<==> C ) #<==> A, A = 0 ), ( B #\/ C #<==> A, A = 1 ), ( list_to_fdset([1, 2, 5], S), B #<==> X in_set S ), ( X #> Y #\/ B, X #> Y #\/ 0 #/\ C #\/ B )]),
+      G, copy_term(Vs, Ws, Gs), maplist(named, Ws, [a, b, c, x, y]), findall(F, ( member(clpfd:F, Gs), F \= (_ in _) ), Fs) ), Fs,
+    [[b #<==> x+2 #> y*3], [x #> y #\/ y #> x], [x in 4..6 #<==> b], [#\ x // y #= 2], [b #<==> #\ c], [y #>= x], [b #\ c], [b #\/ c], [b #<==> x in 1..2\/5], [x #> y #\/ b, x #> y #\/ b]]).
+
 /* What is no truth value. */
 law(( member(G, [2 #/\ _, _ #/\ 2, a #/\ _, foo(_) #<==> _, #\ foo, _ #<==> 2, true #/\ true, _ #= a #<==> _, _ in foo #<==> _]), error_of(G, R) ), R,
     [domain_error(clpfd_reifiable_expression, 2), domain_error(clpfd_reifiable_expression, 2), domain_error(clpfd_reifiable_expression, a),

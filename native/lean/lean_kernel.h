@@ -90,7 +90,7 @@ typedef struct {
     LeanTerm lam_body, body_head;
     uint64_t height, prop_args;
     unsigned features;
-    bool recursive, reflexive, singleton, hidden, visible_data;
+    bool recursive, reflexive, singleton, hidden, visible_data, on_record;
     unsigned arithmetic;
     LeanTerm radix;
     /* A selector with a trailing argument retains the sequence domain
@@ -243,6 +243,13 @@ typedef struct {
 } LeanGraph;
 
 typedef enum { LEAN_NO_LIMIT, LEAN_SPENT, LEAN_TOO_LARGE } LeanLimit;
+
+/* What this kernel has accepted before, by content (frontend/facts.c). */
+typedef struct LeanFacts LeanFacts;
+struct LeanFacts {
+    bool (*known)(LeanFacts *, const LeanDecl *);
+};
+
 typedef struct {
     TcTerms *terms;
     TcBinder *binder;
@@ -276,7 +283,9 @@ typedef struct {
     uint64_t spine_gen;
     struct { LeanTerm call, head; uint32_t arity; } spine_l1[8];
     uint32_t inst_walk;
-    struct { LeanTerm term; uint32_t walk; LeanTerm out; } *inst_rows;
+    /* What terms become under a level map. KEY is the tuple of the map, and the rows
+     * live as long as the terms keep their numbers. */
+    struct { LeanTerm term, key, out; uint32_t walk; } *inst_rows;
     uint64_t decl_cache_gen;
     struct { LeanTerm name; uint32_t index; } *decl_cache;
     uint64_t rollback_gen;
@@ -287,6 +296,7 @@ typedef struct {
     uint64_t attempt;
     uint64_t attempt_truncations;
     uint32_t attempts;
+    uint32_t unfold_probes;
     LeanLimit limit;
     bool checking_equations, support_only, verdict_only, default_work;
     /* The numeral or truth value that the last observation ended with. */
@@ -295,6 +305,7 @@ typedef struct {
      * a document. The document goes on without it being settled, because
      * a later declaration can still be wrong. */
     bool document;
+    LeanFacts *facts; /* the record, if this kernel keeps one */
     const char *doubt;
     unsigned skipped_literals; /* Missing literal types declared outside the logic. */
     /* Does the declaration refer to a constant that is hidden, that is,
@@ -303,6 +314,7 @@ typedef struct {
     size_t line, checked;
     uintptr_t stack_anchor;
     size_t stack_budget;
+    size_t stack_hard;
     /* On a worker, the call that its caller stops when the evaluator asks. */
     struct CettaDeepCall *call;
     /* Optional worker-only hooks used during parallel-prefix waves (NULL/false on master). */
@@ -313,6 +325,7 @@ typedef struct {
     bool wave_field_level_miss;
     FILE *trace;
     FILE *receipt_log;
+    struct LeanValues *values;
 } LeanKernel;
 
 typedef struct {
@@ -363,10 +376,17 @@ const char *lean_digits(const LeanKernel *, LeanTerm number, char small[24], siz
 
 bool lean_fail(LeanKernel *, LeanVerdict, const char *);
 bool lean_tick_slow(LeanKernel *, uintptr_t frame, bool ticked);
+void lean_set_stack_limits(LeanKernel *k, uintptr_t anchor, size_t total_bytes);
+bool lean_stack_hop(LeanKernel *k, void (*fn)(void *), void *arg);
+static inline __attribute__((always_inline)) bool lean_stack_low(const LeanKernel *k) {
+    uintptr_t here = (uintptr_t)__builtin_frame_address(0);
+    size_t used = here < k->stack_anchor ? k->stack_anchor - here : here - k->stack_anchor;
+    return __builtin_expect(k->stack_budget != 0 && used > k->stack_budget, 0);
+}
 static inline __attribute__((always_inline)) bool lean_tick(LeanKernel *k) {
     if (__builtin_expect(k->status != LEAN_ACCEPT || !k->remaining, 0))
         return lean_tick_slow(k, (uintptr_t)__builtin_frame_address(0), false);
-    --k->remaining;
+    k->remaining -= (k->remaining != UINT64_MAX);
     uint64_t w = ++k->work;
     if (__builtin_expect((w & 63u) == 0, 0))
         return lean_tick_slow(k, (uintptr_t)__builtin_frame_address(0), true);
@@ -503,7 +523,7 @@ bool lean_wave_cancelled(const LeanKernel *k);
 bool lean_check_value_decl(LeanKernel *k, const LeanDecl *d);
 bool lean_post_install_def(LeanKernel *k, LeanDecl *installed);
 
-enum { LEAN_DECL_CACHE = 16384, LEAN_INST_ROWS = 4096, LEAN_BASE_INST_CACHE = 4096 };
+enum { LEAN_DECL_CACHE = 16384, LEAN_INST_ROWS = 65536, LEAN_BASE_INST_CACHE = 4096 };
 static inline const LeanDecl *lean_find(const LeanKernel *k, LeanTerm name) {
     if (__builtin_expect(k->decl_cache != NULL && k->decl_cache_gen == k->terms->collections, 1)) {
         unsigned slot = (name ^ (name >> 5)) & (LEAN_DECL_CACHE - 1u);
@@ -813,6 +833,10 @@ bool lean_closed(LeanKernel *, LeanTerm);
 bool lean_diagnose(LeanKernel *, LeanTerm term, LeanTerm expected);
 bool lean_formation(LeanKernel *, LeanTerm, LeanTerm *, LeanProof *);
 bool lean_place_formation(LeanKernel *, LeanTerm, LeanTerm *);
+bool lean_value_formation(LeanKernel *, LeanTerm type, LeanTerm *level);
+bool lean_value_check(LeanKernel *, LeanTerm term, LeanTerm type);
+void lean_values_forget(LeanKernel *, bool renumbered);
+void lean_values_free(LeanKernel *);
 bool lean_place_check(LeanKernel *, LeanTerm, LeanTerm);
 bool lean_place_active(const LeanKernel *);
 LeanTerm lean_place_infer_in_scope(LeanKernel *, LeanTerm g, LeanTerm term);

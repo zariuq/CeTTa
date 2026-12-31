@@ -19,6 +19,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from fixture_jobs import fixture_jobs
+
 HERE = Path(__file__).resolve().parent
 INFERENCE, INDEX, STORE, CORE, CLOSED, NAMES, POOL, DIGITS = (
     f'native/tcalc/tcalc_{name}.c' for name in ('inference', 'conclusions', 'store', 'core', 'closed', 'names', 'pool', 'digits'))
@@ -259,7 +261,7 @@ FAULTS = [
     (STACK, 'an answer is kept as often as it is found',
      [('  if (has_output(r, f->question, output, &many)) return MISSES;\n', '  has_output(r, f->question, output, &many);\n')]),
     (STACK, 'an answer on the stack is found again without the assumptions under which it holds',
-     [('!tc_triple_put(&r->known, key, q->input, q->context, id | BY_STACK)', '!tc_triple_put(&r->known, key, q->input, 1, id | BY_STACK)')]),
+     [('q->by_inferences), q->input, q->context};', 'q->by_inferences), q->input, 1};')]),
     (STACK, 'what an inference assumes on the stack is lost',
      [('    facts = changed_facts(r->contexts, facts, g->as.call.scope, g->as.call.nscope, s->made);\n', '')]),
     (STACK, 'the steps on the stack keep the sorts', [('  if (!f->formed || !text_keeps_sorts(r, f->rule - 1)) {', '  if (false) {')]),
@@ -393,8 +395,8 @@ FAULTS = [
      [('record_answer(r, at, proof, NULL, NULL, at->sorts == FORMED, uplain, true);', 'record_answer(r, at, proof, NULL, NULL, true, uplain, true);')]),
     (INFERENCE, 'what a cited answer asks for is lost',
      [('    f->formed = f->formed && note_of(r, m->answer).asks == r->views.asks_nothing;\n', '')]),
-    (INFERENCE, 'an answer of the queue is found again without the assumptions under which it holds',
-     [('q.goal ? q.goal : q.input, q.context->number,', 'q.goal ? q.goal : q.input, 1,')]),
+    (STACK, 'an answer of the queue is found again without the assumptions under which it holds',
+     [('q->goal ? q->goal : q->input, q->context->number};', 'q->goal ? q->goal : q->input, 1};')]),
     (INFERENCE, 'an assumption that a cited answer lacks is not looked at',
      [('    tell_unseen(t, names ? names[use->parent] : 0, cited->facts, use->declarations, use->ndecls, &facts, &n, &cap);\n', '    (void)cited;\n')]),
     (INFERENCE, 'an unknown without a value is taken for formed',
@@ -447,9 +449,9 @@ FAULTS = [
     (BINDER, 'a variable below 64 other binders is taken for the nearest one',
      [('    if (index >= INDEX_COUNT || binder->terms->measure', '    index %= INDEX_COUNT;\n    if (binder->terms->measure')]),
     (BINDER, 'a substitution stops 128 places below the root',
-     [('            result = edit_records(edit, term, depth, work, tuples, lifts);\n            if (!result) return 0;\n            result_fresh = t->live != prev_live;\n            if (height)',
+     [('            result = edit_records(edit, term, depth, work, tuples, lifts);\n            if (!result) return 0;\n            if (height)',
        '            result = height >= NARROW_DEPTH ? term : edit_records(edit, term, depth, work, tuples, lifts);\n'
-       '            if (!result) return 0;\n            result_fresh = t->live != prev_live;\n            if (height)')]),
+       '            if (!result) return 0;\n            if (height)')]),
     (INFERENCE, 'a search has a verdict although the table lacks a term',
      [('  if (lacks_terms(r) || r->cut || doubtful(r)) return unsettled(r);', '  if (r->cut || doubtful(r)) return unsettled(r);')]),
     (JUDGMENTS, 'a store that was not read whole is taken for the store',
@@ -474,10 +476,10 @@ FAULTS = [
     (DROPS, 'the contexts of other calls are not looked at again',
      [('i < r->context_asks->capacity; ++i) {', 'i < r->context_asks->capacity; ++i) {\n    if (r->context_asks->slots[i].key <= from) continue;')]),
     # numbers of questions and answers
-    (DROPS, 'a question keeps its old number', [('tc_triple_replace(&r->known, judgment, q.input, q.context, before, now);',
-                                                  'if (!now) tc_triple_replace(&r->known, judgment, q.input, q.context, before, now);')]),
-    (DROPS, 'a question that is gone is still known', [('tc_triple_replace(&r->known, judgment, q.input, q.context, before, now);',
-                                                         'if (now) tc_triple_replace(&r->known, judgment, q.input, q.context, before, now);')]),
+    (DROPS, 'a question keeps its old number', [('cetta_mam_row_move(&r->known, (CettaMamRowKey){judgment, q.input, q.context}, before, now);',
+                                                  'if (!now) cetta_mam_row_move(&r->known, (CettaMamRowKey){judgment, q.input, q.context}, before, now);')]),
+    (DROPS, 'a question that is gone is still known', [('cetta_mam_row_move(&r->known, (CettaMamRowKey){judgment, q.input, q.context}, before, now);',
+                                                         'if (now) cetta_mam_row_move(&r->known, (CettaMamRowKey){judgment, q.input, q.context}, before, now);')]),
     (DROPS, 'an answer that is gone is still known', [('  for (size_t i = older; i < answers; ++i)\n    tc_triple_replace(&r->outputs, s->answers[i].question | BY_STACK, s->answers[i].output, ANYTHING, (uint32_t)i + 1, 0);\n', '')]),
     (DROPS, 'an answer keeps the number of its question', [('    a.question = number & ~WITH_ANSWERS;\n', ''),
                                                              ('*q = &s->questions[a.question - 1];', '*q = &s->questions[(number & ~WITH_ANSWERS) - 1];')]),
@@ -725,7 +727,7 @@ FAULTS = [
     (SESSIONS, 'a constructor comes, and answers stay',
      [('        ++session->sites.edition;', '        ;')]),
     (JUDGMENTS, 'answers are kept beside a free atom',
-     [('views.index && !tc_free_atoms_met(sites->formation.terms)', 'views.index')]),
+     [('views.index && !in_order && !tc_free_atoms_met(sites->formation.terms)', 'views.index && !in_order')]),
     (STACK, 'what rests on an absence is kept',
      [(' || r->index->of[q->judgment].whole ||', ' ||')]),
     (DEPENDENCIES, 'the contexts of the questions are gone, and their answers stay',
@@ -864,7 +866,8 @@ def main():
             return failing(place, *compile_changed(*texts[number], place))
 
     unnoticed = 0
-    with ThreadPoolExecutor(max(1, min(8, (os.cpu_count() or 1) // 2))) as faults:
+    workers = fixture_jobs(max(1, min(8, (os.cpu_count() or 1) // 2)))
+    with ThreadPoolExecutor(workers) as faults:
         for (_, name, _), bad in zip(FAULTS, faults.map(failing_with, range(len(FAULTS)))):
             print(f'{"noticed" if bad else "NOT NOTICED"}: {name} ({", ".join(bad)})', flush=True)
             unnoticed += not bad

@@ -1,0 +1,47 @@
+{
+  "OutputTypes": [
+    "typedef struct {const int *item;} Payload;",
+    "typedef struct {Payload firing; const int *profile;} Event;",
+    ""
+  ],
+  "OutputContracts": [
+    "(record Payload (field item (borrow read nullable)))",
+    " (record Event (field profile (borrow read nullable)))",
+    " (function produce (stores-record 2",
+    "   ((firing item) (borrow 0 item)) ((profile) (borrow 1))))"
+  ],
+  "Store": [
+    "void produce(const Payload *input,const int *profile,Event *out) {",
+    "  out->firing.item=input->item;",
+    "  out->profile=profile;",
+    "}",
+    ""
+  ],
+  "UseStore": [
+    "int main(void) {",
+    "  int a=13,b=29;Event event={{0},0};",
+    "  {Payload input={&a};produce(&input,&b,&event);}",
+    "  if(!event.firing.item || !event.profile)return 1;",
+    "  return *event.firing.item+*event.profile==42?0:1;",
+    "}",
+    ""
+  ],
+  "DanglingCaller": [
+    "int main(void){",
+    "        Event e={{0},0};int b=2;",
+    "        {int a=7;Payload input={&a};produce(&input,&b,&e);}",
+    "        return e.firing.item?*e.firing.item:0;",
+    "      }"
+  ],
+  "StoreRows": [
+    "typedef struct {const int *item;} Payload;",
+    "typedef struct {Payload rows[2];} Event;",
+    "void produce(const int *a,const int *b,Event *out){out->rows[0].item=a;out->rows[1].item=b;}",
+    "int main(void){int a=3,b=5;Event e={{{0},{0}}};produce(&a,&b,&e);if(!e.rows[0].item||!e.rows[1].item)return 1;return *e.rows[0].item+*e.rows[1].item==8?0:1;}",
+    ""
+  ],
+  "StoreRowsContracts": [
+    "(record Payload (field item (borrow read nullable))) (record Event)",
+    "(function produce (stores-record 2 ((rows 0 item) (borrow 0)) ((rows 1 item) (borrow 1))))"
+  ]
+}

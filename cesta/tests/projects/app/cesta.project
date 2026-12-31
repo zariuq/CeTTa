@@ -1,0 +1,11 @@
+(cesta project/1
+  (compiler gcc)
+  (out "out")
+  (profile hosted (flags "-std=gnu11" "-O2" "-g" "-Wall" "-Werror"))
+  (profile freestanding
+    (flags "-std=gnu11" "-O2" "-ffreestanding" "-fPIE" "-fno-stack-protector" "-mno-red-zone" "-mgeneral-regs-only")
+    (link "-nostdlib" "-static-pie"))
+  (target values (profile hosted) (kind archive) (sources "lib/*.cesta") (include "include"))
+  (target app (profile hosted) (sources "src/*.cesta" "src/*.c" "src/*.S") (include "include")
+    (define "GREETING=\"hello\"") (link "out/values/libvalues.a"))
+  (target bare (profile freestanding) (sources "bare/*.cesta")))

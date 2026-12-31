@@ -50,7 +50,7 @@ full budget, a final diagnostic can still decide the question when
 retries are enabled.
 
 make proof-checkers builds ./cetta, the compiled logic in
-runtime/checkers/lean.tcalc, and its stored line readers beside it.
+runtime/checkers/lean.inferences.tcalc, and its stored line readers beside it.
 
 FILE is a lean4export stream, usually an .ndjson file with one JSON
 object per line. Checking does not require an installation of Lean.
@@ -87,7 +87,7 @@ Prop. With explicit features, marking that block impredicative forbids
 the copied structure. ReleaseNested.lean exercises both versions and
 the release test also tries the proof of another proposition.
 
-PROGRAM is runtime/checkers/lean.tcalc. The compiler starts with
+PROGRAM is runtime/checkers/lean.inferences.tcalc. The compiler starts with
 langdef/lean/LeanReduction.module. LeanComputation.module provides the
 kernel, its interpretation and the Answers strategy. LeanDiagnostics.module
 adds refusal diagnostics. The generic Transform machine executes the
@@ -214,7 +214,7 @@ Isolating a library declaration
       thm:fresh largest.ndjson binders deep.ndjson group mutual.ndjson \
       > declarations.tsv
   ./cetta --no-results --lang petta tools/check_lean_export.metta \
-      --reader json --compact-input runtime/checkers/lean.tcalc largest.ndjson
+      --reader json --compact-input runtime/checkers/lean.inferences.tcalc largest.ndjson
 
 These are diagnostic selections. Supply a physical declaration line
 in place of a metric to replay a particular question from --progress.
@@ -240,7 +240,7 @@ and Quot.sound, or --policy sealed to allow no axioms. Pass the option
 once. For example, to check a file under the standard policy, run
 
   ./cetta --no-results --lang petta tools/check_lean_export.metta \
-        --policy standard runtime/checkers/lean.tcalc proof.ndjson
+        --policy standard runtime/checkers/lean.inferences.tcalc proof.ndjson
 
 In open and standard modes, the three reserved names require the
 statements of LeanAxioms.module. The export must bind the right universes
@@ -258,8 +258,8 @@ What is read
 
 Each line contains one JSON object. The grammar is in
 langdef/json/JsonSyntax.module. The make proof-checkers target compiles it
-to lean.reader and lean.parser beside lean.tcalc. If the requested reader
-is missing, CeTTa compiles it at startup. Choose a reader with --reader.
+to lean.reader and lean.parser beside lean.inferences.tcalc. If the
+requested reader is missing, CeTTa compiles it at startup. Choose a reader with --reader.
 
   --reader transform   lean.reader, the grammar compiled to Transform (default).
                        The machine that checks the proofs reads them, too.
@@ -329,7 +329,7 @@ printable is written as its escape. The exit status says the same in short:
      aside   what the file marks as unsafe or partial. Nothing was asked, and
              a declaration that cites it is refused.
 
-  1  (Checked (Refused N LINE WHY) ...)
+  1  (Checked (Invalid N LINE WHY) ...)
 
      The reader processed N declarations before the error on this line.
 
@@ -421,8 +421,8 @@ printable is written as its escape. The exit status says the same in short:
                                   verdict line
 
 Read the verdict line together with the exit status. An interrupted run
-gives no verdict. In particular, status 1 means refusal only with a
-Refused line. CeTTa can also exit with 1 if it cannot read the command
+gives no verdict. In particular, status 1 means refusal only with an
+Invalid line. CeTTa can also exit with 1 if it cannot read the command
 or write its output.
 
 Programs in a proof
@@ -489,7 +489,7 @@ limit for each file.
   ./cetta --no-results --lang petta tools/qualify_proof_checker.metta \
     "$TESTS/good" "$TESTS/bad" --seconds 400 -- \
     ./cetta --no-results --lang petta tools/check_lean_export.metta \
-    --reader json runtime/checkers/lean.tcalc
+    --reader json runtime/checkers/lean.inferences.tcalc
 
 The "right" column counts inputs from good. The "wrong" column counts
 inputs from bad, where refusals are expected. Check timeouts and undecided

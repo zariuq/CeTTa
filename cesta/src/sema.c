@@ -27,7 +27,7 @@ bool ce_sema_init(CeSema *sema, const CeGrammar *g, CeText source, CeError *erro
     return true;
 }
 void ce_sema_free(CeSema *sema) {
-    free(sema->kinds); free(sema->entities); free(sema->uses); free(sema->field_uses);
+    free(sema->kinds); free(sema->entities); free(sema->redeclarations); free(sema->uses); free(sema->field_uses);
     ce_pointer_map_free(&sema->use_of); ce_pointer_map_free(&sema->entity_of);
     ce_pointer_map_free(&sema->tag_of); ce_pointer_map_free(&sema->exprs);
     ce_pointer_map_free(&sema->type_names); ce_pointer_map_free(&sema->extents);

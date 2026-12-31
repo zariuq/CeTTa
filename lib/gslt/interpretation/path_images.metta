@@ -41,36 +41,91 @@
    (LCons (Segment $i $cmd (gslt:append $context $events))
      (movement:lift $context $tail)))
 
+; A checked context is a permission at a port. Its firing still has
+; a name in the receiver. Infer that name only for a unique pure frame.
+(= (movement:rules (language $_ $_1 $_2 $_3 $rules)) $rules)
+(= (movement:rule $name LNil) none)
+(= (movement:rule $name (LCons $rule $more))
+   (case $rule
+     (((rewrite $name $_ $_1 $_2 $_3 $_4) (some $rule))
+      ($_5 (movement:rule $name $more)))))
+(= (movement:labels $lang $port LNil) LNil)
+(= (movement:labels $lang $port (LCons $rule $more))
+   (let $tail (movement:labels $lang $port $more)
+     (case (gslt:context-readings $lang $rule)
+       (((Readings (LCons $port LNil) LNil)
+         (let (rewrite $name $_ $_1 $_2 $_3 $_4) $rule (LCons $name $tail)))
+        ($_5 $tail)))))
+(= (movement:context $map (Stages $src $dst) $name)
+   (let $label (gslt:stage-rule $map rewrite $name)
+     (if (not (== $label $name)) $label
+         (case (movement:rule $name (movement:rules $src))
+           (((some $rule)
+             (let (drewrite $mapped) (gslt:edit-declaration $map (drewrite $rule))
+               (case (gslt:context-readings $dst $mapped)
+                 (((Readings (LCons $port LNil) LNil)
+                   (case (movement:labels $dst $port (movement:rules $dst))
+                     (((LCons $target LNil) $target) ($_ $label))))
+                  ($_1 $label)))))
+            (none $label))))))
+
+; A guarded image can put the contraction under new constructors.
+; Follow its checked address in the mapped left side, outside first.
+; Incomplete or ambiguous paths supply no extra events. The receiver
+; still checks the entire proposed word and every vertex.
+(= (movement:ports $dst $lhs LNil) (some LNil))
+(= (movement:ports $dst $lhs (LCons $i $more))
+   (case $lhs
+     (((apply $head $args)
+       (let $port (ContextPort (repr $head) $i none)
+         (case ((gslt:nth $args $i) (movement:labels $dst $port (movement:rules $dst)))
+           ((((some $child) (LCons $name LNil))
+             (case (movement:ports $dst $child $more)
+               (((some $tail) (some (LCons (0 $name) $tail))) (none none))))
+            ($_ none)))))
+      ($_1 none))))
+(= (movement:inside $map (Stages $src $dst) $id $places)
+   (case $places
+     (((LCons (LCons $i $more) LNil)
+       (case (movement:rule $id (movement:rules $src))
+         (((some (rewrite $_ $_1 $_2 $lhs $_3 $_4))
+           (gslt:get-or (movement:ports $dst (gslt:edit-pattern $map 0 $lhs) (LCons $i $more)) LNil))
+          ($_5 LNil))))
+      ($_6 LNil))))
+
 ; A context may be represented by a sequence of nested higher-order
 ; calls. Use the prefix of this particular firing up to the contracted
 ; rule, preserving the recorded choices of all outer positions.
-(= (movement:contract $map $rules $prefix $index $mode $outer LNil)
+(= (movement:contract $map $rules $stages $index $mode $outer LNil)
    (Ok (LCons (Segment $index $mode (gslt:reverse $outer)) LNil)))
-(= (movement:contract $map (Projection $from $to $rules $laws)
-                           $prefix $index $mode $outer (LCons ($i $name) $rest))
-   (let* (($action (Projection $from $to $rules $laws))
+(= (movement:contract $map (Projection $from $to $rules $laws $proofs)
+                           $stages $index $mode $outer (LCons ($i $name) $rest))
+   (let* (($action (Projection $from $to $rules $laws $proofs))
           ($entry (event:class $from $name)))
-     (case (event:lookup $rules $laws $entry)
+     (case (event:lookup $from $to $rules $laws $entry)
+       ; A closed image needs no premise from the already replayed source.
        (((some (RuleImage $_ $_1 $claim))
-         (event:here $action $outer $entry $rest))
+         (event:here $action $outer $entry LNil))
         ((some (ConditionalImage $_ $_1 $_2 $claim))
          (event:here $action $outer $entry $rest))
-        ((some (GuardedImage $_ $other $_1 $_2))
+        ((some (GuardedImage $id $other $_1 $places))
          (let $target (case $entry
                     (((Law $_3 $direction $n $_4)
                       (let (Events $_5 $_6 $eq $_7 $_8) $to
                         (gslt:format "{}{}{}.{}" $eq $direction $n $other)))
                      ($site $other)))
            (Ok (LCons (Segment $index $mode
-             (gslt:append (gslt:reverse $outer) (LCons ($i $target) (route:steps $map $rest)))) LNil))))
-        ($_9 (movement:contract $map $action $prefix $index $mode
-                       (LCons ($i (gslt:stage-rule $map rewrite $name)) $outer) $rest))))))
+             (gslt:append (gslt:reverse $outer)
+               (gslt:append (movement:inside $map $stages $id $places)
+                 (LCons ($i $target) (event:premises $map $from $to $proofs $rest))))) LNil))))
+        ($_9 (movement:contract $map $action $stages $index $mode
+                       (LCons ($i (movement:context $map $stages $name)) $outer) $rest))))))
 
-(= (movement:translate $map $rules $prefix LNil) (Translation LNil LNil))
-(= (movement:translate $map $rules $prefix (LCons (Segment $i $mode $events) $more))
-   (case (movement:contract $map $rules $prefix $i $mode LNil $events)
+(= (movement:translate $map $rules $stages LNil) (Translation LNil LNil))
+(= (movement:translate $map $rules $stages (LCons (Segment $i $mode $events) $more))
+   (case (movement:contract $map $rules $stages $i $mode LNil $events)
      (((Ok $steps)
-       (case (movement:translate $map $rules $prefix $more)
+       (case (movement:translate $map $rules $stages $more)
          (((Translation $tail $widths)
            (Translation (gslt:append $steps $tail) (LCons (gslt:length $steps) $widths)))
           ($bad $bad))))
@@ -99,6 +154,17 @@
        (if (== $x $y) (movement:same-labels $xs $ys) False))
       ($_ False))))
 
+; Two distinct actions can acquire the same result after a quotient.
+; Try the receiver's choice numbers with the original labels. This is
+; only a suggestion for replay, including when both choices become zero.
+(= (movement:renumber $src $dst)
+   (case (Pair $src $dst)
+     (((Pair LNil LNil) (some LNil))
+      ((Pair (LCons ($_ $site) $xs) (LCons ($i $_1) $ys))
+       (case (movement:renumber $xs $ys)
+         (((some $tail) (some (LCons ($i $site) $tail))) (none none))))
+      ($other none))))
+
 (= (movement:verify $frames $target (prove $s $x $op $y) $anchors $widths $word $profile)
    (let* (($proof (recorded (gslt:tagged steps $word)))
           ($goal (prove $s $x $op $y)))
@@ -123,9 +189,16 @@
                (if (or (movement:same-labels $word $altered)
                        (== (event:public $table $word) (event:public $table $altered)))
                    (movement:verify $frames $target $goal $anchors $widths $altered $profile)
-                   (TransportPending path-order $goal)))))
+                   (case (movement:renumber $word $altered)
+                     (((some $plan)
+                       (case (movement:verify $frames $target $goal $anchors $widths $plan $profile)
+                         (((Transported $p) (Transported $p))
+                          ($miss (TransportPending path-order $goal)))))
+                      (none (TransportPending path-order $goal))))))))
           ((($_4 absent (work $_5)))
-           (gslt:invalid "the target does not replay the image of the computation" $goal))
+           (case $goal
+             (((prove $_6 $_7 ~> $_8) (TransportPending missing-step-image $goal))
+              ($other (gslt:invalid "the target does not replay the image of the computation" $goal)))))
           ($_2 (TransportPending path-image $goal)))))
       ($other $other))))
 (= (movement:directed LNil) 0)
@@ -135,7 +208,7 @@
    (case $plan
      (((Translation $parts $widths)
        (if (and (== $op ~>) (not (== (movement:directed $parts) 1)))
-           (TransportPending proper-step-image $s)
+           (TransportPending proper-step-image ($x $y (movement:directed $parts)))
            (let* (($word (movement:emit (movement:prefix $target) $op $parts))
                   ($raw (route:vertices $map $vertices)))
              (case (gslt:normalize-equation-term $raw 0 $profile)
@@ -147,12 +220,13 @@
                    (movement:receive $frames $target $goal $points $widths $word $profile)))
                 ($bad $bad))))))
       ($other $other))))
-(= (movement:send $map $laws $rules $source $target $request $profile)
-   (case $request
-     (((compatible $claim)
-       (movement:project compatible $map $laws $rules $source $target $claim $profile))
-      ($plain (movement:project declared $map $laws $rules $source $target $plain $profile)))))
-(= (movement:project $frames $map $laws $rules $source $target $claim $profile)
+(= (movement:send $map $laws $rules $proofs $source $target $request $profile)
+   (let $action (Projection (event:table $source) (event:table $target) $rules $laws $proofs)
+     (case $request
+       (((compatible $claim)
+         (movement:project compatible $map $action $source $target $claim $profile))
+        ($plain (movement:project declared $map $action $source $target $plain $profile))))))
+(= (movement:project $frames $map $action $source $target $claim $profile)
    (case $claim
      (((prove $s $x $op $y (recorded $steps))
        (let* (($goal (prove $s $x $op $y))
@@ -161,8 +235,10 @@
            (((Ok $vertices)
              (case (movement:segments (movement:prefix $source) $receipt)
                (((Ok $parts)
-                 (movement:finish $frames $map $target $vertices $goal
-                    (movement:translate $map (Projection (event:table $source) (event:table $target) $rules $laws) (movement:prefix $target) $parts) $profile))
+                 (let* (((StageActions $_ $src $_1 $_2) $source)
+                        ((StageActions $_3 $dst $_4 $_5) $target))
+                   (movement:finish $frames $map $target $vertices $goal
+                     (movement:translate $map $action (Stages $src $dst) $parts) $profile)))
                 ($bad $bad))))
             ($bad $bad)))))
       ($other (gslt:invalid "a computation needs a recorded path" $other)))))

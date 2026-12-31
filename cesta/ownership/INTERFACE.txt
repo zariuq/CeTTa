@@ -514,6 +514,114 @@ every reference field of the owned pointee. A null outer result owns no nested
 fields; a nonnull result must establish every listed field, including each
 owning authority, before publication.
 
+BORROWS RETAINED BY AN OWNER
+
+  (function prepare (returns-own programs)
+    (retains (borrow 0) (borrow 1 form body)))
+  (function duplicate (returns-own programs) (retains (inherits 0)))
+
+An allocation can have its own release authority and still need storage
+provided by its caller. The first declaration lets the result keep shared
+loans of input 0 and the referent named by the nested field of input 1.
+Writing, moving or releasing the borrowed storage while the dependent
+object lives fails the ordinary loan check. Reads remain possible. A
+release or a consuming call ends the dependency when no other holder
+keeps it. A known-null result has no such dependency on its null edge.
+
+A field path selects an existing reference part of the interface. It can
+include constant array indices and can cross an explicitly declared
+pointee. A whole record passed by value lends its nonstatic referents.
+A pointer to a record also lends its storage. The origin of a copied
+shared pointer remains the underlying storage, even if an intermediate
+record or local goes out of scope. An origin cannot be an owner consumed
+by the same call. Counted shares need their own share discipline.
+
+Borrowing a program keeps that program alive, so all of its own borrows
+remain in force transitively. Inheriting from a program instead copies
+its retained loans into an independent owner. The original owner can be
+released while the copy still protects the inputs. A move transfers the
+same set of loans. When a call takes owners and hands back owners, any
+of those results might be one of the inputs. Each result conservatively
+keeps the union of the handed-off dependencies, in addition to its
+declared origins. This also applies to owned record fields. The provider
+of a foreign operation must keep no other escaping aliases.
+
+A checked definition may return fewer dependencies than the declaration
+allows. Publishing an owner with a local or different input dependency
+is refused. The same check applies to owners nested in returned records,
+allocated records and output fields.
+
+  (function package
+    (returns-record ((prepared program)
+      (owns programs (retains (borrow 0) (borrow 1))))))
+
+FROZEN ARRAYS OF BORROWED RECORDS
+
+The reusable scanner interface is ownership/cesta.h.ownership. Place it
+beside cesta.h in the client's include directory to apply the following
+contracts and the corresponding ce_dfa_lex contract. The native compiler
+itself can still be bootstrapped without an ownership interface.
+
+  (record CeText (field data (borrow read nullable) (count len)))
+  (record CeToken)
+  (record CeTokens (field data (owns tokens nullable) (count len retained)))
+  (foreign ce_lex (opaque 0) (initializes 2)
+    (stores-record 2 ((data) (owns tokens (retains (borrow 1 data)))))
+    (obligation "Initializes the complete output on every return.
+      The array owns its rows and the spelling slices borrow the source bytes."))
+  (foreign ce_tokens_free (takes-record 0)
+    (obligation "Consumes the array, including an empty one, and keeps no spelling."))
+
+The retained qualifier on a count admits an owning array whose declared
+row types contain only shared borrows. Ordinary counted arrays still
+require plain elements. Selecting or copying a nested reference borrows
+the whole frozen array. A changed row, an independent length update or
+an early release while a copy remains in use is refused. Numeric bounds
+and the validity of the provider's slices remain explicit obligations.
+
+Combining unconditional initializes with a complete stores-record of
+owning fields makes a fresh output. The destination may be uninitialized,
+known empty or already consumed. A second initialization over a live
+owner is refused. A checked wrapper must forward the complete destination
+to a matching initializer before reading it and on every returning path.
+Without initializes, ordinary stores-record takes its declared input
+fields as well as establishing the output.
+
+ARENA ALLOCATIONS AND CHECKPOINTS
+
+  (foreign save_expr (returns-in 0)
+    (obligation "Appends a fresh object and preserves the earlier prefix."))
+  (foreign checkpoint (returns-mark 0)
+    (obligation "Returns a stable read-only mark for this arena."))
+  (foreign rewind_to (rewind 0 1)
+    (obligation "Preserves every allocation up to the supplied mark."))
+  (function compile_saved (returns-own programs) (retains (in 0) (borrow 2)))
+
+These native operations receive a precise writable arena handle, either
+a plain object or a typed unique capability. Distinct handles denote
+independent regions under the provider contract. A returns-in result
+points to one fresh plain object and may additionally be declared nullable.
+Every allocation and mark gets an identity ordered along the current path.
+A mark can be shared. Rewinding accepts a live mark from the same arena
+and refuses any later allocation or mark still needed by the program.
+An ordinary exclusive use of the arena can invalidate everything and
+therefore requires that no such product remain live.
+
+The last declaration lets a checked function put a copy in arena 0,
+retain that allocation in its result and also keep the revision of input
+2 live. Its code must preserve the arena's earlier allocations. The caller
+sees a dependency on the prefix at return. It can make later allocations
+and rewind to a later checkpoint while the compiled program is live.
+Rewinding past its saved copy fails until the program is released. The
+checker never inserts a runtime mark, allocation, test or deallocation.
+
+The new relations travel in callable signatures, including across units.
+Plans using them have format cesta-ownership/8. Earlier plan formats remain
+unchanged. A reader for an older format must reject these new plans if it
+cannot interpret their lifetime relations. The native controls in
+tests/ownership_retained.metta exercise the real lexer and a separate
+prepared-program fixture. They make no kernel admission claim.
+
 Three contracts make native representation boundaries explicit:
 
   (function relay (opaque 0))
@@ -558,6 +666,88 @@ Issuers and native consumers must implement the declared authority contract.
 The declaration does not authenticate arbitrary bytes supplied by unchecked C
 or add a runtime capability table. A native adapter can enforce identity and
 revocation itself; checked clients retain the C representation and ABI.
+
+COUNTED OBJECTS
+
+  (capability Obj obj counted)
+  (parameter Given (owns obj))
+  (parameter Lent (borrows))
+  (parameter Alone (unshared))
+  (result Fresh (returns-own obj))
+  (result Seen (returns-borrow))
+  (header "obj.h" (obligation "Keeps the ownership that its declaration states."))
+  (foreign ref (shares 0 obj) (obligation "Adds one to the count."))
+  (foreign unref (owns 0 obj) (obligation "Takes one from the count and frees the object at zero."))
+
+A counted object lives as long as somebody holds a share of it. A counted
+capability names its type and the family of its shares. Its representation is
+private, and a pointer to it is always a shared borrow, whatever C's
+qualifiers say: somebody else may hold a share. A contract states who holds
+the share that belongs to a pointer:
+
+  given     (owns I FAMILY)        the callee takes one share of argument I
+  lent      nothing                the caller keeps the object for the call
+            (unshared I)           lent for writing by the holder of the one share
+  returned  (returns-own FAMILY)   the caller receives a share
+            (returns-borrow I)     argument I lends the result, which lives as
+                                   long as that object or as a share of its own
+
+Libraries often write this as typedefs of the pointer type. (parameter TYPEDEF
+...) and (result TYPEDEF ...) say what such a typedef means; a declaration
+that uses them needs no contract, and a definition is checked against them. A
+borrowed result comes from the one parameter that its declaration lends; if it
+lends several, (returns-borrow I) names one. Two declarations that state the
+ownership of one function differently are refused, and so is a part of a
+contract that contradicts the typedefs. (despite-types), written first, sets
+aside the typedefs of a declaration that states its ownership wrongly.
+
+(header "PATH" ...) covers what a header whose path ends in PATH declares, if
+no item names it and its declaration states the ownership of every pointer. A
+declaration that leaves a pointer open cannot be called from a checked body.
+
+The contract of a native function can state more:
+
+  (shares I FAMILY [J])            the call adds a share of argument I, or as
+                                   many as the constant argument J says
+  (reads I)                        it adds no share of argument I
+  (tests I uncounted)              the result is 0 exactly if argument I is a
+                                   counted object
+  (tests I unshared)               a result other than 0 says that the object
+                                   has only one share
+  (object I)                       it reads argument I as a counted object and
+                                   does not test for one
+  (object I known)                 the same, and the caller has to know
+  (returns-own FAMILY unshared)    the share it returns is the only one
+  (returns-own FAMILY object)      the result is certainly a counted object
+  (returns-own FAMILY uncounted)   the result never is one and owes nothing
+
+(result TYPEDEF ...) can state the last two as well. A checked function may
+promise (shares I FAMILY), (unshared I) and what its result is, and its body is
+held to that; with (object I known) the caller is, and the body relies on it.
+The other facts are taken from an obligation.
+
+In a checked body the shares belong to the object, and any variable that names
+it may hand one on. What is read from an object ends with it, unless a share of
+it was added before. Null, static storage and a value that a test showed to be
+no counted object owe nothing. At the end of every path no share may be left
+over. Where paths meet they have to hold the same shares under the same names,
+and the entry of a loop is weakened until every round leaves it as it was.
+Refused at the line where it happens are a share that one path does not
+release; a release, a use or a second hand-over after the last share is gone;
+the use of a part after its whole; returning or keeping what is only lent;
+writing to an object that may be shared; and handing a value that is, or where
+that matters may be, no counted object to a function that does not test it.
+
+What an object holds is taken not to change while others may hold a share: a
+native function that changes a shared object in place, and so ends what was
+read from it, has no contract yet. One object read twice is two names that the
+check does not know to be equal; name what you read. Arrays of counted
+pointers, changeable global objects and a result lent by one of two arguments
+are refused.
+
+In a plan every share is an owned root of its own. Where paths meet, shares
+change their names through a call of @share/FAMILY, which takes each and gives
+it back. A plan has no word for a loop that only a jump leaves.
 
 GLOBAL CALL PERMISSIONS
 
@@ -1048,7 +1238,9 @@ body's inner scope and reaches that condition; break skips the condition.
 An outer variable initialized on every first-iteration exit is available
 afterward. A constant-false condition requires no repeat invariant, so a
 single-iteration body may consume an owner. Otherwise the repeated body and
-condition must preserve the permissions at the repeat edge.
+condition must preserve the permissions at the repeat edge. Where the state
+before the statement can serve as the entry of every pass, the body is checked
+once; otherwise the first pass is checked by itself.
 
 Forward goto may target a label directly in the function's outer compound
 body. Jumps from nested blocks, loops and switch arms are supported. The
@@ -1094,7 +1286,7 @@ Using (check-unit) instead of (check-all) checks every function physically
 defined in FILE.c (ignoring #line spoofing) while leaving uncalled static
 inline bodies in included headers unchecked; any header inline that a checked
 body calls still requires an explicit (function ...) or (unchecked ...)
-contract and is never silently trusted.
+contract, or a (header ...) item that covers it, and is never silently trusted.
 
 cesta cc, cesta build, cesta check and cesta audit automatically check FILE.c
 under that declaration (together with any adjacent HEADER.ownership interfaces),
@@ -1175,3 +1367,53 @@ upstream system header:
      typed pin record. Listed in (package ... (headers ...)) so cesta lock
      pins the upstream library's elaborated ABI layout, and included only by
      the library wrapper implementation (.c), not by checked client units.
+
+CONTRACTS FOR LEAN'S C INTERFACE
+
+packages/lean/cesta_lean.h includes lean/lean.h and declares the functions by
+which Lean's compiled library reaches its kernel and its reduction, inference
+and unification. The contracts beside it say what the typedefs of lean.h mean:
+lean_obj_arg is given, b_lean_obj_arg lent, u_lean_obj_arg lent for writing,
+lean_obj_res returned with a share and b_lean_obj_res lent. They also cover the
+primitives that lean.h declares with bare pointers. C code that calls Lean, or
+that takes the place of one of its functions, is checked by including the
+header, here with (cesta ownership-unit/1 (check-unit)) in first.c.ownership:
+
+  #include "cesta_lean.h"
+  lean_obj_res first(b_lean_obj_arg pair) {
+      lean_object *x = lean_ctor_get(pair, 0);
+      lean_inc(x);
+      return x;
+  }
+
+  cesta cc -std=gnu11 -Ipackages/lean -I"$(lean --print-prefix)/include" -c first.c
+
+-include cesta_lean.h does the same for a file that only reads lean/lean.h. A
+project names the directory of lean/lean.h among the package's (include ...)
+and packages/lean/cesta_lean.h among its (headers ...).
+
+The declaration of a function that a Lean module exports, or expects from C,
+comes from Lean, with the ownership that compiled Lean code uses:
+
+  lean --run packages/lean/declarations.lean MODULE...
+
+An exported function takes all its arguments, even those that the Lean program
+only reads. The type of a result says what Lean's compiler knows of it:
+lean_object_res is certainly an object, as the result of an IO function is, and
+lean_tagged_res never one, as the plain value that a BaseIO function without an
+answer returns. lean_dec_ref, lean_inc_ref and the lean_io_result functions do
+not test for that. They accept only a value known to be an object: by its
+declaration, by lean_is_scalar, by a function that has read it, or because it
+was just made. A declaration written by hand with lean_obj_res does not say so.
+
+packages/lean/examples/host.c.ownership describes a program that hosts Lean's
+front end and answers one of its questions. Two of its bodies are kept out by
+name, each with the reason. A description beside a source is read by every build
+of it, so it belongs there only if the cesta of that build knows these contracts.
+
+Not found are a wrong field number, and a number that is read by lean_ctor_get
+and its like where nothing is known of it. The raw representation, arrays of
+lean_object *, changeable global objects and the pointer in an external object
+are refused. make test-package-lean compares the contracts with Lean's own
+declarations, function by function, and runs programs with Lean's runtime
+library.

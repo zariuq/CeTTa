@@ -167,7 +167,14 @@ typedef struct {
     SymbolId head;
     CettaExprLen length;
     CettaExprIndex column;
+    /* The key is KEY, or WORD: an integer's value, or a symbol's number. */
+    enum {
+        CETTA_SPACE_POSTING_ATOM = 0,
+        CETTA_SPACE_POSTING_INTEGER,
+        CETTA_SPACE_POSTING_SYMBOL,
+    } form;
     Atom *key;
+    uint64_t word;
     CettaIndex ceiling;
 } CettaSpacePostingRead;
 
@@ -193,6 +200,10 @@ typedef enum {
  * placement, with no borrowed pointer into the index directory. */
 bool space_path_index_posting_open(Space *space, const CettaSpacePostingRead *read,
     CettaSpacePostingCursor *cursor);
+/* The same occurrences at once in OUT, if they are no more than MOST: how many, or
+ * UINT32_MAX where they are more, or no such index has them. */
+uint32_t space_path_index_posting_few(Space *space, const CettaSpacePostingRead *read,
+                                      CettaIndex *out, uint32_t most);
 /* Perform one lower-bound comparison. False if the placement was replaced. */
 bool space_path_index_posting_clip(Space *space, CettaSpacePostingCursor *cursor);
 /* Read one slot after clipping. The caller separately checks its capture. */
@@ -336,6 +347,8 @@ bool space_head_index_select_heads_from(const CettaSpaceHeadIndex *index,
     CettaIndex **occurrences_out, CettaCount *count_out);
 /* The cursor's next occurrence below `ceiling` that `marks` (a bitmap over
  * [0, mark_occurrences), NULL when none) does not mark; false at the end. */
+/* How many occurrences the cursor has not passed yet, removed ones among them. */
+CettaCount space_head_index_left(const CettaSpaceHeadCursor *cursor);
 bool space_head_index_next(CettaSpaceHeadCursor *cursor, CettaIndex ceiling,
                            const uint64_t *marks, CettaIndex mark_occurrences,
                            CettaIndex *occurrence_out);

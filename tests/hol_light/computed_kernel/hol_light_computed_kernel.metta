@@ -332,7 +332,7 @@
           ($n (- (size-atom $results) (size-atom $wrong))))
      ($n $wrong)))
 !(test (let $table (right-changes) (tally (collapse (each-change "small.txt" $table)))) (11 ()))
-!(test (let $table (wrong-changes) (tally (collapse (each-change "small.txt" $table)))) (107 ()))
+!(test (let $table (wrong-changes) (tally (collapse (each-change "small.txt" $table)))) (108 ()))
 !(test (let $table (wrong-axioms) (tally (collapse (each-change "axioms.txt" $table)))) (14 ()))
 ; A type definition has three names. Bars belong to a quoted name,
 ; including after an escaped quote and in the one-character name "|".
@@ -342,9 +342,9 @@
      (str:join "\"r\\\\\"" (str:split "\"copy_REP\"" $abs))))
 !(test (said (quoted-copy (fs:read-text "small.txt"))) (Accepted 115))
 !(test (said (replaced (fs:read-text "small.txt") "w|23|22|\"copy\"|\"copy_ABS\"|\"copy_REP\""
-                       "w|23|22|\"copy\"|\"a|b\"|\"a|b\"")) (Refused 81 NotInOrder))
+                       "w|23|22|\"copy\"|\"a|b\"|\"a|b\"")) (Invalid 81 NotInOrder))
 !(test (said (replaced (fs:read-text "small.txt") "w|23|22|\"copy\"|\"copy_ABS\"|\"copy_REP\""
-                       "w|23|22|\"copy\"|\"a|b\"")) (Refused 81 NoLine))
+                       "w|23|22|\"copy\"|\"a|b\"")) (Invalid 81 NoLine))
 !(test (let $bad (str:from-bytes (34 65 255 66 34))
          (said (replaced (fs:read-text "small.txt") "\"TRUTH\"" $bad)))
        (NotRead 14 (NoText 14 7)))
@@ -425,7 +425,7 @@
 (= (all-new-lines) (new-lines "small.txt" (wrong-changes)))
 (= (all-new-lines) (new-lines "axioms.txt" (wrong-axioms)))
 !(test (let $lines (unique-atom (collapse (all-new-lines))) (tally (collapse (read-in-each-way (superpose $lines)))))
-       (155 ((Form "t|127|e,34") (Form "t|127|f,26") (Form "p|4||17 1;"))))
+       (156 ((Form "t|127|e,34") (Form "t|127|f,26") (Form "p|4||17 1;"))))
 ; A space between the signs is nothing to the grammar, and the reader of signs wants a number there.
 !(test (read-in-each-way "v| 97|26|\"r\"") ("v| 97|26|\"r\"" (NoNumber " 97") ((Variable 97 26) (Variable 97 26))))
 ; A record is invalid at the place where its line goes wrong, whatever its other lines say.

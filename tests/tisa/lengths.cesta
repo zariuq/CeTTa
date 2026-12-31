@@ -1,0 +1,26 @@
+(cesta checked-c/1
+  (module lengths)
+  (word-bits 64)
+  (failure lengths_failure)
+
+  (foreign native_count tisa_count
+    (params (left usize) (right usize))
+    (returns usize) (effects)
+    (obligation "Returns the smaller length without retaining any argument."))
+  (foreign native_count32 tisa_count32
+    (params (left u32) (right u32))
+    (returns u32) (effects)
+    (obligation "Returns the smaller unsigned length without truncation."))
+
+  (fn check (params (left usize) (right usize)) (returns bool) (effects)
+    (body
+      (let count usize (call native_count left right))
+      (if (le left right)
+        (then (return (eq count left)))
+        (else (return (eq count right))))))
+  (fn check32 (params (left u32) (right u32)) (returns bool) (effects)
+    (body
+      (let count u32 (call native_count32 left right))
+      (if (le left right)
+        (then (return (eq count left)))
+        (else (return (eq count right)))))))

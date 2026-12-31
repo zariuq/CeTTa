@@ -91,6 +91,7 @@
 !(import! &self "gslt/presentation/portable.metta")
 !(import! &self "gslt/presentation/builders.metta")
 !(import! &self "gslt/formation/ranked.metta")
+!(import! &self "gslt/presentation/profile_data.metta")
 !(import! &self "gslt/presentation/reader.metta")
 !(import! &self "gslt/presentation/concrete_grammar.metta")
 !(import! &self "gslt/presentation/concrete_terms.metta")

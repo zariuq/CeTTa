@@ -99,7 +99,7 @@ def audit_indg_vec(expr, param, require_vcons_symbols, require_motive_symbols=()
     return expr[5][1], expr[6]
 
 
-def verify_source_contract():
+def verify_source_terms():
     header_text, summary_text = example_parts()
     forms = parse_sexprs(header_text + "\n" + summary_text, source=str(EXAMPLE))
     for form in forms:
@@ -415,7 +415,7 @@ def main():
     args = parser.parse_args()
     check(args.runs >= 1, "--runs must be >= 1")
     binary = args.binary.resolve(strict=True)
-    verify_source_contract()
+    verify_source_terms()
     verify_example(binary)
     verify_adversarial(binary)
     print("PASS: parameter_fold, vector laws, order, written motives and named fold replay")

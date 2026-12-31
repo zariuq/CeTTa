@@ -4,7 +4,7 @@
 Measures QTree family-course readings over one immutable declaration and one
 changed subject using existing Relay operations only.
 
-Comparability contract:
+Conditions for comparing the measurements
 - Every shared route is verified before timing against independent
   interface:course on the exact stamp, head, accepted arguments and full
   argument domain list, with return types proved definitionally equal in the

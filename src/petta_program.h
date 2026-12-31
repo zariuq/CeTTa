@@ -907,6 +907,10 @@ typedef struct {
     bool (*is_rule)(void *context, SymbolId head);
     /* Whether any rule is registered; a program with none reads nothing. */
     bool (*any_rule)(void *context);
+    /* An installed equation executes other code than before, because a rule
+     * that its expansion read answers something else.  Nothing written for its
+     * own head changed, so what was derived from it learns of it here. */
+    void (*answers_changed)(void *context);
 } PettaTranslatorHost;
 
 void petta_program_set_translator_host(PettaProgram *program,
@@ -1048,6 +1052,31 @@ bool petta_program_candidate_snapshot_lease_profiled(
     PettaProgram *program, Space *space, SymbolId head,
     PettaCandidateSnapshotLease *lease,
     PettaCandidateSnapshotStats *stats);
+/* Whether a function with many equations keeps changing between its uses,
+ * so that reading it as a whole does not pay. Asking is a use. */
+bool petta_program_function_changes(PettaProgram *program, Space *space,
+    SymbolId head);
+
+/* A call of such a function that is not closed reads all its equations. As
+ * many of these as it has equations pay for preparing it again. */
+void petta_program_count_open_call(PettaProgram *program, Space *space,
+    SymbolId head);
+
+/* Moves when a function that kept changing is worth preparing after all.
+ * Whoever has left one out of its code looks again then. */
+uint64_t petta_program_settled_epoch(const PettaProgram *program);
+
+/* The equations of a large function that can fit a closed call, at most
+ * CAPACITY, in the order of the program and as PeTTa reads its patterns.
+ * False: more can fit, or the space's index cannot tell. */
+bool petta_program_call_rules(PettaProgram *program, Space *space, Atom *call,
+    CettaRuleDescriptor *rules, size_t capacity, size_t *count);
+
+/* The same few equations as candidates of a call, for a function that keeps
+ * changing. Nothing is prepared for the others. False: the call needs all
+ * candidates. */
+bool petta_program_call_candidate_lease(PettaProgram *program, Space *space,
+    Atom *call, PettaCandidateSnapshotLease *lease);
 void petta_program_candidate_snapshot_lease_release(
     PettaCandidateSnapshotLease *lease);
 /* Pin a host lease before retaining it across a callback or suspension.
@@ -1181,6 +1210,34 @@ PettaRelationSafety petta_program_relation_safety(
 bool petta_program_occurrence_may_change_program(
     PettaProgram *program, Space *space, Atom *source,
     const PettaPlanNode *plan, CettaExprIndex before_child);
+
+/* Whether it could be noticed that the goals SOURCE runs under PLAN are left
+ * out, or meet a variable with a value that it gets after them otherwise:
+ * one of them reaches an effect, an operation or a typed call that may
+ * raise an error, one that sees whether a variable is bound (a comparison,
+ * a choice, a collection), a dynamically headed application, or a relation
+ * not shown free of these in the current program.  That a goal may not end
+ * does not count.  Conservative: false is a proof. */
+bool petta_program_occurrence_is_observable(
+    PettaProgram *program, Space *space, Atom *source,
+    const PettaPlanNode *plan);
+
+/* The same of the bodies of named relations.  KNOWN collects the relations
+ * that have been read, each once, and what was found of it; a finding that
+ * it is not observable holds while the equations of the relations it
+ * reaches, which are among them, stay as they are.  The caller frees
+ * `items`. */
+typedef struct {
+    struct {
+        SymbolId head;
+        CettaExprLen arity;
+        bool observable;
+    } *items;
+    size_t len, cap;
+} PettaObservableRelations;
+bool petta_program_relation_is_observable(
+    PettaProgram *program, Space *space, SymbolId head, CettaExprLen arity,
+    PettaObservableRelations *known);
 PettaResolvedCallClass petta_program_classify_resolved_call(
     PettaProgram *program, Space *space, Atom *call);
 /* Whether running TERM, the body of an applied lambda, can reach no effect:

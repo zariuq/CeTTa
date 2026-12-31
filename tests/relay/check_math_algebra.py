@@ -126,7 +126,7 @@ def verify_gslt_modules_and_mutations(binary: Path) -> None:
     )
     check(petta_res.returncode == 0, f"UnivAlg.module petta read failed: {petta_res.stderr}")
     check("(FreeRing gslt:language)" in petta_res.stdout, f"UnivAlg FreeRing failed: {petta_res.stdout}")
-    check("(BadShared gslt:refused)" in petta_res.stdout, f"UnivAlg BadSharedRing not refused: {petta_res.stdout}")
+    check("(BadShared gslt:invalid)" in petta_res.stdout, f"UnivAlg BadSharedRing not refused: {petta_res.stdout}")
 
     # 1c. Adversarial source-mutation tests: prove the interpreter reads the .module, not a hardcoded inventory.
     assoc_line = '"Assoc" . x:Elem, y:Elem, z:Elem |- "Mult"("Mult"(x, y), z) = "Mult"(x, "Mult"(y, z));'

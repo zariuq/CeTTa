@@ -7,10 +7,11 @@
    (observed:from-value $path $entry LNil))
 (= (observed:from-value $path $entry $library)
    (case (gslt:read-theory-in $path $entry $library)
-     (((gslt:theory-document $name $value $_blocks)
-       (case (gslt:transform-presentation $name $value ())
-         (((Presentation $lang $named) (gslt:transform-theory $lang $named))
-          ($bad $bad))))
+     (((gslt:theory-document $name $value $_blocks) (observed:compile $name $value))
+      ($bad $bad))))
+(= (observed:compile $name $value)
+   (case (gslt:transform-presentation $name $value ())
+     (((Presentation $lang $named) (gslt:transform-theory $lang $named))
       ($bad $bad))))
 
 (= (observed:rows $label $text)
@@ -38,3 +39,35 @@
             (and (observed:program $n $k $program)
                  (== (Compiled $n $k $program) (gslt:compile-transform $path $entry $library)))))
       ($_ False))))
+
+; A file can expose many entries. Resolve its imports once. The native
+; projection receives the source bytes and the reference compiler
+; evaluates each entry afresh in its lexical scope.
+(= (observed:prepare $parser $library $path $document)
+   (case ((gslt:canonical-file $path) $document)
+     ((((some $key) (gslt:parsed-document $module $_))
+       (case (gslt:theories-of $parser $library (gslt:collect (genv LNil) LNil) $key $module 64)
+         (((Scoped (gslt:collect $env $files) $scope)
+           (observed:ready $env $scope $module
+             (catalog (gslt:logical-key $key) (gslt:list-to-tuple $files) (gslt:logical-library $library))))
+          ((Scoped $env $scope) (observed:ready $env $scope $module none))
+          ($bad $bad))))
+      ((none $_2) (gslt:bad "no module file" $path))
+      (($_3 $error) $error))))
+
+(= (observed:entry $prepared $entry)
+   (case $prepared
+     (((observed:ready $env $scope $module $_) (gslt:diagnostic (gslt:entry-in $env $scope $module $entry)))
+      ($other (gslt:diagnostic $other)))))
+(= (observed:select $prepared $entry)
+   (case (observed:entry $prepared $entry)
+     (((gslt:theory-value $name $value) (gslt:diagnostic (observed:compile $name $value)))
+      ($bad $bad))))
+; The declarations of the entry, as the library writes them
+(= (observed:declared $prepared $entry)
+   (case (observed:entry $prepared $entry)
+     (((gslt:theory-value $name $value)
+       (case (gslt:transform-presentation $name $value ())
+         (((Presentation $lang $named) (gslt:diagnostic (gslt:inference-program $lang $named LNil)))
+          ($bad (gslt:diagnostic $bad)))))
+      ($other $other))))

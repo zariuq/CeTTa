@@ -1259,15 +1259,18 @@ static void test_dense_frame_indexed_suffix(Arena *arena) {
     if (counted) {
         /* Deliberately invalid metadata distinguishes refusal from exhaustion.
          * Restore the identity before releasing this test-owned directory. */
-        CettaFrameIdentity saved_identity = grown.frame_index->frames[0].epoch;
-        grown.frame_index->frames[0].epoch = CETTA_FRAME_IDENTITY_NONE;
+        BindingsFrameIndexEntry *first = bindings_frame_index_own(
+            &grown, bindings_frame_index_from(grown.frame_index, 0u));
+        CHECK(first != NULL, "the first frame can be written");
+        CettaFrameIdentity saved_identity = first->epoch;
+        first->epoch = CETTA_FRAME_IDENTITY_NONE;
         BindingsFrameStateIterator refused = {.bindings = &grown};
         sentinel.ref.identity = (CettaFrameIdentity){UINT64_MAX};
         CHECK(bindings_frame_state_count(&grown, &frame_count) && frame_count == 2u &&
                   !bindings_frame_state_next(&refused, &sentinel) &&
                   refused.frame == 0u && sentinel.ref.identity.word == UINT64_MAX,
               "iterator refusal cannot certify completion of an advertised inventory");
-        grown.frame_index->frames[0].epoch = saved_identity;
+        first->epoch = saved_identity;
     }
     bindings_free(&grown);
 }
@@ -2024,9 +2027,9 @@ static void test_manufactured_slot_presentation(void) {
     uint32_t mark = bindings_builder_save(&builder);
     CHECK(first && bindings_builder_add_var_fresh(&builder, presented, atom_int(&source, 91)),
           "named variables bind in grown manufactured slots");
-    const BindingsFrameIndexEntry *frame = bindings_frame_index_find_frame_const(
+    const BindingsFrameIndexEntry *frame = bindings_frame_index_find_frame(
         builder.current.frame_index, var_epoch_suffix(second->var_id));
-    const BindingsFrameIndexEntry *old = bindings_frame_index_find_frame_const(
+    const BindingsFrameIndexEntry *old = bindings_frame_index_find_frame(
         before.frame_index, var_epoch_suffix(second->var_id));
     CHECK(frame && frame->schema->len == 1u && frame->slot_len == 2u &&
           frame->schema->cap >= 2u && bindings_frame_slot_name_key(frame, 1u) == key &&
@@ -2049,7 +2052,7 @@ static void test_manufactured_slot_presentation(void) {
     bindings_free(&before);
     bindings_builder_free(&builder);
     arena_free(&source);
-    frame = bindings_frame_index_find_frame_const(saved.frame_index, var_epoch_suffix(second_id));
+    frame = bindings_frame_index_find_frame(saved.frame_index, var_epoch_suffix(second_id));
     Atom *owned_key = frame ? bindings_frame_slot_name_key(frame, 1u) : NULL;
     CHECK(owned_key && owned_key->kind == ATOM_EXPR && owned_key->expr.len == 2u &&
           owned_key->expr.elems[1]->ground.ival == 2 &&
@@ -2073,13 +2076,13 @@ static void test_manufactured_presentation_reuses_private_capacity(void) {
     CHECK(variables[2] && variables[3] &&
           bindings_builder_add_var_fresh(&builder, variables[2], atom_int(&arena, 3)),
           "populate geometrically grown presentation");
-    const BindingsFrameIndexEntry *frame = bindings_frame_index_find_frame_const(
+    const BindingsFrameIndexEntry *frame = bindings_frame_index_find_frame(
         builder.current.frame_index, var_epoch_suffix(variables[2]->var_id));
     const BindingsFrameSchema *private_schema = frame ? frame->schema : NULL;
     CHECK(private_schema && private_schema->cap >= 4u &&
           bindings_builder_add_var_fresh(&builder, variables[3], atom_int(&arena, 4)),
           "populate another variable within private capacity");
-    frame = bindings_frame_index_find_frame_const(
+    frame = bindings_frame_index_find_frame(
         builder.current.frame_index, var_epoch_suffix(variables[3]->var_id));
     CHECK(frame && frame->schema == private_schema &&
           binding_is_int(&builder.current, variables[2]->var_id, 3) &&
@@ -5296,9 +5299,66 @@ static void *frame_storage_pool_worker_fn(void *raw) {
     }
     cetta_bindings_frame_storage_pool_leave();
     arena_free(&local);
-    bindings_thread_cache_free();
+    /* The others leave what they keep to the end of the thread. */
+    if (arg->worker_index % 2u)
+        bindings_thread_cache_free();
     arg->ok = ok;
     return NULL;
+}
+
+/* LEN images with a frame each, all alive at once. */
+static bool frame_images_open(Arena *arena, Bindings *images, uint32_t len) {
+    const VarId ids[3] = {
+        var_id_from_base(1u), var_id_from_base(2u), var_id_from_base(3u)};
+    bool ok = true;
+    for (uint32_t i = 0u; i < len; i++) {
+        CettaFrameIdentity epoch = CETTA_FRAME_IDENTITY_NONE;
+        bindings_init(&images[i]);
+        ok = ok && cetta_frame_identity_acquire(&epoch) &&
+            bindings_register_contextual_frame(&images[i], ids, 3u, epoch) &&
+            bindings_add_id(&images[i], var_epoch_id(ids[0], epoch),
+                            SYMBOL_ID_NONE, atom_int(arena, (int64_t)i));
+        if (!cetta_frame_identity_is_none(epoch))
+            cetta_frame_identity_release(epoch);
+    }
+    return ok;
+}
+
+static void frame_images_close(Bindings *images, uint32_t len) {
+    for (uint32_t i = 0u; i < len; i++)
+        bindings_free(&images[i]);
+}
+
+static void test_frame_storage_pool_ends(Arena *arena) {
+    enum { MANY = 1500 };
+    Bindings *images = calloc(MANY, sizeof(*images));
+    CHECK(images, "images of the test");
+    if (!images)
+        return;
+    bool ok = true;
+    (void)cetta_bindings_frame_storage_pool_drain();
+    CHECK(cetta_bindings_frame_storage_pool_drain() == 0u,
+          "a thread that returned everything keeps nothing");
+
+    cetta_bindings_frame_storage_pool_enter();
+    ok = ok && frame_images_open(arena, images, MANY);
+    frame_images_close(images, MANY);
+    size_t inside = cetta_bindings_frame_storage_pool_drain();
+    ok = ok && frame_images_open(arena, images, MANY);
+    frame_images_close(images, MANY);
+    cetta_bindings_frame_storage_pool_leave();
+    size_t after = cetta_bindings_frame_storage_pool_drain();
+    CHECK(ok && inside > MANY && after > 0u && after < MANY / 4u,
+          "after the outermost evaluation only a small stock stays");
+    CHECK(cetta_bindings_frame_storage_pool_drain() == 0u,
+          "and drain returns that as well");
+
+    ok = ok && frame_images_open(arena, images, MANY);
+    frame_images_close(images, MANY);
+    cetta_bindings_frame_storage_pool_rest();
+    CHECK(ok && cetta_bindings_frame_storage_pool_drain() == after,
+          "the end of a request leaves the same stock");
+    free(images);
 }
 
 static void test_frame_storage_pool_scope_freshness_and_threads(Arena *arena) {
@@ -5310,7 +5370,7 @@ static void test_frame_storage_pool_scope_freshness_and_threads(Arena *arena) {
     for (uint32_t i = 0u; i < 72u; i++)
         wide_ids[i] = var_id_from_base(UINT64_C(1) + i);
 
-    /* Outside an evaluation scope: immediate free, zero leak under ASan/LSan. */
+    /* A caller can use and release a frame outside an evaluation scope. */
     CettaFrameIdentity outside_epoch = CETTA_FRAME_IDENTITY_NONE;
     bool outside_ok = cetta_frame_identity_acquire(&outside_epoch);
     if (outside_ok) {
@@ -5322,7 +5382,7 @@ static void test_frame_storage_pool_scope_freshness_and_threads(Arena *arena) {
         bindings_free(&b);
         cetta_frame_identity_release(outside_epoch);
     }
-    CHECK(outside_ok, "frame storage outside evaluation scope frees cleanly without pooling");
+    CHECK(outside_ok, "frame registration and release work outside an evaluation scope");
 
     /* Nested evaluation scope: growth across every size class (4->8->16->32->64->72),
      * schema merge, rollback, zero stale values on reuse, and bounded burst cap. */
@@ -5384,8 +5444,8 @@ static void test_frame_storage_pool_scope_freshness_and_threads(Arena *arena) {
     free(burst);
     free(burst_eps);
     cetta_bindings_frame_storage_pool_leave(); /* inner leave */
-    cetta_bindings_frame_storage_pool_leave(); /* outermost leave drains all */
-    CHECK(burst_ok, "bounded slab pool survives burst overflow and drains at outermost leave");
+    cetta_bindings_frame_storage_pool_leave(); /* outermost leave */
+    CHECK(burst_ok, "bounded slab pool survives burst overflow at outermost leave");
 
     /* Multithreaded isolation: 4 workers concurrently using thread-local pools. */
     pthread_t workers[4];
@@ -9534,6 +9594,7 @@ int main(void) {
 
     test_epoch_fold_outer_single_var_negative_controls(&arena);
     test_frame_storage_pool_scope_freshness_and_threads(&arena);
+    test_frame_storage_pool_ends(&arena);
     test_cost3_carrier_summary_and_bloom(&arena);
     test_frame_escape_occurs_check_controls(&arena);
 

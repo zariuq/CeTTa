@@ -225,8 +225,7 @@ static bool scheme_port(SortScope *s, Slot *slot, size_t i, const char *name, Ce
     if (slot->type->form==INDEX_BUILTIN) {
         const char **args=ce_alloc(o->arena,s->count*sizeof(*args));
         for (size_t j=0;j<s->count;++j) args[j]=ce_format(o->arena,"$%s",s->parameters[j]);
-        const char *element=index_sort(o->arena,s->t,slot->type->args[0],args,NULL);
-        slot->collection=structural_collection(o,s->t,collection_kind(slot->type->name,false),element,true);
+        slot->collection=collection_instance(o,s->t,slot->type,args);
     }
     if (as_term && slot->type->form==INDEX_HEAD && !slot->type->count)
         slot->wire=index_text(o->arena,s->t,slot->type,NULL,NULL,true);

@@ -1,0 +1,51 @@
+-- Structured Transform programs over borrowed and owned regions. Names
+-- on local and def bind in the remainder of their block or program.
+Module RegionWords {
+  Theory Program() {
+    Empty Terms {
+      entrypoints Kernel;
+      comment "--";
+      token Name letter (letter | digit | '_')*;
+      Specification . Kernel ::= [Region] [Definition] "run" Block;
+      terminator Region ";";
+      Read . Region ::= "read" Width Name;
+      Write . Region ::= "write" Width Name;
+      ReadMin . Region ::= "read" Width Name "[" Integer "]";
+      WriteMin . Region ::= "write" Width Name "[" Integer "]";
+      Byte . Width ::= "byte";
+      Half . Width ::= "u32";
+      Word . Width ::= "word";
+      Define . Definition ::= "def" Name "(" [Name] ")" Block;
+      separator nonempty Name ",";
+      terminator Definition "";
+      Sequence . Block ::= "{" [Command] "}";
+      terminator Command "";
+      Local . Command ::= "local" Name "=" Value ";";
+      Set . Command ::= Name "=" Value ";";
+      Put . Command ::= Name "[" Value "]" "=" Value ";";
+      Call . Command ::= Name "(" [Value] ")" ";";
+      separator nonempty Value ",";
+      Branch . Command ::= "if" Value Block "else" Block;
+      Paid . Command ::= "repeat" Integer Block "pause" Block;
+      Leave . Command ::= "leave" ";";
+      Return . Command ::= "return" Value ";";
+      Eq . Value ::= Value1 "==" Value1;
+      Ne . Value ::= Value1 "!=" Value1;
+      Ult . Value ::= Value1 "<" Value1;
+      Ule . Value ::= Value1 "<=" Value1;
+      Or . Value1 ::= Value1 "|" Value2;
+      And . Value2 ::= Value2 "&" Value3;
+      Shl . Value3 ::= Value3 "<<" Integer;
+      Shr . Value3 ::= Value3 ">>" Integer;
+      Add . Value4 ::= Value4 "+" Value5;
+      Sub . Value4 ::= Value4 "-" Value5;
+      Mul . Value5 ::= Value5 "*" Value6;
+      Get . Value6 ::= Name "[" Value "]";
+      Size . Value6 ::= "size" Name;
+      Var . Value6 ::= Name;
+      Number . Value6 ::= Integer;
+      coercions Value 6;
+    }
+  }
+  theory Program()
+}

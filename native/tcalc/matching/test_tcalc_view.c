@@ -12,6 +12,41 @@
 
 static size_t checked, ground_values,plan_decisions,plan_ground_values,region_decisions;
 
+/* The generated inputs use locals 0 and 1 and may contain state unknowns.
+ * Supply each check's operands through two further locals. This lets the
+ * host plan a real rule once, then probe its store under the current
+ * substitution, even when the operand itself is open. */
+enum { LEFT_VALUE = 2, RIGHT_VALUE = 3 };
+
+static TcProgram *check_program(TcTerms *terms) {
+    TcProgram *p=tc_program_new(terms);assert(p);
+    TcTerm left=tc_local(terms,LEFT_VALUE),right=tc_local(terms,RIGHT_VALUE);
+    TcTerm inputs[]={left,right};
+    TcCheck checks[]={
+        {.kind=TC_CHECK_EQUAL,.left=left,.right=right},
+        {.kind=TC_CHECK_ABSENT,.left=left},
+        {.kind=TC_CHECK_COUNT,.left=left,.count=0},
+        {.kind=TC_CHECK_COUNT,.left=left,.count=1},
+        {.kind=TC_CHECK_COUNT,.left=left,.count=2},
+        {.kind=TC_CHECK_COUNT,.left=left,.count=3},
+        {.kind=TC_CHECK_QUERY,.left=left},
+    };
+    TcRule r={.read=inputs,.reads=2,.check=checks,.checks=sizeof checks/sizeof *checks,
+              .locals=RIGHT_VALUE+1};
+    assert(tc_program_add_ordered_rule(p,&r) && plans_prepare(p));
+    return p;
+}
+
+static bool host_check(Explorer *x,uint32_t i,TcTerm left,TcTerm right) {
+    Mark before=mark(&x->solver);
+    assert(assign(&x->solver,true,LEFT_VALUE,left));
+    if (right) assert(assign(&x->solver,true,RIGHT_VALUE,right));
+    bool holds=check_holds(x,x->program.rule,i,0);
+    assert(!x->solver.failed && !x->solver.incomplete && !x->terms->failed);
+    undo(&x->solver,before);
+    return holds;
+}
+
 static bool same_before(const TcTerms *terms, TcTerm a, uint32_t abase, TcTerm b, uint32_t bbase) {
     TcNode x=term_node(terms,a),y=term_node(terms,b);
     if (x.kind!=y.kind) return false;
@@ -42,12 +77,13 @@ static TcTerm ground_value(TcTerms *terms, const NmUnifyInput *in, const NmUnify
 }
 static void compare(const NmUnifyProgram *program, TcTerms *terms, TcTerm a, TcTerm b,
                      bool separate) {
-    Solver s={0};
-    assert(reserve(&s.local,&s.local_cap,64) && reserve_unknowns(&s,64));
-    bool expected=unify(terms,&s,a,0,b,separate ? 16 : 0);assert(!s.failed);
+    Explorer x={.terms=terms};
+    Solver *s=&x.solver;
+    assert(reserve(&s->local,&s->local_cap,64) && reserve_unknowns(s,64));
+    bool expected=unify(&x,a,0,b,separate ? 16 : 0);assert(!s->failed && !s->incomplete);
     bool entailed=same_before(terms,a,0,b,separate ? 16 : 0);
-    TcTerm ra=expected ? resolve(terms,&s,a,0) : 0;
-    TcTerm rb=expected ? resolve(terms,&s,b,separate ? 16 : 0) : 0;
+    TcTerm ra=expected ? resolve(terms,s,a,0) : 0;
+    TcTerm rb=expected ? resolve(terms,s,b,separate ? 16 : 0) : 0;
     NmTcalcTermView source={terms,(TcTerm)(terms->nodes-1),900};
     NmTermView view=nm_tcalc_term_view(&source);NmPreparedMatch *prepared=NULL;
     assert(nm_match_prepare(&view,(NmHostValue){a,100},(NmHostValue){b,separate ? 101 : 100},
@@ -76,36 +112,37 @@ static void compare(const NmUnifyProgram *program, TcTerms *terms, TcTerm a, TcT
         }
         ++checked;free(work.bindings);free(work.pairs);free(work.scan);free(work.state);free(work.marks);
     }
-    nm_match_prepared_free(prepared);solver_free(&s);
+    nm_match_prepared_free(prepared);explorer_free(&x);
 }
 
-static void compare_plan(const NmUnifyProgram *program,TcTerms *terms,
+static void compare_plan(const NmUnifyProgram *program,TcProgram *host,
                           const TcTerm tells[4],size_t ntells,const TcTerm guards[4],size_t nguards,
                           NmAsk ask,NmExecution execution) {
-    Solver s={0};assert(reserve(&s.local,&s.local_cap,64) && reserve_unknowns(&s,64));
+    TcTerms *terms=tc_program_terms(host);
+    Explorer x={.terms=terms,.program=tc_program_view(host),.budget={.limit=UINT64_MAX},
+                .how={.store=TC_STORE_MULTISET,.backend=TC_BACKEND_C}};
+    Solver *s=&x.solver;
+    assert(explorer_start(&x) && reserve(&s->local,&s->local_cap,64) && reserve_unknowns(s,64));
     NmAdmissionStatus expected=NM_ADMITTED;size_t done_tells=0,done_guards=0;
     for (size_t step=0;step<ntells+nguards;++step) {
         bool guard=ask==NM_ASK_BEFORE_TELLS ? step<nguards : step>=ntells;
         size_t i=ask==NM_ASK_BEFORE_TELLS ? (guard ? step : step-nguards) : (guard ? step-ntells : step);
         if (!guard) {
-            if (!unify(terms,&s,tells[2*i],0,tells[2*i+1],0)) { expected=NM_TELL_REFUSED;break; }
+            if (!unify(&x,tells[2*i],0,tells[2*i+1],0)) { expected=NM_TELL_REFUSED;break; }
             ++done_tells;
         } else {
-            Explorer check={.terms=terms,.solver=s};
-            bool holds=check_holds(&check,(TcCheck){.kind=TC_CHECK_EQUAL,
-                .left=guards[2*i],.right=guards[2*i+1]},0);
-            s=check.solver;
+            bool holds=host_check(&x,0,guards[2*i],guards[2*i+1]);
             if (!holds) {
-                Mark at=mark(&s);bool possible=unify(terms,&s,guards[2*i],0,guards[2*i+1],0);undo(&s,at);
+                Mark at=mark(s);bool possible=unify(&x,guards[2*i],0,guards[2*i+1],0);undo(s,at);
                 expected=possible ? NM_GUARD_OPEN : NM_GUARD_REFUTED;break;
             }
             ++done_guards;
         }
     }
-    assert(!s.failed);
+    assert(!s->failed && !s->incomplete);
     TcTerm resolved[8];size_t roots=2*(ntells+nguards);
     for (size_t i=0;i<roots;++i)
-        resolved[i]=expected==NM_ADMITTED ? resolve(terms,&s,i<2*ntells ? tells[i] : guards[i-2*ntells],0) : 0;
+        resolved[i]=expected==NM_ADMITTED ? resolve(terms,s,i<2*ntells ? tells[i] : guards[i-2*ntells],0) : 0;
     NmTcalcTermView source={terms,(TcTerm)(terms->nodes-1),900};
     NmQueryLimits l={.import={1000,1000,1000,10000},.pairs=128,.scan=128,.memo=128};
     NmQueryView view={.terms=nm_tcalc_term_view(&source)};NmQuery *q=NULL;NmQueryAnswer answer;char error[256];
@@ -137,7 +174,7 @@ static void compare_plan(const NmUnifyProgram *program,TcTerms *terms,
     if (status==NM_ADMITTED) {
         TcTerm atoms[]={tc_symbol(terms,"a",1),tc_symbol(terms,"b",1),tc_symbol(terms,"a",1)};
         uint32_t natoms=3;bool ground=false;
-        assert(canonical_form(terms,atoms,&natoms,TC_STORE_MULTISET,&ground) && ground && natoms==3);
+        assert(canonical_form(terms,atoms,&natoms,TC_STORE_MULTISET,&ground,NULL,NULL) && ground && natoms==3);
         TcTerm pattern=ntells ? tells[0] : nguards ? guards[0] : tc_local(terms,0);
         source.last_term=(TcTerm)(terms->nodes-1);
         NmQueryOccurrence host_occurrences[3];for (size_t i=0;i<3;++i) host_occurrences[i]=(NmQueryOccurrence){i,{atoms[i],0}};
@@ -147,19 +184,17 @@ static void compare_plan(const NmUnifyProgram *program,TcTerms *terms,
         NmPredicateQueryStatus scanned;
         do { scanned=nm_predicate_query_next(query,2,error,sizeof error); } while (scanned==NM_PREDICATE_QUERY_YIELD);
         assert(scanned==NM_PREDICATE_QUERY_DONE);
-        Explorer region={.terms=terms,.solver=s,.atom=atoms,.atoms=natoms,.ground=ground};
-        for (size_t test=0;test<6;++test) {
-            TcCheck check={.left=pattern};NmRegionCheck kind;
-            if (!test) { check.kind=TC_CHECK_ABSENT;kind=NM_REGION_ABSENT; }
-            else if (test==5) { check.kind=TC_CHECK_QUERY;kind=NM_REGION_STABLE; }
-            else { check.kind=TC_CHECK_COUNT;check.count=test-1;kind=NM_REGION_COUNT; }
-            bool holds=check_holds(&region,check,0);
-            NmRegionDecision actual=nm_predicate_query_check(query,kind,check.count);
+        uint32_t state=state_of_atoms(&x,atoms,natoms,0);
+        assert(state!=UINT32_MAX && view_state(&x,state) && x.ground);
+        for (uint32_t test=0;test<6;++test) {
+            NmRegionCheck kind=!test ? NM_REGION_ABSENT : test==5 ? NM_REGION_STABLE : NM_REGION_COUNT;
+            bool holds=host_check(&x,test+1,pattern,0);
+            NmRegionDecision actual=nm_predicate_query_check(query,kind,kind==NM_REGION_COUNT ? test-1 : 0);
             assert(actual==(holds ? NM_REGION_ENABLED : NM_REGION_NOT_ENTAILED));++region_decisions;
         }
-        s=region.solver;assert(!s.failed);nm_predicate_query_free(query);
+        nm_predicate_query_free(query);
     }
-    nm_admission_free(admission);solver_free(&s);
+    nm_admission_free(admission);explorer_free(&x);
 }
 
 int main(void) {
@@ -175,8 +210,10 @@ int main(void) {
         {pool[0],pool[7],pool[1]},{pool[0],pool[2],pool[8]},
         {pool[0],pool[9],pool[7]},{pool[0],pool[8],pool[10]}};
     for (size_t i=0;i<sizeof items/sizeof *items;++i) pool[n++]=tc_expression(terms,items[i],3);
+    assert(!native_kernel(terms));
     for (size_t i=0;i<n;++i) for (size_t j=0;j<n;++j) for (unsigned scope=0;scope<2;++scope)
         compare(program,terms,pool[i],pool[j],scope!=0);
+    TcProgram *host=check_program(terms);
     for (size_t seed=0;seed<96;++seed) {
         TcTerm ts[4]={pool[(7*seed+7)%n],pool[(11*seed+1)%n],pool[(13*seed+8)%n],pool[(17*seed+7)%n]};
         TcTerm gs[4]={ts[0],ts[1],pool[(19*seed+8)%n],pool[(23*seed+1)%n]};
@@ -186,8 +223,9 @@ int main(void) {
             gs[0]=pool[7];gs[1]=pool[1];gs[2]=pool[8];gs[3]=pool[1];ntells=nguards=2;
         }
         for (unsigned mode=0;mode<3;++mode) for (unsigned ask=0;ask<2;++ask)
-            compare_plan(program,terms,ts,ntells,gs,nguards,(NmAsk)ask,(NmExecution)mode);
+            compare_plan(program,host,ts,ntells,gs,nguards,(NmAsk)ask,(NmExecution)mode);
     }
+    tc_program_free(host);
     NmTcalcTermView source={terms,(TcTerm)(terms->nodes-1),900};NmTermView view=nm_tcalc_term_view(&source);
     NmPreparedMatch *prepared=NULL;
     assert(nm_match_prepare(&view,(NmHostValue){0,0},(NmHostValue){pool[0],0},

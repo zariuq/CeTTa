@@ -939,7 +939,7 @@
               (take (choosing k))
               ($first (offer $l (item p a)))
               ($second (offer $r (item p b)))
-              (make (goal (run ("EmptyTable") ("Start") (@apply k ("Pair" a b)) result)
+              (make (goal (project (@apply k ("Pair" a b)) result)
                           (@ (post p ("Pair" a b) result (bag) k))))))))))))
             (Record $post)
             (Record (whenever (k. (p. (v. (clauses
@@ -966,7 +966,7 @@
               (make (pending rows k)))))))
             (Record (whenever (k. (p. (v. (rest. (result. (clauses
               (take (pending (bag (item p v) (@rest rest)) k))
-              (make (goal (run ("EmptyTable") ("Start") (@apply k v) result)
+              (make (goal (project (@apply k v) result)
                           (@ (post p v result (bag (@rest rest)) k))))))))))))
             (Record $publish)
             (Record (whenever (k. (clauses

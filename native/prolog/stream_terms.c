@@ -84,10 +84,14 @@ static bool switch_value(Pl *p, Term *v, bool *on) {
     return *on || has(v, "false", 0) || has(v, "off", 0) ||
            (pl_tag(v) == INTEGER && !pl_i64(v)) || pl_type(p, "bool", v);
 }
-static bool small_integer(Pl *p, Term *v) {
-    if (pl_tag(v) == PL_BIGINT)
-        return pl_fault(p, unary(p, "representation_error", unary(p, "int", v)));
-    return pl_tag(v) == INTEGER || pl_type(p, "integer", v);
+/* An integer that sets a measure. Beyond 64 bits it is more or less than there can be. */
+static bool measure(Pl *p, Term *v, int64_t *n) {
+    bool big = pl_tag(v) == PL_BIGINT;
+    *n = 0;
+    if (!big && pl_tag(v) != INTEGER)
+        return pl_type(p, "integer", v);
+    *n = !big ? pl_i64(v) : *pl_exact_text(p, pl_leaf_atom(v), p->heap) == '-' ? INT64_MIN : INT64_MAX;
+    return true;
 }
 static bool boolean(Term *t) {
     return has(t, "true", 0) || has(t, "false", 0);
@@ -224,19 +228,20 @@ static bool swi_write_options(Pl *p, Term *list, PlStyle *style, Vars *names, bo
             *style = canonical;
         }
         if (!strcmp(name, "priority")) {
-            if (!small_integer(p, v))
+            int64_t height;
+            if (!measure(p, v, &height))
                 return false;
-            if (pl_i64(v) < 0 || pl_i64(v) > 1200)
+            if (height < 0 || height > 1200)
                 return pl_domain(p, "operator_priority", v);
-            style->priority = (int)pl_i64(v);
+            style->priority = (int)height;
         } else if (!strcmp(name, "max_depth")) {
-            if (!small_integer(p, v))
+            if (!measure(p, v, &style->depth))
                 return false;
-            style->depth = pl_i64(v);
         } else if (!strcmp(name, "max_text")) {
-            if (!small_integer(p, v))
+            int64_t most;
+            if (!measure(p, v, &most))
                 return false;
-            style->longest = pl_i64(v) < 0 ? 0 : (size_t)pl_i64(v) + 1;
+            style->longest = most < 0 ? 0 : (size_t)most + 1;
         } else if (!strcmp(name, "truncated")) {
             bool on;
             if (pl_tag(v) != VARIABLE && !switch_value(p, v, &on))
@@ -307,9 +312,8 @@ static bool written_length(Pl *p, Term *value, Term *length, Term *opts) {
         Term *v = swi_option(p, items[i], &name);
         if (strcmp(name, "max_length") || most != INT64_MAX)
             continue;
-        if (!small_integer(p, v))
+        if (!measure(p, v, &most))
             return false;
-        most = pl_i64(v);
     }
     style.new_line = style.full_stop = false;
     PlText text = {0};

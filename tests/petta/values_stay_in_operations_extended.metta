@@ -71,7 +71,6 @@
 ; once.
 !(collapse (let $v (cons one (1)) (evalc $v &self)))
 !(collapse (let $v (cons one (1)) (evalc (both $v (one 7)) &self)))
-!(collapse (let $v (cons one (1)) (metta $v %Undefined% &self)))
 !(collapse (let $v (cons one (1)) (capture $v)))
 !(collapse (let $v (cons one (1)) (eval $v)))
 !(collapse (let $v (cons one (1)) (let $b (collapse-bind $v) (superpose-bind $b))))

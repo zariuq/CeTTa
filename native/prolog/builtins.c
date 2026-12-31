@@ -292,7 +292,7 @@ bool pl_next_builtin(Pl *p, uint32_t *at, Name *name, unsigned *arity) {
 }
 /* The predicate Name/Arity, or if NONTERMINALS can be named Name//Arity. NULL
  * without an error means that there is none. */
-static Atom *read_indicator(Pl *p, Atom *x, bool nonterminals, Name *module, Name *name,
+static Atom *read_indicator(Pl *p, Atom *x, bool nonterminals, bool create, Name *module, Name *name,
                             unsigned *arity) {
     x = pl_swi(p) ? pl_unqualified(p, x, "atom", module) : pl_value(p, x);
     if (!x)
@@ -307,15 +307,17 @@ static Atom *read_indicator(Pl *p, Atom *x, bool nonterminals, Name *module, Nam
         pl_atom_type(p, "atom", id);
         return NULL;
     }
-    int64_t count;
-    if (!pl_int_argument(p, n, &count))
-        return NULL;
-    if (count < 0) {
-        pl_atom_domain(p, "not_less_than_zero", n);
+    size_t count;
+    if (n->kind == ATOM_VAR) {
+        pl_instantiation(p);
         return NULL;
     }
+    if (!pl_count_argument(p, n, &count))
+        return NULL;
+    /* There is no predicate that has so many arguments, and no room for one. */
     if (count > PL_MAX_ARITY - extra) {
-        pl_error(p, "representation_error", pl_swi(p) ? "max_procedure_arity" : "max_arity", NULL);
+        if (create)
+            pl_too_wide(p);
         return NULL;
     }
     *name = pl_symbol_spelling(p, atom_symbol_current_id(id));
@@ -324,16 +326,14 @@ static Atom *read_indicator(Pl *p, Atom *x, bool nonterminals, Name *module, Nam
 }
 /* In SWI-Prolog's profile modules and Name//Arity stand wherever Name/Arity does. */
 Atom *pl_read_indicator(Pl *p, Atom *x, Name *module, Name *name, unsigned *arity) {
-    return read_indicator(p, x, pl_swi(p), module, name, arity);
+    return read_indicator(p, x, pl_swi(p), false, module, name, arity);
 }
 /* The entry of the module, which without CREATE can be an import. In ISO the
  * directives, which create one, also take Name//Arity (13211-3, 6.2.1.1). */
 Pred *pl_indicated(Pl *p, Name module, Atom *x, bool create) {
     Name name;
     unsigned arity;
-    if (!(x = read_indicator(p, x, pl_swi(p) || (create && !p->strict), &module, &name, &arity)))
-        return NULL;
-    if (!create && !pl_procedure_arity(p, arity))
+    if (!(x = read_indicator(p, x, pl_swi(p) || (create && !p->strict), create, &module, &name, &arity)))
         return NULL;
     if (pl_protected(p, name, arity)) {
         pl_atom_permission(p, "modify", "static_procedure", x);
@@ -416,8 +416,6 @@ Pred *pl_by_indicator(Pl *p, Term *x, bool create) {
     return pl_effective_pred(pl_indicated(p, NULL, pl_capture_term(p, x, p->heap), create));
 }
 Pred *pl_clause_access(Pl *p, Name module, Name name, unsigned arity, bool retract) {
-    if (!retract && !pl_procedure_arity(p, arity))
-        return NULL;
     /* Reading sees what a call in MODULE would run, inherited or not.
      * A removal only touches the module's own predicate. */
     Pred *pred = retract ? pl_pred_in(p, module, name, arity, false)

@@ -1049,7 +1049,7 @@ bool pl_construct(Pl *p, Atom *x, Atom *name, uint64_t n, Atom *items) {
     if (name->kind != ATOM_SYMBOL)
         return pl_atom_type(p, "atom", name);
     if (n > PL_MAX_ARITY)
-        return pl_error(p, "representation_error", "max_arity", NULL);
+        return pl_too_wide(p);
     if (!pl_result_fits(p, sizeof(Atom) + sizeof(Atom *), n,
                         sizeof(Atom *) + (items ? 0 : sizeof(Atom))))
         return false;
@@ -1161,15 +1161,14 @@ static bool functor_op(Pl *p, Atom *x, Atom *y, Atom *z) {
         if (n != PL_ANY_COUNT)
             return pl_construct(p, x, y, n, NULL);
     }
+    size_t n;
     if (y->kind == ATOM_VAR || z->kind == ATOM_VAR)
         return pl_instantiation(p);
-    if (z->kind != ATOM_GROUNDED || z->ground.gkind != GV_INT)
-        return pl_atom_type(p, "integer", z);
-    if (z->ground.ival < 0)
-        return pl_atom_domain(p, "not_less_than_zero", z);
+    if (!pl_count_argument(p, z, &n))
+        return false;
     if (pl_is_compound(s, y))
         return pl_atom_type(p, "atomic", y);
-    return pl_construct(p, x, y, z->ground.ival, NULL);
+    return pl_construct(p, x, y, n, NULL);
 }
 static bool argument(Pl *p, Atom *x, Atom *y, Atom **out) {
     bool swi = pl_swi(p);
@@ -1182,7 +1181,7 @@ static bool argument(Pl *p, Atom *x, Atom *y, Atom **out) {
         p->run.scan->open_position = true;
         return false;
     }
-    bool big = swi && x->kind == ATOM_GROUNDED && x->ground.gkind == GV_BIGINT;
+    bool big = pl_is_bigint(x);
     if (!big && (x->kind != ATOM_GROUNDED || x->ground.gkind != GV_INT))
         return pl_atom_type(p, "integer", x);
     if (!pl_is_compound(p->run.scan, y))

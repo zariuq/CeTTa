@@ -75,7 +75,17 @@
           (passed (observed:ask $text "(built:Token top:Text top:Index empty:VecOfKind)" "(Token \"Z\" -123 (vec Flag))" refuted)))
      passed))
 
-!(let* (((gslt:parser $parser) (gslt:module-parser))
+(= (observed:inference-lines)
+   (let* (($line (form (LCons (token "tag") (LCons (form LNil) LNil))))
+          ($one (LCons $line LNil))
+          ($many (LCons $line (LCons (token "{}") $one)))
+          (passed (observed:require empty (== (gslt:inference-text LNil) "")))
+          (passed (observed:require singleton (== (gslt:inference-text $one) "(tag ())\n")))
+          (passed (observed:require repeated (== (gslt:inference-text $many) "(tag ())\n{}\n(tag ())\n"))))
+     passed))
+
+!(let* ((passed (observed:inference-lines))
+        ((gslt:parser $parser) (gslt:module-parser))
         ($dispatch "tests/gslt/Dispatch.module")
         ($outcomes "tests/gslt/Outcomes.module")
         ($typed "tests/gslt/Formation.module")

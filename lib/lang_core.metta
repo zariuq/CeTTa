@@ -351,7 +351,9 @@
 ; Incomplete REPL submissions stay buffered; Ctrl+C discards them.
 ; Commands such as :cancel are recognized only at a fresh prompt.
 ; The document reader validates a complete submission before execution.
-(= (lang:repl) (lang-internal:repl-loop))
+; A submission belongs to the program that opened the prompt.
+(= (lang:repl)
+   (let $space (lang-dialect:program-space) (lang-internal:repl-loop $space)))
 
 (= (lang-internal:repl-print $values)
    (if (== (size-atom $values) 0) ()
@@ -363,17 +365,17 @@
      (((Error $call $reason) (println! (SourceSubmissionRejectedV1 $reason)))
       ($values (lang-internal:repl-print $values)))))
 
-(= (lang-internal:repl-loop)
+(= (lang-internal:repl-loop $space)
    (case (langdef:read-submission)
      (((SourceSubmissionV1 $source $end)
-        (let $_ (case (module:run-source &self $source)
+        (let $_ (case (module:run-source $space $source)
                   (((Error $call $reason) (println! (SourceSubmissionRejectedV1 $reason)))
                    ($values (lang-internal:repl-print $values))))
-          (lang-internal:repl-loop)))
-      (SourceCancelledV1 (lang-internal:repl-loop))
+          (lang-internal:repl-loop $space)))
+      (SourceCancelledV1 (lang-internal:repl-loop $space))
       (SourceEOFV1 ())
       ((SourceInputIncompleteV1 $source) (println! (SourceInputIncompleteV1 $source)))
-      ($other (let $_ (println! $other) (lang-internal:repl-loop))))))
+      ($other (let $_ (println! $other) (lang-internal:repl-loop $space))))))
 
 ; Source is last, so a multiline guest body closes the invocation.
 ; Evaluation returns the declared output fact sets without publication.
@@ -413,7 +415,7 @@
       ($terminal $terminal))))
 
 (= (lang:eval $language $source)
-   (lang:eval $language &self $source))
+   (let $space (lang-dialect:program-space) (lang:eval $language $space $source)))
 (= (lang:eval $language $input $source)
    (lang:eval $language $input 1000 $source))
 (= (lang:eval $language $input $budget $source)
@@ -421,7 +423,7 @@
 
 ; Publication is explicit. A single output Space also supplies the inputs.
 (= (lang:run $language $source)
-   (lang:run $language &self $source))
+   (let $space (lang-dialect:program-space) (lang:run $language $space $source)))
 (= (lang:run $language $output $source)
    (lang:run $language $output $output $source))
 (= (lang:run $language $input $output $source)

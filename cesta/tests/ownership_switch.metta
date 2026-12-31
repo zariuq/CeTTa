@@ -1,0 +1,46 @@
+; Grouped labels, ordinary switches inside loops and loans on sibling fields.
+!(import! &self "ownership_cases.metta")
+!(ct:begin "switch")
+
+(= (sw:cases)
+   (let* (($programs (oc:positive))
+          ((JsonArray $rows) (json:parse (ct:read (ct:source "tests/ownership/grouped-switches.json")))))
+     (map-atom $rows (JsonArray ($name (JsonArray $expected)))
+       (let ($_name $body $contract) (oc:find $programs $name)
+         ($name $expected $body $contract)))))
+
+(= (sw:execute $name $expected $cc $mode $route)
+   (let* ((($kind $source) $route)
+          ($exe (ct:file "switch"))
+          ($compiler (if (== $kind "native") (ow:driver $cc) ($cc)))
+          ($flags (append (ow:strict) (ow:flags $mode false)))
+          ($args ($source (ct:file "main.c") "-o" $exe))
+          ($_build (ct:run (append $compiler (append $flags $args)) 0))
+          (($out $_err) (ct:run ($exe) 0))
+          ($values (map-atom (str:split-whitespace $out) $word (str:string->number $word)))
+          ($_checked (ct:require (== $values $expected) ($name $cc $mode $kind $values $expected))))
+     (ow:record $name $cc $mode ((JsonPair "route" $kind)))))
+
+(= (sw:compiler $name $expected $cc $authored $plain)
+   (let* (($c (ct:file "export.c")) ($plan (ct:file "export.plan"))
+          ($_export (ct:run (ow:export $authored $cc $c $plan) 0))
+          ($_shape (ow:plan $plan))
+          ($routes (("native" $authored) ("exported" $c) ("plain" $plain))))
+     (ow:flatten (map-atom (ow:modes) $mode
+       (map-atom $routes $route (sw:execute $name $expected $cc $mode $route))))))
+
+(= (sw:run $row)
+   (let* ((($name $expected $body $contract) $row)
+          ($plain (ct:file "plain.c")) ($_raw (ct:write $plain $body))
+          ($source (ow:authored $name $body $contract)))
+     (ow:flatten (map-atom (ow:compilers) $cc (sw:compiler $name $expected $cc $source $plain)))))
+
+(= (sw:test)
+   (let* (($_main (ct:write (ct:file "main.c")
+            (ct:read (ct:source "tests/ownership/switch-main.c"))))
+          ($runs (ow:flatten (map-atom (sw:cases) $row (sw:run $row))))
+          ($_count (ct:require (== (size-atom $runs) 90) (IncompleteSwitchMatrix (size-atom $runs))))
+          ($_summary (ct:summary "ownership-switch/summary.json"
+              (JsonObject ((JsonPair "executions" (JsonArray $runs)) (JsonPair "admission" (JsonArray ())))))))
+     (Passed "Grouped switches passed 90 native, exported and plain C executions.")))
+!(ct:check (collapse (sw:test)))

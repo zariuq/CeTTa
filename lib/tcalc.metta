@@ -326,3 +326,30 @@
 (: tcalc:cancel (-> %Undefined% Atom))
 (= (tcalc:cancel $frames)
    (function (chain (eval (__cetta_lib_tcalc_guest_cancel $frames)) $result (return $result))))
+
+; A kernel of region words, as text (langdef/tcalc/RegionWords.module), made ready to
+; run once. KINDS says how it stops, Turns or Whole, and then the kind of its answer and of
+; each argument, Whole or Term. A call of it has the list of arguments and answers (Answer
+; VALUE), or (Rest (VALUE ...)): whoever asks goes on with these arguments, or (Turn (VALUE
+; ...)): it is worth coming back after one turn. (tcalc:term-word TERM) is the number that
+; stands for a name, a truth value or a number inside of a kernel.
+(: __cetta_lib_tcalc_kernel (-> Atom Atom Atom))
+(: tcalc:kernel (-> %Undefined% %Undefined% Atom))
+(= (tcalc:kernel $text $kinds)
+   (function (chain (eval (__cetta_lib_tcalc_kernel $text $kinds)) $result (return $result))))
+; (tcalc:kernel-holds KERNEL NAME TRUTH now): somebody has looked whether the kernel, which
+; the one equation of the function NAME calls, stands for the equations of the program.
+; After the next change of them a call is answered (Stale (VALUE ...) SINCE), to look again
+; and say it with SINCE in place of now; or the language goes on.
+(: __cetta_lib_tcalc_kernel_holds (-> Atom Atom Atom Atom Atom))
+(: tcalc:kernel-holds (-> %Undefined% Atom %Undefined% Atom Atom))
+(= (tcalc:kernel-holds $kernel $function $holds $since)
+   (function (chain (eval (__cetta_lib_tcalc_kernel_holds $kernel $function $holds $since)) $result (return $result))))
+(: __cetta_lib_tcalc_term_word (-> Atom Atom))
+(: tcalc:term-word (-> Atom Atom))
+(= (tcalc:term-word $term)
+   (function (chain (eval (__cetta_lib_tcalc_term_word $term)) $result (return $result))))
+(: __cetta_lib_tcalc_kernel_call (-> Atom Atom Atom))
+(: tcalc:kernel-call (-> %Undefined% %Undefined% Atom))
+(= (tcalc:kernel-call $kernel $arguments)
+   (function (chain (eval (__cetta_lib_tcalc_kernel_call $kernel $arguments)) $result (return $result))))

@@ -22,9 +22,8 @@
 ;
 ; The judgments that are only computed lose their own inferences. A plan
 ; records each missing computation. Only a complete plan supplies a program.
-; A computation says
-; what holds, and it can miss an answer. So a premise not J(a, ..) stays only where all
-; inferences that J leads to stay as they are.
+; A computation says what holds, and it can miss an answer. So a premise
+; not J(a, ..) stays only where all inferences that J leads to stay as they are.
 
 ; ---- the ports ----
 
@@ -273,23 +272,59 @@
 
 ; ---- the page ----
 
-(= (gslt:compute-items $page LNil) (Computed LNil LNil))
-(= (gslt:compute-items (Computing $meanings $inputs $computed $concluded $rules) (LCons (item $origin $label $body) $rest))
+; An inference that the computations cannot search. Only the view
+; partial retains it, with its conclusion and an open premise. It has no
+; witness and proves no absence. A question that meets it stays undecided
+; if nothing else answers. No transform would ever fire for it, and the
+; answers of the computation itself are those of the other inferences.
+(= (gslt:unsearched (item $origin $label (dinference $name $context $premises $claim)))
+   (item $origin $label (dinference $name $context (LCons search-cutoff LNil) $claim)))
+(= (gslt:left-open $view $item $others)
+   (if (== $view partial) (LCons (gslt:unsearched $item) $others) $others))
+(= (gslt:leave-open $view $item LNil) LNil)
+(= (gslt:leave-open $view $item (LCons $x $xs))
+   (if (== $item $x) (gslt:left-open $view $item $xs) (LCons $x (gslt:leave-open $view $item $xs))))
+(= (gslt:searchable LNil) LNil)
+(= (gslt:searchable (LCons (dinference $name $ctx $ps $goal) $more))
+   (let $tail (gslt:searchable $more)
+     (if (== $ps (LCons search-cutoff LNil)) $tail (LCons (dinference $name $ctx $ps $goal) $tail))))
+
+; Q implies P allows a proof of Q to discharge P. Without the converse,
+; exhausting Q leaves open the other ways of proving P. The extra case
+; has the original input pattern and cannot return a value.
+(= (gslt:uncovered $view $prefix $item $others)
+   (if (== $view partial)
+       (let (item $origin $label (dinference $name $context $premises $claim)) $item
+         (let $key (str:concat $prefix $name)
+           (LCons (item $origin (lbl inference $key)
+                    (dinference $key $context (LCons search-cutoff LNil) $claim)) $others)))
+       $others))
+
+; Transform requests an unbound input by an explicit operand call.
+; In a declaration, the reader enumerates that very parameter at its
+; declared type. An operand call is not a path premise in that grammar.
+(= (gslt:incoming $view $needs $context $asked)
+   (if (and (== $view actions) (not (== $needs LNil)))
+       (gslt:choose-inputs (inhabitant:requests $needs $context) $asked) $asked))
+
+(= (gslt:compute-items $view $page $prefix LNil) (Computed LNil LNil))
+(= (gslt:compute-items $view (Computing $meanings $inputs $computed $concluded $rules) $prefix (LCons (item $origin $label $body) $rest))
    (let* (($page (Computing $meanings $inputs $computed $concluded $rules))
-          ((Computed $others $left) (gslt:compute-items $page $rest)))
+          ((Computed $others $left) (gslt:compute-items $view $page $prefix $rest)))
      (case $body
        (((dinference $name $context $premises (judgment $head $arguments))
-         (if (gslt:member $head $computed) (Computed $others $left)
+         (if (gslt:member $head $computed) (Computed (gslt:left-open $view (item $origin $label $body) $others) $left)
              (let (Asked $asked $_ $needs)
                   (gslt:compute-premises $page LNil
                     (gslt:still-open (gslt:inference-names $context)
                       (gslt:collect-fields gslt:names (gslt:input-values $inputs $head $arguments))) $premises)
                (case (gslt:bad-in $asked)
-                 (((some $bad) (Computed $others (LCons ($name $bad) $left)))
-                  (none (let $incoming (if (== $needs LNil) $asked
-                              (gslt:choose-inputs (inhabitant:requests $needs $context) $asked))
+                 (((some $bad) (Computed (gslt:left-open $view (item $origin $label $body) $others) (LCons ($name $bad) $left)))
+                  (none (let $incoming (gslt:incoming $view $needs $context $asked)
                           (Computed (LCons (item $origin $label
-                            (dinference $name $context $incoming (judgment $head $arguments))) $others) $left))))))))
+                            (dinference $name $context $incoming (judgment $head $arguments)))
+                              (if (== $asked $premises) $others
+                                  (gslt:uncovered $view $prefix (item $origin $label $body) $others))) $left))))))))
         ((dformation $_1 $_2) (Computed $others $left))
         ($other (Computed (LCons (item $origin $label $other) $others) $left))))))
 
@@ -313,20 +348,21 @@
      (if (and (== $kind inference) (== $of $instance)) $others
          (LCons (item (origin $of $kind $name) $label $body) $others))))
 
-(= (gslt:computing-page (gvalue $items $exports $origins $collections $bare) $computed $chosen $owner)
+(= (gslt:computing-page $view (gvalue $items $exports $origins $collections $bare) $computed $chosen $owner)
    (let* (($instance (case $owner ((none (gslt:last-instance none $items)) ((some $id) $id))))
           ($page (gslt:other-items $instance $items))
           ($inputs (gslt:append (gslt:chosen-inputs $chosen)
                      (gslt:declared-inputs (gslt:items-of-kind judgment $page))))
           ((Computed $asked $lost)
-            (gslt:compute-items
+            (gslt:compute-items $view
               (Computing (gslt:own-inferences $instance $items) $inputs $computed
                          (gslt:concluded-judgments (gslt:items-of-kind inference $page))
-                         (gslt:items-of-kind inference $page)) $page))
+                         (gslt:items-of-kind inference $page))
+              (gslt:unused-rule-prefix "Uncovered:" (gslt:transform-rule-names $items)) $page))
           ((Computed $kept $left)
             (if (== (gslt:first-absence $asked) none) (Computed $asked $lost)
                 (let $declared (gslt:declared-in $page)
-                  (gslt:sure-absences $declared (gslt:edges-between $page $declared) $page $computed $asked $lost)))))
+                  (gslt:sure-absences $view $declared (gslt:edges-between $page $declared) $page $computed $asked $lost)))))
      (Computed (gvalue (if (gslt:any-test (gslt:items-of-kind inference $kept)) $kept (gslt:without-equations $kept))
                        $exports $origins $collections $bare) $left)))
 
@@ -335,11 +371,11 @@
 (= (gslt:edges-between $page $declared)
    (gslt:str-map-build (gslt:asked-edges $declared
      (gslt:computed-edges (gslt:read-judgment-ports LNil (gslt:items-of-kind judgment $page))))))
-(= (gslt:sure-absences $declared $edges $page $computed $kept $left)
+(= (gslt:sure-absences $view $declared $edges $page $computed $kept $left)
    (case (gslt:unsure $edges (gslt:append $computed (gslt:changed-judgments $kept $page)) $kept)
      ((none (Computed $kept $left))
       ((some $item $name $premise)
-       (gslt:sure-absences $declared $edges $page $computed (gslt:remove-name $item $kept)
+       (gslt:sure-absences $view $declared $edges $page $computed (gslt:leave-open $view $item $kept)
          (LCons ((gslt:asking-name $name $declared) (gslt:bad "a computation can miss an answer" (absent $premise))) $left))))))
 (= (gslt:changed-judgments $kept LNil) LNil)
 (= (gslt:changed-judgments $kept (LCons (item $origin $label $body) $rest))
@@ -369,6 +405,7 @@
 (= (gslt:tests-in (LCons $premise $rest))
    (if (case $premise
          (((judgment $head $arguments) False)
+          (search-cutoff False)
           ((opening $hint $type $body) (gslt:tests-in $body))
           ((assuming $fact $body) (gslt:tests-in $body))
           ((absent $call) False)
@@ -487,42 +524,56 @@
           ($other $other))))
       ($bad $bad))))
 
+; The plan as declarations for queries about the judgments of the page.
+; What the computations can miss is left open there, so a question they
+; do not answer is undecided.
+(= (gslt:computing-inferences $path $theory $library $strategy)
+   (gslt:reply-or-hold (gslt:computing-view partial $path $theory $library $strategy)
+      gslt:computing-inferences ($path $theory $library $strategy)))
+
 ; Keep the actual presentation and choices together. Both executable
 ; clauses and typed session ports are projections of this one value.
 (= (gslt:computing-source $path $theory $library $strategy)
+   (gslt:computing-view actions $path $theory $library $strategy))
+; The answers of the computation, for a page whose premises are all computed
+(= (gslt:compile-inference-answers $path $theory $library $strategy)
+   (gslt:computing-view declarations $path $theory $library $strategy))
+(= (gslt:computing-view $view $path $theory $library $strategy)
    (case (gslt:read-theory-file $path $theory $library)
      (((gslt:theory-document $name $value $blocks)
-       (gslt:computation-reading $name $value $blocks $theory $strategy none))
+       (gslt:apply-view $view $name $value $blocks $theory $strategy none))
       ($other $other))))
-; A theory extension borrows just the question strategy. The selected
-; theory still supplies the rules, ports and arithmetic checks.
 (= (gslt:compile-using $path $theory $library $base $owner $strategy)
    (gslt:compile-computing $path $theory $library (StrategyFrom $base $owner $library $strategy)))
 (= (gslt:computation-reading $name $value $blocks $theory $strategy $owner)
+   (gslt:apply-view actions $name $value $blocks $theory $strategy $owner))
+; A theory extension borrows just the question strategy. The selected
+; theory still supplies the rules, ports and arithmetic checks.
+(= (gslt:apply-view $view $name $value $blocks $theory $strategy $owner)
    (case $strategy
      (((StrategyFrom $path $source $library $key)
        (case (gslt:read-theory-file $path $source $library)
          (((gslt:theory-document $_name $_base $base-blocks)
-           (gslt:apply-strategy $name $value $base-blocks $source $key $owner))
+           (gslt:apply-strategy $view $name $value $base-blocks $source $key $owner))
           ($other $other))))
-      ($local (gslt:apply-strategy $name $value $blocks $theory $local $owner)))))
-(= (gslt:apply-strategy $name $value $blocks $theory $strategy $owner)
+      ($local (gslt:apply-strategy $view $name $value $blocks $theory $local $owner)))))
+(= (gslt:apply-strategy $view $name $value $blocks $theory $strategy $owner)
    (case (gslt:question-strategies $theory $strategy $blocks)
      (((LCons (Questions $given $words $numbers) LNil)
        (case (scheme:elaborate $value)
-         (((Ok $plain $_) (gslt:asked-source $name $plain $given $words $numbers $owner))
+         (((Ok $plain $_) (gslt:asked-source $view $name $plain $given $words $numbers $owner))
           ((gslt:bad $reason $detail) (gslt:invalid $reason $detail))
           ($unread $unread))))
       (LNil (gslt:invalid "no such strategy for questions" ($theory $strategy)))
       ($many (gslt:invalid "two strategies have one name" ($theory $strategy))))))
-(= (gslt:asked-source $name (gvalue $items $exports $origins $collections $bare) $given $words $numbers $owner)
+(= (gslt:asked-source $view $name (gvalue $items $exports $origins $collections $bare) $given $words $numbers $owner)
    (let $chosen (gslt:given-choices (gslt:items-of-kind judgment $items) $given)
      (case (gslt:bad-in $chosen)
        (((some (gslt:bad $reason $detail)) (gslt:invalid $reason $detail))
         (none
          (let* (((Computed (gvalue $kept $more $from $sets $rest) $left)
-                  (gslt:computing-page (gvalue $items $exports $origins $collections $bare) (gslt:named-words "computed" $words) $chosen $owner))
-                ($inferences (gslt:items-of-kind inference $kept))
+                  (gslt:computing-page $view (gvalue $items $exports $origins $collections $bare) (gslt:named-words "computed" $words) $chosen $owner))
+                ($inferences (gslt:searchable (gslt:items-of-kind inference $kept)))
                 ($allowances (gslt:allowances $inferences (gslt:units-of $words)))
                 ($asked (case (gslt:bad-in $allowances)
                           (((some $bad) $bad)
@@ -538,7 +589,7 @@
                                     (gslt:items-of-kind judgment $kept) (gslt:concluded-judgments $inferences))
                      (case (gslt:bad-in $computes)
                        (((some (gslt:bad $reason $detail)) (gslt:invalid $reason $detail))
-                        (none (AskedPage $language $page $chosen $left))))))
+                        (none (gslt:deliver-questions $view $language $page $chosen $left $numbers))))))
                   ($other $other))))))))))))
 
 ; Arithmetic annotations must agree with the inputs and constructors of
@@ -671,3 +722,47 @@
    (let $more (gslt:known-variables $arguments)
      (case $argument
        ((found $more) ((known $x) (LCons $x $more)) ((known-parts $constructor $parts) (gslt:append $parts $more))))))
+
+; The same checked page, strategy and remaining obligations supply both
+; interfaces. Only an explicit declaration request issues the native
+; arithmetic operations named in the strategy. Keep their inferences.
+(= (gslt:deliver-questions actions $lang $page $chosen $left $_)
+   (AskedPage $lang $page $chosen $left))
+(= (gslt:deliver-questions declarations $lang $page $chosen (LCons $gap $rest) $_)
+   (Unresolved $gap $rest))
+(= (gslt:deliver-questions declarations $lang $page $chosen LNil $numbers)
+   (gslt:issue-declarations $lang $page $chosen $numbers))
+(= (gslt:deliver-questions partial $lang $page $chosen $left $numbers)
+   (case (gslt:issue-declarations $lang $page $chosen $numbers)
+     (((Compiled $rules $frames $text) (ComputingPlan (Compiled $rules $frames $text) $left))
+      ($bad $bad))))
+(= (gslt:issue-declarations $lang $page $chosen $numbers)
+   (case (gslt:inference-program-in $lang $page $chosen (LCons (token "supplied") LNil))
+     (((Compiled $rules $frames $text)
+       (Compiled $rules $frames (str:concat $text (arithmetic:instructions $numbers))))
+      ($bad $bad))))
+
+(= (arithmetic:instructions none) "")
+(= (arithmetic:instructions (some ($digits $rows)))
+   (gslt:format "(binary-digits{})\n{}" (arithmetic:alphabet $digits) (arithmetic:instructions-for $rows)))
+(= (arithmetic:alphabet LNil) "")
+(= (arithmetic:alphabet (LCons $digit $rest))
+   (let $one (case $digit
+               (((digit-term $zero) (gslt:format " ({})" (repr $zero)))
+                ((digit-head $bit) (gslt:format " {}" (repr $bit)))))
+     (str:concat $one (arithmetic:alphabet $rest))))
+(= (arithmetic:variables LNil) "")
+(= (arithmetic:variables (LCons $x $xs))
+   (gslt:format " ${}{}" $x (arithmetic:variables $xs)))
+(= (arithmetic:patterns LNil) "")
+(= (arithmetic:patterns (LCons $arg $rest))
+   (let $one (case $arg
+               ((found "")
+                ((known $x) (gslt:format " ${}" $x))
+                ((known-parts $name $fields)
+                 (gslt:format " ({}{})" (repr $name) (arithmetic:variables $fields)))))
+     (str:concat $one (arithmetic:patterns $rest))))
+(= (arithmetic:instructions-for LNil) "")
+(= (arithmetic:instructions-for (LCons (computed-by $name $args $op) $rows))
+   (gslt:format "(compute ({}{}) ({}{}))\n{}" $name (arithmetic:patterns $args)
+     $op (arithmetic:variables (gslt:known-variables $args)) (arithmetic:instructions-for $rows)))

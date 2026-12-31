@@ -396,13 +396,13 @@ SpaceOccurrenceCursorStep space_source_next(SpaceSourceRead *r, CettaIndex *out)
     CettaRowStep step = cetta_flat_rows_next(&r->rows, &row, NULL);
     if (step == CETTA_ROW_FAILED) {
         space_match_backend_set_error(SPACE_MATCH_BACKEND_ERROR_ALLOCATION_FAILED);
-        return SPACE_OCCURRENCE_CURSOR_INVALIDATED;
+        return SPACE_OCCURRENCE_CURSOR_CAPACITY;
     }
     if (step == CETTA_ROW_END || row.index >= r->cut->end)
         return SPACE_OCCURRENCE_CURSOR_END;
     r->physical = row.index;
     r->current = source_lend(r->cut->source, row);
-    if (r->current == CETTA_ATOM_ID_NONE) return SPACE_OCCURRENCE_CURSOR_INVALIDATED;
+    if (r->current == CETTA_ATOM_ID_NONE) return SPACE_OCCURRENCE_CURSOR_CAPACITY;
     if (out) *out = row.index - cetta_mam_holes_before(source_holes(r), row.index);
     return SPACE_OCCURRENCE_CURSOR_ITEM;
 }

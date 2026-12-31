@@ -29,6 +29,8 @@ from pathlib import Path
 import re
 import subprocess
 
+from fixture_jobs import fixture_jobs
+
 HERE = Path(__file__).resolve().parent
 PAGES = HERE / "modules" / "names"
 COMPILER = HERE.parents[1] / "lib" / "tcalc_gslt_family.metta"
@@ -330,8 +332,9 @@ def given_values(reading):
 
 def asked_values(reading, kinds, own):
     """The sorts that need a value for a parameter. The left side gives the values of its names,
-    and a call those of the names in it, if it does not wait for the member of a collection."""
+    and a call those of its outputs. A step needs its source, even below binders."""
     given, around, used, absent = given_values(reading), {}, {u[1] for u in names_of(reading.right)}, set()
+    steps = []
 
     def visit(premise, members):
         if premise[0] == "each":
@@ -339,6 +342,11 @@ def asked_values(reading, kinds, own):
             return visit(premise[3], (*members, premise))
         if premise[0] == "fresh" and premise[1][0] == "name":
             absent.add(premise[1][1])
+        if premise[0] == "step" and not members:
+            inputs, outputs = ({use[1] for use in names_of(side)} for side in premise[1:])
+            used.update(inputs | outputs)
+            steps.append((inputs, outputs))
+            return
         for use in (u for part in premise[1:] if isinstance(part, tuple) for u in names_of(part)):
             used.add(use[1])
             if use[1] in own:
@@ -348,7 +356,20 @@ def asked_values(reading, kinds, own):
 
     for premise in reading.premises:
         visit(premise, ())
-    for name in [name for name in kinds if name not in given]:
+    # Follow the dependencies of top-level steps. In a cycle the first
+    # step still needs a source value, even if a later step mentions it.
+    needed = set()
+    while steps:
+        ready = next((step for step in steps if step[0] <= given), None)
+        if ready is None:
+            ready = next((step for step in steps
+                          if not any((step[0] - given) & other[1] for other in steps if other is not step)),
+                         steps[0])
+        steps.remove(ready)
+        inputs, outputs = ready
+        needed.update(inputs - given)
+        given.update(inputs | outputs)
+    for name in [name for name in kinds if name not in given or name in needed]:
         kind, members = kinds[name], around.get(name, ())
         asked = [("value" if name in used else "unused",
                   plain_sort(sort_text(kind) if name in own else printed_text(kind)), name)]
@@ -771,7 +792,7 @@ def compile_page(binary, page, work):
 (= (names:text $file $theory)
    (case (gslt:map-reading $file $theory LNil)
      (((MapReading (MapTheory $lang $named) $scope)
-       (case (gslt:transform-theory $lang $named)
+       (case (gslt:inference-program $lang $named LNil)
          (((Compiled $rules $frames $source) $source)
           ($other "refused"))))
       ($other "refused"))))
@@ -866,7 +887,7 @@ def main():
     assert not unknown, ("no such page", sorted(unknown))
     missing = [p.stem for p in pages if p.stem not in printed]
     assert not missing, ("pages without a printed reading", missing)
-    with ThreadPoolExecutor(2) as pool:
+    with ThreadPoolExecutor(fixture_jobs(2)) as pool:
         results = list(pool.map(lambda p: compare(options.cetta.resolve(), p, printed[p.stem],
                                                   by_hand.get(p.stem, ""), options.work), pages))
     wrong = [line for _, _, lines in results for line in lines]

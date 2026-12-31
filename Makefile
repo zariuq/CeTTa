@@ -22,10 +22,20 @@ export CESTA_SRC_DIR
 ifeq ($(origin CC),default)
 CC = gcc
 endif
-# Build through the bundled Cesta frontend. Its host compiler is independent
-# of the target compiler, which can also be used directly with CESTA_BUILD=0.
-CESTA_BUILD ?= 1
+# The standalone compiler builds with just its own sources and a host C
+# compiler. Keep this entry point independent of CeTTa's configuration.
+ifeq ($(MAKECMDGOALS),cesta)
+CESTA_BOOTSTRAP_CC ?= $(CC)
+endif
 CESTA_BOOTSTRAP_CC ?= gcc
+.PHONY: cesta
+cesta:
+	+$(MAKE) -C "$(CESTA_SOURCE)" CC="$(CESTA_BOOTSTRAP_CC)" build/cesta
+
+ifneq ($(MAKECMDGOALS),cesta)
+# The CeTTa build pins a host tool independently of the target compiler,
+# which can also be used directly with CESTA_BUILD=0.
+CESTA_BUILD ?= 1
 ifneq ($(origin CESTA_NATIVE_CC),command line)
 ifeq ($(origin CC),command line)
 CESTA_NATIVE_CC := $(CC)
@@ -34,19 +44,22 @@ endif
 ifeq ($(origin CESTA_NATIVE_CC),undefined)
 CESTA_NATIVE_CC := $(CC)
 endif
-# The tool's identity (tools/cesta_source.py: the sources its build reads, the recipe, the compiler) is
+# The tool's identity (the sources its build reads, the recipe, the compiler) is
 # computed once per make: a sub-make of the same source and compilers reads its parent's, and the
 # target compiler's is the bootstrap compiler's when they are one compiler.
-CESTA_IDS_KEY := $(CESTA_SOURCE)|$(CESTA_BOOTSTRAP_CC)|$(CESTA_NATIVE_CC)
+CESTA_IDS_KEY := $(abspath $(CESTA_SOURCE))|$(CESTA_BOOTSTRAP_CC)|$(CESTA_NATIVE_CC)
 ifeq ($(CETTA_CESTA_IDS_KEY),$(CESTA_IDS_KEY))
 CESTA_TOOL_ID := $(word 1,$(CETTA_CESTA_IDS))
 CESTA_TARGET_ID := $(word 2,$(CETTA_CESTA_IDS))
 else
-CESTA_TOOL_ID := $(strip $(shell sh tools/cesta_tool.sh tool-id "$(CESTA_SOURCE)" "$(CESTA_BOOTSTRAP_CC)"))
-CESTA_TARGET_ID := $(if $(filter-out $(CESTA_BOOTSTRAP_CC),$(CESTA_NATIVE_CC))$(filter-out $(CESTA_NATIVE_CC),$(CESTA_BOOTSTRAP_CC)),$(strip $(shell sh tools/cesta_tool.sh tool-id "$(CESTA_SOURCE)" "$(CESTA_NATIVE_CC)")),$(CESTA_TOOL_ID))
+CESTA_TOOL_ID := $(strip $(shell tools/cesta_tool.sh tool-id "$(CESTA_SOURCE)" "$(CESTA_BOOTSTRAP_CC)"))
+CESTA_TARGET_ID := $(if $(filter-out $(CESTA_BOOTSTRAP_CC),$(CESTA_NATIVE_CC))$(filter-out $(CESTA_NATIVE_CC),$(CESTA_BOOTSTRAP_CC)),$(strip $(shell tools/cesta_tool.sh tool-id "$(CESTA_SOURCE)" "$(CESTA_NATIVE_CC)")),$(CESTA_TOOL_ID))
 endif
 ifeq ($(CESTA_TOOL_ID),)
-$(error could not identify the bundled Cesta source and bootstrap compiler)
+$(error could not identify the Cesta source and bootstrap compiler)
+endif
+ifeq ($(CESTA_TARGET_ID),)
+$(error could not identify the Cesta source and target compiler)
 endif
 export CETTA_CESTA_IDS_KEY := $(CESTA_IDS_KEY)
 export CETTA_CESTA_IDS := $(CESTA_TOOL_ID) $(CESTA_TARGET_ID)
@@ -66,9 +79,11 @@ CESTA_COMPILER_ID := $(strip $(shell { printf '%s\n' '$(CESTA_BUILD)' '$(CESTA_T
 
 .PHONY: cesta-tool
 cesta-tool: $(CESTA)
-$(CESTA): tools/cesta_tool.sh tools/cesta_source.py
-	@CESTA_NATIVE_CC="$(CESTA_BOOTSTRAP_CC)" sh tools/cesta_tool.sh build "$(CESTA_SOURCE)" "$@"
+$(CESTA): tools/cesta_tool.sh
+	@CESTA_NATIVE_CC="$(CESTA_BOOTSTRAP_CC)" tools/cesta_tool.sh build "$(CESTA_SOURCE)" "$@" "$(CESTA_TOOL_ID)"
+endif
 
+ifneq ($(filter-out cesta cesta-tool,$(or $(MAKECMDGOALS),all)),)
 LLVM_OPT ?= opt
 LLVM_CLANG ?= clang
 .DEFAULT_GOAL := all
@@ -1022,7 +1037,7 @@ endif
 CFLAGS = -O3 -Wall $(CETTA_WERROR) -std=c11 -pthread $(OPTIMIZE_CFLAGS)
 
 CESTA_CHECKER ?= $(CESTA)
-.PHONY: check-cesta check-cesta-space
+.PHONY: check-cesta check-cesta-space test-cesta-metta
 check-cesta: check-cesta-space check-tcalc-guest-abi
 check-cesta-space: $(CESTA_CHECKER) $(BUILD_CONFIG_HEADER)
 	python3 -B tests/support/check_cesta_space_contracts.py --cesta "$(CESTA_CHECKER)" --cc "$(CESTA_NATIVE_CC)" -- $(CPPFLAGS) $(CFLAGS)
@@ -1080,14 +1095,13 @@ SUITE_CORRECTNESS_GATES += test-make-rules
 test-make-rules: tests/support/check_make_rules.py
 	@$(PYTHON) -B $< "$(MAKE)" $(filter %.a %.o,$(LDFLAGS))
 
-# The symbol table and the scalar trie its spelling index is kept in: a
-# standalone build that compiles the symbol table compiles both.
 # Standalone tests link the listed runtime units directly. In particular
 # they do not depend on the language archives of the full binary.
 STANDALONE_LDFLAGS = $(filter-out $(LEAN_SHARED_ARCHIVE) $(TCALC_HOST_GUEST_ARCHIVE) \
     $(TCALC_GUEST_ARCHIVE) $(TCALC_ARCHIVE) $(TCALC_SOLVER_IMAGES) \
     $(filter %.a %.o,$(BRIDGE_LDFLAGS)),$(LDFLAGS))
-SYMBOL_STANDALONE_SRC = src/symbol.c src/scalar_trie.c src/decimal_integer.c
+include mk/standalone_reader.mk
+SYMBOL_STANDALONE_SRC = $(addprefix src/,$(CETTA_SYMBOL_FILES))
 
 HE_COMPILED_READER_RUNTIME_SRC = \
 	src/he_compiled_reader.c \
@@ -1122,7 +1136,7 @@ EQUATION_PREPARE_V1_TOOL = runtime/bootstrap/prepare-equation-plan-v1-$(BUILD_OB
 EQUATION_PREPARE_V1_SRC = tools/prepare_equation_plan_v1.c \
 	native/deterministic_equation_plan_v1.c native/deterministic_equation_descent_v1.c \
 	native/gslt_composition_v1.c experiments/gslt2parse_foundation/native/finite_horn_gslt_v1.c \
-	src/parser.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c src/name_key.c
+	$(addprefix src/,$(CETTA_READER_FILES))
 EQUATION_PREPARED_V1_DIR = runtime/generated/bnf/prepared-$(BUILD_OBJ_TAG)
 EQUATION_PREPARED_V1_OUTPUTS = $(addprefix $(EQUATION_PREPARED_V1_DIR)/,regular.ceq parser.ceq token-parser.ceq lexical.ceq regex-selection.ceq regex-extended.ceq)
 REGEX_SELECTION_COMPILER_SOURCE_V1 = langdef/regex/selection_compiler_v1.metta
@@ -1150,7 +1164,7 @@ JSON_GSLT_RUNTIME_SRC = \
 	native/json_value_v1.c \
 	native/json_cst_value_v1.c
 endif
-SRC = src/symbol.c src/scalar_trie.c src/atom.c src/state_cell.c src/term_graph.c src/term_unify.c src/delay_service.c src/string_ops.c src/str_natives.c src/float_natives.c src/integer_natives.c src/decimal_integer.c src/binding/frame_identity.c src/name_key.c src/atom_blob.c src/abt.c src/parser.c src/raw_source_region.c $(COMPILED_READER_RUNTIME_SRC) src/mm2_lower.c src/subst_tree.c src/space.c src/space_map.c src/registry_resolver.c src/space_match_backend.c src/match.c src/binding/rule.c src/binding/closure.c src/binding/frame_schema.c src/binding/slot_store.c src/binding/activation_view.c src/match_decision.c src/select/code_tree.c src/term_canon.c src/variant_shape.c src/variant_instance.c src/answer_bank.c src/table_store.c src/search_machine.c src/search_control_advice.c src/petta_program.c src/petta_builtin_registry.c src/petta_search_machine.c src/petta_specializer.c src/fixpoint.c src/rule_machine.c $(LIB_PROLOG_SRC) src/term_universe.c src/term_domain.c src/stats.c src/parallel_executor.c src/prime_need.c src/petta_semantics.c src/petta_numeric.c src/petta_arithmetic.c src/petta_clpfd.c src/petta_prelude.c src/petta_runtime.c src/prepared_pure_machine.c src/owned_execution.c src/answer_storage.c src/fold_algebra.c src/native_fold.c src/exec_saturation.c src/transform_core.c src/library_presentation.c src/support_view.c src/open_equation_machine.c src/eval.c src/grounded.c src/he_macro_expansion.c src/he_typing.c src/he_typing_authority.c src/generated/he_typing_consistency_core_source_binding_v1.generated.c src/generated/he_profiled_type_inference_core_source_binding_v1.generated.c src/inference_checker.c src/nik_direct_authority.c src/nik_hosted_calculus.c src/nik_licensed_implementation_selection.c src/nik_runtime.c src/prime_semantics.c src/generated/prime_typing_closed_formation_source_binding_v1.generated.c src/text_source.c src/native_handle.c src/native_sha256.c src/mork_space_bridge_runtime.c src/library.c src/library_pattern.c src/langdef_pack.c src/gslt_provider_runtime.c src/gslt_space_fact_provider_v1.c src/gslt_finite_fact_provider_v1.c src/gslt_revisioned_space_provider_v1.c src/gslt_abt_provider_v1.c src/gslt_horn_runtime.c src/gslt_dense_bitset_v1.c src/gslt_compiled_runtime.c src/gslt_indexed_instruction_decoder_v1.c src/gslt_indexed_value_table_v1.c src/gslt_split_indexed_table_v1.c src/gslt_literal_hole_program_v1.c src/gslt_u32_index_v1.c src/gslt_u32_slice_arena_v1.c src/gslt_epoch_slots_v1.c src/gslt_ground_dense_term_v1.c src/gslt_language_runtime.c src/gslt_pure_provider_v1.c src/gslt_support_transform_runtime.c src/generated/prime_nik_authorities_v1.generated.c src/generated/gslt_il_language_v1.generated.c src/generated/metta_interact_language_v1.generated.c src/generated/mm2_gslt_profile_v1.generated.c src/generated/subzero_language_v1.generated.c src/generated/zero_language_v1.generated.c src/generated/zero_exp_language_v1.generated.c src/generated/zero_emit_language_v1.generated.c src/generated/zero_interact_language_v1.generated.c src/generated/zero_interact_provider_catalog_v1.generated.c src/generated/zerouv_language_v1.generated.c src/he_small_step_pack.c src/lib_parse_native_grammar.c src/lib_parse_inference_native.c experiments/gslt2parse_foundation/native/finite_horn_gslt_v1.c experiments/gslt2parse_foundation/native/finite_horn_ground_term_v1.c experiments/gslt2parse_foundation/native/parser_term_projection_v1.c experiments/gslt2parse_foundation/native/parser_pack_abi_v1.c experiments/gslt2parse_foundation/native/parser_action_bytecode_v1.c experiments/gslt2parse_foundation/native/parser_pack_native_v1.c experiments/gslt2parse_foundation/native/parser_pack_lexical_v1.c experiments/gslt2parse_foundation/native/parser_pack_gll_v1.c experiments/gslt2parse_foundation/native/regular_span_dfa_v1.c experiments/gslt2parse_foundation/native/regular_span_nfa_v1.c $(PYTHON_SRC) src/session.c src/lang.c src/rhocalc_core.c src/rhocalc_owned.c src/rhocalc_syntax.c src/compile.c src/runtime.c src/cetta_stdlib.c native/native_modules.c src/main.c src/foreign_provider.c src/runtime_prelude.c src/runtime_session.c
+SRC = src/symbol.c src/scalar_trie.c src/atom.c src/state_cell.c src/term_graph.c src/term_unify.c src/integer_set.c src/integer_laws.c src/integer_formulas.c src/delay_service.c src/string_ops.c src/str_natives.c src/float_natives.c src/integer_natives.c src/decimal_integer.c src/binding/frame_identity.c src/name_key.c src/atom_blob.c src/abt.c src/parser.c src/raw_source_region.c $(COMPILED_READER_RUNTIME_SRC) src/mm2_lower.c src/subst_tree.c src/space.c src/space_map.c src/registry_resolver.c src/space_match_backend.c src/match.c src/binding/rule.c src/binding/closure.c src/binding/frame_schema.c src/binding/slot_store.c src/binding/activation_view.c src/match_decision.c src/select/code_tree.c src/term_canon.c src/variant_shape.c src/variant_instance.c src/answer_bank.c src/table_store.c src/search_machine.c src/search_control_advice.c src/petta_program.c src/petta_builtin_registry.c src/petta_search_machine.c src/petta_specializer.c src/fixpoint.c src/rule_machine.c $(LIB_PROLOG_SRC) src/term_universe.c src/term_domain.c src/stats.c src/parallel_executor.c src/prime_need.c src/petta_semantics.c src/petta_numeric.c src/petta_arithmetic.c src/petta_clpfd.c src/petta_prelude.c src/petta_runtime.c src/prepared_pure_machine.c src/owned_execution.c src/answer_storage.c src/fold_algebra.c src/native_fold.c src/exec_saturation.c src/transform_core.c src/library_presentation.c src/support_view.c src/open_equation_machine.c src/eval.c src/grounded.c src/he_macro_expansion.c src/he_typing.c src/he_typing_authority.c src/generated/he_typing_consistency_core_source_binding_v1.generated.c src/generated/he_profiled_type_inference_core_source_binding_v1.generated.c src/inference_checker.c src/nik_direct_authority.c src/nik_hosted_calculus.c src/nik_licensed_implementation_selection.c src/nik_runtime.c src/prime_semantics.c src/generated/prime_typing_closed_formation_source_binding_v1.generated.c src/text_source.c src/native_handle.c src/native_sha256.c src/mork_space_bridge_runtime.c src/library.c src/library_pattern.c src/langdef_pack.c src/gslt_provider_runtime.c src/gslt_space_fact_provider_v1.c src/gslt_finite_fact_provider_v1.c src/gslt_revisioned_space_provider_v1.c src/gslt_abt_provider_v1.c src/gslt_horn_runtime.c src/gslt_dense_bitset_v1.c src/gslt_compiled_runtime.c src/gslt_indexed_instruction_decoder_v1.c src/gslt_indexed_value_table_v1.c src/gslt_split_indexed_table_v1.c src/gslt_literal_hole_program_v1.c src/gslt_u32_index_v1.c src/gslt_u32_slice_arena_v1.c src/gslt_epoch_slots_v1.c src/gslt_ground_dense_term_v1.c src/gslt_language_runtime.c src/gslt_pure_provider_v1.c src/gslt_support_transform_runtime.c src/generated/prime_nik_authorities_v1.generated.c src/generated/gslt_il_language_v1.generated.c src/generated/metta_interact_language_v1.generated.c src/generated/mm2_gslt_profile_v1.generated.c src/generated/subzero_language_v1.generated.c src/generated/zero_language_v1.generated.c src/generated/zero_exp_language_v1.generated.c src/generated/zero_emit_language_v1.generated.c src/generated/zero_interact_language_v1.generated.c src/generated/zero_interact_provider_catalog_v1.generated.c src/generated/zerouv_language_v1.generated.c src/he_small_step_pack.c src/lib_parse_native_grammar.c src/lib_parse_inference_native.c experiments/gslt2parse_foundation/native/finite_horn_gslt_v1.c experiments/gslt2parse_foundation/native/finite_horn_ground_term_v1.c experiments/gslt2parse_foundation/native/parser_term_projection_v1.c experiments/gslt2parse_foundation/native/parser_pack_abi_v1.c experiments/gslt2parse_foundation/native/parser_action_bytecode_v1.c experiments/gslt2parse_foundation/native/parser_pack_native_v1.c experiments/gslt2parse_foundation/native/parser_pack_lexical_v1.c experiments/gslt2parse_foundation/native/parser_pack_gll_v1.c experiments/gslt2parse_foundation/native/regular_span_dfa_v1.c experiments/gslt2parse_foundation/native/regular_span_nfa_v1.c $(PYTHON_SRC) src/session.c src/lang.c src/rhocalc_core.c src/rhocalc_owned.c src/rhocalc_syntax.c src/compile.c src/runtime.c src/cetta_stdlib.c native/native_modules.c src/main.c src/foreign_provider.c src/runtime_prelude.c src/runtime_session.c
 SRC += src/shared_transition.c src/run_report.c src/run_cli.c src/run_observation.c src/error_presentation.c src/run_guard.c
 SRC += src/ready_queue.c src/registered_symbols.c src/petta_translator_expansion.c src/native_journal.c src/library_hol.c src/weight_ledger.c src/ordinal_priority.c src/native_cost.c src/native_cost_graph.c src/resource_wave.c src/native_space_agenda.c
 SRC += src/library_proc.c
@@ -1198,7 +1212,7 @@ SRC += src/space_look.c src/waiting_rules.c src/rule_memory.c
 SRC += src/outside_record.c
 SRC += src/space_skeleton.c
 SRC += src/term_molecule.c src/native_open_query.c
-SRC += src/space_path_index.c
+SRC += src/space_path_index.c src/space_question.c
 SRC += src/space_match_scan.c src/space_match_reader.c
 SRC += src/space_file.c src/space_source.c src/flat_rows.c
 SRC += src/producer_reads.c
@@ -4859,7 +4873,7 @@ test-frame-identity: $(FRAME_IDENTITY_TEST_BIN)
 
 # Frame identities are spelled by the layout declared in
 # langdef/layouts/runtime_words.module.  The accessors are checked-in
-# ordinary C; regenerating them uses the bundled Cesta tool.
+# ordinary C; regenerating them uses the Cesta tool built from this tree.
 # The test compares them with an independent reading of the word.
 LAYOUT_WORDS_TEST_BIN = runtime/test_layout_words-$(BUILD_OBJ_TAG)
 
@@ -4919,28 +4933,56 @@ $(ARENA_BLOCK_GROWTH_TEST_BIN): tests/test_arena_block_growth.c src/answer_index
 test-arena-block-growth: $(ARENA_BLOCK_GROWTH_TEST_BIN)
 	@$(call cetta_exec,./$(ARENA_BLOCK_GROWTH_TEST_BIN))
 
+# Sets of integers against plain enumeration, around numbers of every size.
+INTEGER_SET_TEST_BIN = runtime/test_integer_set-$(BUILD_OBJ_TAG)
+$(INTEGER_SET_TEST_BIN): tests/test_integer_set.c src/integer_set.c src/integer_set.h src/big_integer.h src/atom.c src/binding/frame_identity.c $(BUILD_CONFIG_HEADER)
+	@mkdir -p runtime
+	$(CC) $(CPPFLAGS) -DCETTA_TEST_HOOKS=1 -DCETTA_RUNTIME_STATS_NOOP=1 $(CFLAGS) -o $@ tests/test_integer_set.c src/integer_set.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c src/name_key.c src/atom_blob.c src/term_canon.c $(LDFLAGS)
+
+.PHONY: test-integer-set
+test-delay-service: test-integer-set
+test-integer-set: $(INTEGER_SET_TEST_BIN)
+	@$(call cetta_exec,./$(INTEGER_SET_TEST_BIN))
+
+# The laws of integers with what they need.
+INTEGER_LAWS_SRC = src/integer_laws.c src/integer_formulas.c src/integer_set.c native/asp/asp_hall_v1.c
+INTEGER_LAWS_HEADERS = src/integer_laws.h src/integer_set.h native/asp/asp_hall_v1.h
+INTEGER_LAWS_TEST_BIN = runtime/test_integer_laws-$(BUILD_OBJ_TAG)
+$(INTEGER_LAWS_TEST_BIN): tests/test_integer_laws.c $(INTEGER_LAWS_SRC) $(INTEGER_LAWS_HEADERS) src/big_integer.h src/atom.c src/binding/frame_identity.c $(BUILD_CONFIG_HEADER)
+	@mkdir -p runtime
+	$(CC) $(CPPFLAGS) -DCETTA_TEST_HOOKS=1 -DCETTA_RUNTIME_STATS_NOOP=1 $(CFLAGS) -o $@ tests/test_integer_laws.c $(INTEGER_LAWS_SRC) $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c src/name_key.c src/atom_blob.c src/term_canon.c $(LDFLAGS)
+
+.PHONY: test-integer-laws
+test-delay-service: test-integer-laws
+test-integer-laws: $(INTEGER_LAWS_TEST_BIN)
+	@$(call cetta_exec,./$(INTEGER_LAWS_TEST_BIN))
+
 # The delay service against ConstraintPropagation's goal-table laws: wake
 # each waiting goal once, in suspension order; queue a goal suspended on a
 # bound variable; roll back to any mark; rebase onto compacted checkpoints.
 DELAY_SERVICE_TEST_BIN = runtime/test_delay_service-$(BUILD_OBJ_TAG)
 DELAY_SERVICE_INDEX_TEST_BIN = runtime/test_delay_service_index-$(BUILD_OBJ_TAG)
+DELAY_LAWS_TEST_BIN = runtime/test_delay_laws-$(BUILD_OBJ_TAG)
 
-$(DELAY_SERVICE_INDEX_TEST_BIN): tests/test_delay_service_index.c src/delay_service.c src/delay_service.h src/atom.c src/binding/frame_identity.c $(BUILD_CONFIG_HEADER)
+$(DELAY_SERVICE_INDEX_TEST_BIN) $(DELAY_LAWS_TEST_BIN): runtime/%-$(BUILD_OBJ_TAG): tests/%.c src/delay_service.c src/delay_service.h $(INTEGER_LAWS_SRC) $(INTEGER_LAWS_HEADERS) src/atom.c src/binding/frame_identity.c $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) -DCETTA_TEST_HOOKS=1 -DCETTA_RUNTIME_STATS_NOOP=1 $(CFLAGS) -o $@ tests/test_delay_service_index.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c src/name_key.c src/atom_blob.c src/term_canon.c $(STANDALONE_LDFLAGS)
+	$(CC) $(CPPFLAGS) -DCETTA_TEST_HOOKS=1 -DCETTA_RUNTIME_STATS_NOOP=1 $(CFLAGS) -o $@ $< $(INTEGER_LAWS_SRC) $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c src/name_key.c src/atom_blob.c src/term_canon.c $(STANDALONE_LDFLAGS)
 
 .PHONY: test-delay-service-index
 test-delay-service test-execution-semantic-ledger: test-delay-service-index
 test-delay-service-index: $(DELAY_SERVICE_INDEX_TEST_BIN)
 	@$(call cetta_exec,./$(DELAY_SERVICE_INDEX_TEST_BIN))
 
-$(DELAY_SERVICE_TEST_BIN): tests/test_delay_service.c src/delay_service.c src/delay_service.h src/atom.c src/binding/frame_identity.c $(BUILD_CONFIG_HEADER)
+DELAY_CELLS_TEST_BIN = runtime/test_delay_cells-$(BUILD_OBJ_TAG)
+$(DELAY_SERVICE_TEST_BIN) $(DELAY_CELLS_TEST_BIN): runtime/%-$(BUILD_OBJ_TAG): tests/%.c src/delay_service.c src/delay_service.h $(INTEGER_LAWS_SRC) $(INTEGER_LAWS_HEADERS) src/atom.c src/binding/frame_identity.c $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) -DCETTA_TEST_HOOKS=1 -DCETTA_RUNTIME_STATS_NOOP=1 $(CFLAGS) -o $@ tests/test_delay_service.c src/delay_service.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c src/name_key.c src/atom_blob.c src/term_canon.c $(STANDALONE_LDFLAGS)
+	$(CC) $(CPPFLAGS) -DCETTA_TEST_HOOKS=1 -DCETTA_RUNTIME_STATS_NOOP=1 $(CFLAGS) -o $@ $< src/delay_service.c $(INTEGER_LAWS_SRC) $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c src/name_key.c src/atom_blob.c src/term_canon.c $(STANDALONE_LDFLAGS)
 
 .PHONY: test-delay-service
-test-delay-service: $(DELAY_SERVICE_TEST_BIN)
+test-delay-service: $(DELAY_SERVICE_TEST_BIN) $(DELAY_CELLS_TEST_BIN) $(DELAY_LAWS_TEST_BIN)
 	@$(call cetta_exec,./$(DELAY_SERVICE_TEST_BIN))
+	@$(call cetta_exec,./$(DELAY_CELLS_TEST_BIN))
+	@$(call cetta_exec,./$(DELAY_LAWS_TEST_BIN))
 
 # Only match.c consumes the three fault switches. Keep the other objects
 # and their link order common to the control and the three falsifiers.
@@ -6312,7 +6354,7 @@ SUITE_CORRECTNESS_GATES += test-symbol-holder-census-unit
 SUITE_COMPREHENSIVE_GATES += test-symbol-holder-census
 test-symbol-holder-census: $(BIN)
 	@python3 scripts/check_symbol_lifetimes.py --clang $(LLVM_CLANG) --jobs $(CETTA_SUITE_FIXTURE_JOBS) \
-		--cppflags='$(CPPFLAGS) $(sort -I$(TCALC_REF_DIR) $(KERNEL_PRIVATE_INCLUDES) $(LEAN_TCALC_INCLUDES)) -DCETTA_PARSER_COMPILER' \
+		--cppflags='$(CPPFLAGS) $(sort -I$(TCALC_REF_DIR) -I$(CESTA_SOURCE)/src $(KERNEL_PRIVATE_INCLUDES) $(LEAN_TCALC_INCLUDES)) -DCETTA_PARSER_COMPILER' \
 		--sources $(SRC)
 test-symbol-holder-census-unit:
 	@python3 tests/test_symbol_holder_census.py $(LLVM_CLANG)
@@ -7379,7 +7421,8 @@ test-place-data: $(BIN) tests/petta/place_data.metta tests/petta/place_data.expe
 		tests/he/place_data.metta tests/he/place_data.expected \
 		tests/petta/lambda_places_v1.metta tests/petta/lambda_places_v1.expected \
 		tests/he/mam_places_v1.metta tests/he/mam_places_v1.expected \
-		tests/he/mam_places_v1.compat.expected tests/he/mam_places_v1.extended.expected
+		tests/he/mam_places_v1.compat.expected tests/he/mam_places_v1.extended.expected \
+		tests/he/weight_argument.metta tests/he/weight_argument.expected tests/he/weight_argument.extended.expected
 	@set -eu -o pipefail; \
 	for flags in "" "CETTA_PETTA_COLLECT_STRESS=1 CETTA_OEM_COLLECT_STRESS=1" \
 			"CETTA_PREPARED_PURE_REFERENCE=1 CETTA_OPEN_EQUATIONS_REFERENCE=1"; do \
@@ -7389,7 +7432,7 @@ test-place-data: $(BIN) tests/petta/place_data.metta tests/petta/place_data.expe
 		done; \
 	done; \
 	for profile in he he-compat extended he-dtt; do \
-		for sample in place_data mam_places_v1; do \
+		for sample in place_data mam_places_v1 weight_argument; do \
 			base=tests/he/$$sample; expected=$$base.expected; \
 			case "$$profile" in \
 				he-compat) [ ! -f $$base.compat.expected ] || expected=$$base.compat.expected;; \
@@ -7811,7 +7854,7 @@ $(NATIVE_CONDITIONAL_CONTEXT_TEST_OBJ): tests/test_native_conditional_context.c 
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -MF $(@:.o=.d) -Isrc -c $< -o $@
 
 $(NATIVE_CONDITIONAL_CONTEXT_TEST_BIN): $(NATIVE_CONDITIONAL_CONTEXT_TEST_OBJ) $(filter-out src/eval.%,$(FALLBACK_EVAL_TEST_LINK_OBJ)) $(BRIDGE_DEPS)
-	$(CC) $(CFLAGS) -o $@ $^ -Wl,--wrap=grounded_call,--wrap=grounded_call_with_operand_types,--wrap=cetta_library_call_native_prepared_view,--wrap=cetta_library_call_native,--wrap=cetta_invocation_materialize,--wrap=petta_semantics_lambda_arity,--wrap=match_atoms_epoch_builder_planned,--wrap=space_query_effect_for_head,--wrap=space_query_static_effect_for_head,--wrap=malloc,--wrap=calloc,--wrap=cetta_prepared_pure_program_compile_closed,--wrap=atom_graph_any_checked,--wrap=cetta_prepared_pure_program_execute_closed_expression_controlled $(LDFLAGS)
+	$(CC) $(CFLAGS) -o $@ $^ -Wl,--wrap=grounded_call,--wrap=grounded_call_with_operand_types,--wrap=cetta_library_call_native_prepared_view,--wrap=cetta_library_call_native,--wrap=cetta_invocation_materialize,--wrap=petta_semantics_lambda_arity,--wrap=match_atoms_epoch_builder_planned,--wrap=space_query_effect_for_head,--wrap=space_query_static_effect_for_head,--wrap=space_preparation_effect,--wrap=malloc,--wrap=calloc,--wrap=cetta_prepared_pure_program_compile_closed,--wrap=atom_graph_any_checked,--wrap=cetta_prepared_pure_program_execute_closed_expression_controlled $(LDFLAGS)
 
 $(HE_PRODUCER_COMPLETION_TEST_OBJ): tests/test_he_producer_completion.c src/petta_search_machine.c $(BUILD_CONFIG_HEADER)
 	@mkdir -p $(dir $@)
@@ -7959,9 +8002,9 @@ test-relational-plan-mutations: $(RELATIONAL_PLAN_TEST_BIN) $(BIN) lib/proc.mett
 	@set -eu; \
 	mutation_dir=runtime/bootstrap/relational-plan-mutations-$(BUILD_OBJ_TAG); \
 	mkdir -p "$$mutation_dir"; \
-	for kind in multiplicity range count-overflow probe-overflow probe-weight probe-parts probe-ground revision generation private-alias sharing encoding whole-variable open-order open-unbound seed dense-seed seek intersection resume restore plan-retention incidence trail-restore trail-bound; do \
+	for kind in multiplicity range count-overflow probe-overflow probe-weight probe-parts probe-ground revision generation private-alias sharing encoding whole-variable open-order open-unbound open-alike open-shown open-times open-later open-empty open-name seed dense-seed seek intersection resume restore plan-retention incidence trail-restore trail-bound; do \
 		module=plan; other=cursor; \
-		case "$$kind" in multiplicity|range|count-overflow|probe-overflow|probe-weight|probe-parts|seek|intersection|resume|restore|plan-retention|incidence|trail-restore|trail-bound) module=cursor; other=plan;; esac; \
+		case "$$kind" in multiplicity|range|count-overflow|probe-overflow|probe-weight|probe-parts|open-shown|seek|intersection|resume|restore|plan-retention|incidence|trail-restore|trail-bound) module=cursor; other=plan;; esac; \
 		python3 tests/support/mutate_relational_plan.py "src/relational_$$module.c" "$$kind" "$$mutation_dir/$$kind.c"; \
 		$(CC) $(CPPFLAGS) $(CFLAGS) -c "$$mutation_dir/$$kind.c" -o "$$mutation_dir/$$kind.o"; \
 		$(CC) $(CFLAGS) -o "$$mutation_dir/$$kind" \
@@ -7979,9 +8022,11 @@ test-relational-plan-mutations: $(RELATIONAL_PLAN_TEST_BIN) $(BIN) lib/proc.mett
 		elif [ "$$kind" = trail-restore ]; then assertion='cetta_relational_plan_count(plan, &space, &count, &expected) && count == 27u'; \
 		elif [ "$$kind" = probe-overflow ]; then assertion='cetta_relational_plan_probe(plan, &space, 2'; \
 		elif [ "$$kind" = probe-weight ]; then assertion='total == 1 && clipped == 1'; \
-		elif [ "$$kind" = probe-parts ]; then assertion='observed == (cap < 3 ? cap : 3)'; \
+		elif [ "$$kind" = probe-parts ]; then assertion='observed == (cap <'; \
 		elif [ "$$kind" = probe-ground ]; then assertion='== CETTA_NATIVE_QUERY_DECLINED'; \
 		elif [ "$$kind" = open-unbound ]; then assertion='prepared == enumerable'; \
+		elif [ "$$kind" = open-times ] || [ "$$kind" = open-alike ]; then assertion='plan->open_part_count == 3u'; \
+		elif [ "$$kind" = open-shown ]; then assertion='weights == observed'; \
 		elif [ "$$kind" = dense-seed ]; then assertion='dense_seeded == reference'; \
 		else assertion='actual == reference'; fi; \
 		$(NATIVE_MUTATION_GATE) \
@@ -9019,6 +9064,20 @@ test-shared-values: $(BIN) tests/shared_values.metta \
 SUITE_CORRECTNESS_GATES += test-program-sizes
 test-program-sizes: $(BIN) tests/support/check_program_sizes.py
 	@python3 -B tests/support/check_program_sizes.py ./$(BIN)
+
+# Counting a conjunction reads what an atom selects, and counts equal
+# remainders of facts with variables once.
+.PHONY: test-counted-joins-scaling
+SUITE_ASYMPTOTIC_GATES += test-counted-joins-scaling
+test-counted-joins-scaling: $(BIN) tests/support/check_counted_joins_scaling.py
+	@python3 -B tests/support/check_counted_joins_scaling.py ./$(BIN)
+
+# What a waiting call costs does not depend on how many others are waiting.
+.PHONY: test-waiting-calls-scaling
+SUITE_ASYMPTOTIC_GATES += test-waiting-calls-scaling
+test-waiting-calls-scaling: $(BIN) tests/support/check_waiting_calls_scaling.py \
+		tests/waiting_calls_list.metta tests/waiting_calls_second_equation.metta
+	@python3 -B tests/support/check_waiting_calls_scaling.py ./$(BIN)
 
 # Lookups grow linearly with the space in PeTTa: a head the space does not
 # hold or one atom holds, the first argument unbound or no argument at all,
@@ -32459,9 +32518,10 @@ test-petta-late-installation: $(BIN) \
 # data, and removing the last equation returns later occurrences to data.
 .PHONY: test-petta-live-reading
 test-petta-live-reading: $(BIN) tests/petta/live_reading.metta tests/petta/live_reading.expected \
-		tests/petta/live_reading_tiers.metta tests/petta/live_reading_tiers.expected
+		tests/petta/live_reading_tiers.metta tests/petta/live_reading_tiers.expected \
+		tests/petta/known_result_of_a_list.metta tests/petta/known_result_of_a_list.expected
 	@set -eu; \
-	for fixture in live_reading live_reading_tiers; do \
+	for fixture in live_reading live_reading_tiers known_result_of_a_list; do \
 	expected=$$(cat tests/petta/$$fixture.expected); \
 	for machine in 0 1; do for profile in default extended; do \
 		flags=; if [ $$profile = extended ]; then flags="--profile extended"; fi; \
@@ -33300,6 +33360,10 @@ test-native-query: $(BIN) tests/support/check_native_query.py \
 		tests/petta/native_afresh_reads.expected \
 		tests/petta/native_open_joins.metta \
 		tests/petta/native_open_joins.expected \
+		tests/petta/counted_joins.metta \
+		tests/petta/counted_joins.expected \
+		tests/petta/collected_joins.metta \
+		tests/petta/collected_joins.expected \
 		tests/petta/dense_relations_set_once.metta \
 		tests/petta/dense_relations_set_once.expected \
 		tests/petta/native_guard_kept_facts.metta \
@@ -33360,7 +33424,7 @@ test-native-query: $(BIN) tests/support/check_native_query.py \
 		done; \
 	done; \
 	echo "PASS: let bodies, nested columns, removals of atoms holding variables and matches read afresh after effects answer alike on the native and ordinary paths"
-	@for stem in native_open_joins dense_relations_set_once native_guard_kept_facts native_guard_reads native_filter native_guard_spellings $(PETTA_ENGINE_NATIVE_QUERY_STEMS) native_guard_conjunctions native_order_filters saturation_region native_count_relations relaxation_region native_filtered_match native_scalar_fold saturation_dead_rules native_grouped_counts native_listed_match; do \
+	@for stem in native_open_joins counted_joins collected_joins dense_relations_set_once native_guard_kept_facts native_guard_reads native_filter native_guard_spellings $(PETTA_ENGINE_NATIVE_QUERY_STEMS) native_guard_conjunctions native_order_filters saturation_region native_count_relations relaxation_region native_filtered_match native_scalar_fold saturation_dead_rules native_grouped_counts native_listed_match; do \
 		for route in "" CETTA_SPACE_DENSE=eager CETTA_NATIVE_QUERY_REFERENCE=1 \
 				"CETTA_SPACE_DENSE=eager CETTA_NATIVE_QUERY_REFERENCE=1"; do \
 			answers=$$(env $$route $(CETTA_BIN_INVOKE) --profile extended \
@@ -34150,6 +34214,102 @@ test-space-bits-join-scaling: $(BIN) tests/support/check_bits_join_scaling.py
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_bits_join_scaling.py ./$(BIN)
 
 SUITE_ASYMPTOTIC_GATES += test-space-bits-join-scaling
+
+# A function with many equations can change while the program runs. Each call
+# sees the equations of its moment, and a change does not prepare the others
+# again.
+.PHONY: test-changing-functions
+SUITE_CORRECTNESS_GATES += test-changing-functions
+test-changing-functions: $(BIN) tests/petta/changing_functions.metta \
+		tests/petta/changing_functions.expected \
+		tests/petta/let_in_added_equations.metta \
+		tests/petta/let_in_added_equations.expected \
+		tests/petta/workers_change_a_function.metta \
+		tests/petta/workers_change_a_function.expected \
+		tests/support/check_changing_functions_scaling.py
+	@set -eu -o pipefail; \
+	for route in "" CETTA_PREPARED_PURE_REFERENCE=1 CETTA_PETTA_SEARCH_MACHINE=1 \
+			"CETTA_GC=1 CETTA_GC_BUDGET_MB=1"; do \
+		for program in changing_functions let_in_added_equations workers_change_a_function; do \
+			env $$route $(CETTA_BIN_INVOKE) --lang petta --profile extended \
+				tests/petta/$$program.metta | \
+				diff tests/petta/$$program.expected -; \
+		done; \
+	done; \
+	echo "PASS: a call of a function that changes sees the equations of its moment"
+	@python3 -B tests/support/check_changing_functions_scaling.py ./$(BIN)
+
+# A let's pattern meets the value as both are written, and its calls run then.
+.PHONY: test-let-patterns
+SUITE_CORRECTNESS_GATES += test-let-patterns
+test-let-patterns: $(BIN) tests/petta/let_patterns.metta tests/petta/let_patterns.expected \
+		tests/support/check_let_patterns.py
+	@set -eu -o pipefail; \
+	for route in "" CETTA_PREPARED_PURE_REFERENCE=1 CETTA_OPEN_EQUATIONS_REFERENCE=1 \
+			"CETTA_OPEN_EQUATIONS_REFERENCE=1 CETTA_PREPARED_PURE_REFERENCE=1" \
+			"CETTA_GC=1 CETTA_GC_BUDGET_MB=1"; do \
+		env $$route $(CETTA_BIN_INVOKE) --lang petta --profile extended \
+			tests/petta/let_patterns.metta | \
+			diff tests/petta/let_patterns.expected -; \
+	done; \
+	echo "PASS: a let's pattern meets its value, and then its calls run"
+	@python3 -B tests/support/check_let_patterns.py ./$(BIN)
+
+# Whether two equations of a function can fit one call is found once, in
+# proportion to their size, whatever tells them apart.
+.PHONY: test-keys-of-every-kind
+SUITE_CORRECTNESS_GATES += test-keys-of-every-kind
+test-keys-of-every-kind: $(BIN) tests/petta/keys_of_every_kind.metta \
+		tests/petta/keys_of_every_kind.expected tests/he/keys_of_every_kind.metta \
+		tests/he/keys_of_every_kind.expected tests/he/keys_of_every_kind.compat.expected \
+		tests/relay/zero_keys.metta tests/support/check_keys_scaling.py
+	@set -eu -o pipefail; \
+	for route in "" CETTA_PREPARED_PURE_REFERENCE=1 CETTA_PREPARED_PURE_CODE_REFERENCE=1; do \
+		env $$route $(CETTA_BIN_INVOKE) --lang petta --profile extended \
+			tests/petta/keys_of_every_kind.metta | \
+			diff tests/petta/keys_of_every_kind.expected -; \
+		env $$route $(CETTA_BIN_INVOKE) --lang he tests/he/keys_of_every_kind.metta | \
+			python3 tests/support/compare_result_bags.py \
+				tests/he/keys_of_every_kind.expected /dev/stdin; \
+		env $$route $(CETTA_BIN_INVOKE) --lang he --profile he-compat \
+			tests/he/keys_of_every_kind.metta | \
+			python3 tests/support/compare_result_bags.py \
+				tests/he/keys_of_every_kind.compat.expected /dev/stdin; \
+		env $$route $(CETTA_BIN_INVOKE) --lang relay tests/relay/zero_keys.metta | \
+			python3 tests/support/compare_result_bags.py \
+				<(printf '%s\n' '[sea, shore]' '[sea, shore]' '[(above 3)]' '[sea, shore]') /dev/stdin; \
+	done; \
+	echo "PASS: every equation that fits a call answers it, whatever its keys are"
+	@python3 -B tests/support/check_keys_scaling.py ./$(BIN)
+
+# One more question on a line of its own does not prepare the program again.
+.PHONY: test-separate-questions-scaling
+SUITE_ASYMPTOTIC_GATES += test-separate-questions-scaling
+test-separate-questions-scaling: $(BIN) tests/support/check_separate_questions_scaling.py
+	@python3 -B tests/support/check_separate_questions_scaling.py ./$(BIN)
+
+# Which equation answers a call can depend on any part of the call. Finding it
+# costs the same however many equations the function has.
+.PHONY: test-calls-by-any-part
+SUITE_CORRECTNESS_GATES += test-calls-by-any-part
+test-calls-by-any-part: $(BIN) tests/petta/calls_by_any_part.metta \
+		tests/petta/calls_by_any_part.expected tests/he/calls_by_any_part.metta \
+		tests/he/calls_by_any_part.expected tests/support/check_calls_scaling.py
+	@set -eu -o pipefail; \
+	for route in "" CETTA_PREPARED_PURE_REFERENCE=1 CETTA_PREPARED_PURE_CODE_REFERENCE=1 \
+			"CETTA_GC=1 CETTA_GC_BUDGET_MB=1"; do \
+		env $$route $(CETTA_BIN_INVOKE) --lang petta --profile extended \
+			tests/petta/calls_by_any_part.metta | \
+			diff tests/petta/calls_by_any_part.expected -; \
+		for lane in $(HE_PROFILE_LANES); do \
+			env $$route $(CETTA_BIN_INVOKE) --lang $$lane \
+				tests/he/calls_by_any_part.metta | \
+				python3 tests/support/compare_result_bags.py \
+					tests/he/calls_by_any_part.expected /dev/stdin; \
+		done; \
+	done; \
+	echo "PASS: the equations that fit a call answer it, whichever part of it tells them apart"
+	@python3 -B tests/support/check_calls_scaling.py ./$(BIN)
 
 .PHONY: test-prepared-pure-refusal-backoff
 # A function whose program the prepared machine refuses for a reason that
@@ -35598,7 +35758,82 @@ test-loops-and-arms: $(BIN) \
 	done; \
 	echo 'PASS: loops and arms answer the same in native code, register code and the evaluator'
 
-test-absent-answers-growth: $(BIN) tests/support/check_absent_answers_growth.py \
+# An equation is as long, and nested as deep, as its author likes: a body of
+# thousands of conditions, terms or lets is read, prepared and run on every
+# route. It costs its length, and no part of it costs more, each time it runs,
+# than a part of a short body.
+.PHONY: test-long-bodies test-long-bodies-scaling
+SUITE_CORRECTNESS_GATES += test-long-bodies
+SUITE_ASYMPTOTIC_GATES += test-long-bodies-scaling
+test-long-bodies: $(BIN) \
+		tests/petta/long_bodies.metta tests/petta/long_bodies.expected \
+		tests/he/long_bodies.metta tests/he/long_bodies.expected \
+		tests/relay/long_bodies.metta tests/relay/long_bodies.expected
+	@set -eu -o pipefail; \
+	for lang in petta he relay; do \
+		for route in "" CETTA_PREPARED_PURE_REFERENCE=1 CETTA_PREPARED_PURE_NATIVE=0 \
+				CETTA_PREPARED_PURE_NATIVE=eager "CETTA_GC=1 CETTA_GC_BUDGET_MB=1"; do \
+			env $$route $(CETTA_BIN_INVOKE) --lang $$lang tests/$$lang/long_bodies.metta \
+				| diff tests/$$lang/long_bodies.expected -; \
+		done; \
+	done; \
+	echo 'PASS: a long body answers as a short one, however deep it is'
+
+test-long-bodies-scaling: $(BIN) tests/support/check_long_bodies_scaling.py \
+		tests/support/instruction_count.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_long_bodies_scaling.py ./$(BIN)
+
+# A question to a space in a loop answers as the evaluator does, whichever way it is asked,
+# and costs the same however many atoms the space has.
+.PHONY: test-questions test-questions-scaling
+SUITE_CORRECTNESS_GATES += test-questions
+SUITE_ASYMPTOTIC_GATES += test-questions-scaling
+test-questions: $(BIN) tests/support/check_questions.py \
+		tests/petta/questions.metta tests/petta/questions.expected \
+		tests/he/questions.metta tests/he/questions.expected \
+		tests/relay/questions.metta tests/relay/questions.expected
+	@set -eu -o pipefail; \
+	for lang in petta he relay; do \
+		for route in "" CETTA_PREPARED_PURE_REFERENCE=1 CETTA_PREPARED_PURE_NATIVE=0 \
+				CETTA_PREPARED_PURE_NATIVE=eager "CETTA_GC=1 CETTA_GC_BUDGET_MB=1"; do \
+			env $$route $(CETTA_BIN_INVOKE) --lang $$lang tests/$$lang/questions.metta \
+				| diff tests/$$lang/questions.expected -; \
+		done; \
+	done; \
+	echo 'PASS: a question to a space answers the same, whichever way it is asked'
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_questions.py ./$(BIN)
+
+test-questions-scaling: $(BIN) tests/support/check_questions_scaling.py \
+		tests/support/instruction_count.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_questions_scaling.py ./$(BIN)
+
+# A word on numbers gives the same in a compiled loop as the evaluator gives, whatever
+# numbers it meets there.
+.PHONY: test-number-words
+SUITE_CORRECTNESS_GATES += test-number-words
+test-number-words: $(BIN) tests/support/check_number_words.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_number_words.py ./$(BIN)
+
+# A remainder and a quotient of integers round alike wherever they are computed: as a word,
+# in a compiled loop, and as one of several answers.
+.PHONY: test-division-rounding
+SUITE_CORRECTNESS_GATES += test-division-rounding
+test-division-rounding: $(BIN) tests/division_rounding.metta \
+		tests/division_rounding.petta.expected tests/division_rounding.he.expected \
+		tests/division_rounding.he.extended.expected tests/division_rounding.relay.expected
+	@set -eu -o pipefail; \
+	for lang in petta he he.extended relay; do \
+		options="--lang $${lang%.extended}"; \
+		case $$lang in *.extended) options="$$options --profile extended";; esac; \
+		for route in "" CETTA_PREPARED_PURE_REFERENCE=1 CETTA_PREPARED_PURE_NATIVE=0 \
+				CETTA_PREPARED_PURE_NATIVE=eager; do \
+			env $$route $(CETTA_BIN_INVOKE) $$options tests/division_rounding.metta \
+				| diff tests/division_rounding.$$lang.expected -; \
+		done; \
+	done; \
+	echo 'PASS: remainders and quotients round alike wherever they are computed'
+
+test-absent-answers-growth:$(BIN) tests/support/check_absent_answers_growth.py \
 		tests/support/instruction_count.py
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_absent_answers_growth.py ./$(BIN)
 
@@ -36374,7 +36609,14 @@ test-prime-suite: test-prepared-scalar-tree
 test-prepared-scalar-tree: runtime/test_prepared_scalar_tree-$(BUILD_OBJ_TAG) $(BIN)
 	python3 tests/support/check_prepared_scalar_tree.py --native ./$< --cetta ./$(BIN)
 
-.PHONY: test-prepared-pure-native
+.PHONY: test-prepared-pure-native test-prepared-native-image
+runtime/test_prepared_native_image-$(BUILD_OBJ_TAG): tests/test_prepared_native_image.c \
+		src/prepared_pure_native.c src/prepared_pure_native.h $(TISA_HEADERS) $(TISA_NATIVE_SOURCES) | runtime
+	$(CC) $(CPPFLAGS) $(KERNEL_CFLAGS) -Isrc -UNDEBUG $(filter %.c,$^) \
+		-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free -o $@
+test-prepared-native-image: runtime/test_prepared_native_image-$(BUILD_OBJ_TAG)
+	@./$<
+test-prepared-pure-native: test-prepared-native-image
 # A prepared program over integers and truth values runs as native code
 # (src/prepared_pure_native.c) and answers what its register code answers,
 # declining where an exact result leaves a 64-bit word: random programs,
@@ -36391,21 +36633,16 @@ SUITE_CORRECTNESS_GATES += test-prepared-pure-native
 # admission laws: reference vs x86 across boundaries and aliasing shapes,
 # input-state preservation on overflow, FUND receipt + exhaustion_wins,
 # v0/CHECKED admission controls, and HOL/S-expr print/load round-trips.
-TISA_REFERENCE_TEST_DEPS = \
-		native/tcalc/tisa/tisa.h native/tcalc/tisa/tisa_ref.h native/tcalc/tisa/tisa_ref.c \
-		native/tcalc/tisa/tisa_x86.h native/tcalc/tisa/tisa_x86.c \
-		native/tcalc/tisa/tisa_print.h native/tcalc/tisa/tisa_print.c \
-		native/tcalc/tisa/text/tisa_load.h native/tcalc/tisa/text/tisa_load.c
+TISA_REFERENCE_TEST_DEPS = $(TISA_HEADERS) $(TISA_SOURCES)
 runtime/test_tisa_checked_arith-$(BUILD_OBJ_TAG): tests/test_tisa_checked_arith.c
 runtime/test_tisa_funded_loop-$(BUILD_OBJ_TAG): tests/test_tisa_funded_loop.c
+runtime/test_tisa_funded-$(BUILD_OBJ_TAG): tests/test_tisa_funded.c
 runtime/test_relay_index-$(BUILD_OBJ_TAG): tests/relay/check_index_tisa.c
 runtime/test_tisa_checked_arith-$(BUILD_OBJ_TAG) runtime/test_tisa_funded_loop-$(BUILD_OBJ_TAG) \
+runtime/test_tisa_funded-$(BUILD_OBJ_TAG) \
 runtime/test_relay_index-$(BUILD_OBJ_TAG): $(TISA_REFERENCE_TEST_DEPS) | runtime
 	$(CC) $(CPPFLAGS) $(KERNEL_CFLAGS) -UNDEBUG -DTISA_DEV_REFERENCE=1 -DTISA_REF_CHECK_TYPES=1 \
-		-Inative/tcalc/tisa -Inative/tcalc/tisa/text \
-		$(filter tests/%.c,$^) \
-		native/tcalc/tisa/tisa_ref.c native/tcalc/tisa/tisa_x86.c \
-		native/tcalc/tisa/tisa_print.c native/tcalc/tisa/text/tisa_load.c -o $@
+		$(TISA_INCLUDES) $(filter %.c,$^) -o $@
 test-tisa-checked-arith: runtime/test_tisa_checked_arith-$(BUILD_OBJ_TAG)
 	@./$<
 SUITE_CORRECTNESS_GATES += test-tisa-checked-arith
@@ -36426,6 +36663,7 @@ SUITE_CORRECTNESS_GATES += test-tisa-funded-loop test-tisa-text
 .PHONY: test-relay-index-lowering
 test-relay-index-lowering: runtime/test_relay_index-$(BUILD_OBJ_TAG) $(BIN)
 	@python3 -B tests/relay/check_index_tisa.py ./$(BIN) ./$<
+SUITE_CORRECTNESS_GATES += test-tisa-client test-tisa-cesta test-tisa-images test-tisa-programs
 
 # A closed pure call runs as register code lowered from its equations, and
 # so does each call that cannot choose inside a search with several
@@ -56161,7 +56399,7 @@ test-petta-list-carrier-support: $(PETTA_LIST_CARRIER_SUPPORT_TEST_BIN) $(BIN) t
 test-petta-search-machine: test-petta-list-carrier-support
 
 OEM_CALLABLE_GUARD_TEST_BIN = runtime/test_oem_callable_guard-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats)
-OEM_CALLABLE_GUARD_TEST_SRC = src/atom.c src/decimal_integer.c src/symbol.c src/scalar_trie.c src/binding/frame_identity.c src/name_key.c
+OEM_CALLABLE_GUARD_TEST_SRC = src/atom.c src/decimal_integer.c src/symbol.c src/scalar_trie.c src/binding/frame_identity.c src/name_key.c src/u64_index.c
 $(OEM_CALLABLE_GUARD_TEST_BIN): tests/support/test_oem_callable_guard.c src/open_equation_machine.c $(OEM_CALLABLE_GUARD_TEST_SRC) $(BUILD_CONFIG_HEADER)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -DCETTA_RUNTIME_STATS_IMPL=1 -ffunction-sections -fdata-sections -o $@ $< $(OEM_CALLABLE_GUARD_TEST_SRC) $(STANDALONE_LDFLAGS) -Wl,--gc-sections
 
@@ -57223,6 +57461,20 @@ test-relay-scopes: $(BIN) \
 	done; \
 	echo 'PASS: a let of Relay has a variable of its own, and patterns share theirs'
 
+# A function uses the equations that a word of its body gets later, and does
+# without those that are taken away.
+.PHONY: test-relay-later-equations
+SUITE_CORRECTNESS_GATES += test-relay-later-equations
+test-relay-later-equations: $(BIN) \
+		tests/relay/later_equations.metta tests/relay/later_equations.expected
+	@set -eu -o pipefail; \
+	for route in "" CETTA_RELAY_PURE=0 CETTA_PREPARED_PURE_REFERENCE=1; do \
+		env $$route $(CETTA_BIN_INVOKE) --lang relay tests/relay/later_equations.metta \
+			| sh tests/support/answers_agree.sh relay tests/relay/later_equations.metta \
+				tests/relay/later_equations.expected ./$(BIN) --lang relay; \
+	done; \
+	echo 'PASS: Relay uses equations that come later, on all routes'
+
 # The answers of a match, collected directly, by the compiled region or by the
 # general machine.
 .PHONY: test-relay-collected-matches test-collected-matches-growth test-unknowns-and-choices-growth
@@ -57250,6 +57502,18 @@ test-unknowns-and-choices-growth: $(BIN) tests/support/check_unknowns_and_choice
 relay-theories: all
 	@python3 -B tools/relay_guest_compiler.py
 	@python3 -B tools/relay_theories.py --binary ./$(BIN)
+
+.PHONY: test-relay-native-programs
+test-relay-native-programs: $(BIN)
+	@python3 -O -B tests/relay/check_native_programs.py --binary ./$(BIN)
+
+.PHONY: test-relay-let-names test-relay-kept-folds test-relay-joined-matches test-relay-calls-in-choices
+test-relay-let-names test-relay-kept-folds test-relay-joined-matches test-relay-calls-in-choices: test-relay-%: $(BIN)
+	@./$(BIN) --quiet --lang relay tests/relay/$(subst -,_,$*).metta > runtime/test-relay-$*.out 2>&1
+	@diff -u tests/relay/$(subst -,_,$*).expected runtime/test-relay-$*.out
+	@echo "PASS: relay $(subst -, ,$*)"
+
+test-relay: test-relay-native-programs test-relay-let-names test-relay-kept-folds test-relay-joined-matches test-relay-calls-in-choices
 
 test-relay-theories: all test-relay-transform-replay test-relay-guest-readers test-relay-transform-checkers
 	@python3 -B tools/relay_theories.py --binary ./$(BIN) --check
@@ -57314,6 +57578,7 @@ test-relay-theories: all test-relay-transform-replay test-relay-guest-readers te
 	@python3 -O -B tests/relay/check_lambda_guest.py --binary ./$(BIN)
 	@python3 -O -B tests/relay/check_modal_steps.py --binary ./$(BIN)
 	@python3 -O -B tests/relay/check_ordinary_programs.py --binary ./$(BIN)
+	@python3 -O -B tests/relay/check_ordinary_example.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_standing_readings.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_learner_support.py --binary ./$(BIN)
 	@python3 -B tests/relay/check_language_routes.py --binary ./$(BIN)
@@ -57627,8 +57892,18 @@ test-embedding-memory: $(EMBED_MEMORY_REFUSAL_TEST)
 EMBED_MEMORY_BUDGET_TEST = runtime/test_embedding_memory_budget-$(EMBED_TAG)
 $(EMBED_MEMORY_BUDGET_TEST): tests/support/test_embedding_memory_budget.c $(EMBED_STATIC_LIB)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -o '$@' $< $(EMBED_STATIC_LIB) $(LDFLAGS)
-.PHONY: test-embedding-memory-budget
-test-embedding-memory-budget: $(EMBED_MEMORY_BUDGET_TEST)
+EMBED_FRAME_BUDGET_TEST = runtime/test_binding_memory_budget-$(EMBED_TAG)
+$(EMBED_FRAME_BUDGET_TEST): tests/support/test_binding_memory_budget.c $(EMBED_RUNTIME_OBJ) $(BRIDGE_DEPS) tools/build_embedding_static.py
+	@set -eu; \
+	obj=$$(mktemp "runtime/.frame-budget.XXXXXX.o"); trap 'rm -f "$$obj"' EXIT; \
+	python3 tools/build_embedding_static.py --cc '$(CC)' --objcopy '$(OBJCOPY)' \
+		--internal-test-object --output "$$obj" --allocator '$(EMBED_ALLOCATOR_OBJ)' $(EMBED_RUNTIME_OBJ); \
+	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -o '$@' $< "$$obj" $(LDFLAGS)
+
+.PHONY: test-embedding-memory-budget test-binding-memory-budget
+test-binding-memory-budget: $(EMBED_FRAME_BUDGET_TEST)
+	./$(EMBED_FRAME_BUDGET_TEST)
+test-embedding-memory-budget: $(EMBED_MEMORY_BUDGET_TEST) test-binding-memory-budget
 	./$(EMBED_MEMORY_BUDGET_TEST)
 
 $(EMBED_TEST): tests/test_embedding.c $(EMBED_OBJ) $(EMBED_RUNTIME_OBJ) $(BRIDGE_DEPS)
@@ -59072,3 +59347,9 @@ include mk/gslt-petta.mk
 include mk/relay-transform-checkers.mk
 test-tcalc-measurements: $(PROOF_CHECKER_DIR)/lean.tcalc
 include mk/proof_libraries.mk
+
+# These tests use CeTTa after bootstrap. Building Cesta never needs CeTTa.
+include mk/compiled_cesta.mk
+test-cesta-metta: $(BIN)
+	+$(MAKE) -C "$(CESTA_SOURCE)" check-metta CETTA="$(abspath $(BIN))" CC="$(CESTA_BOOTSTRAP_CC)"
+endif # goals other than the two Cesta builds

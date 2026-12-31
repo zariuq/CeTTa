@@ -1,0 +1,37 @@
+(cesta-tables/1
+  (Table Regions
+    (Columns
+      (Column id Identifier)
+      (Column context Identifier)
+      (Column guard Identifier)
+      (Column fast Identifier)
+      (Column fallback Identifier)
+      (Column theorem Text)
+      (Column counter_enter Identifier)
+      (Column counter_admitted Identifier)
+      (Column counter_declined Identifier)
+      (Column counter_fallback Identifier))
+    (Key id)
+    (Unique guard)
+    (Unique fast)
+    (Rows
+      (Row eq_activation_relation
+           EqActivationCtx
+           eq_activation_relation_guard
+           eq_activation_relation_fast
+           eq_activation_relation_fallback
+           "Mettapedia.Languages.MeTTa.PeTTa.EquationActivation.relation_admissible"
+           STAT_EQ_ACT_ENTER
+           STAT_EQ_ACT_ADMITTED
+           STAT_EQ_ACT_DECLINED
+           STAT_EQ_ACT_FALLBACK)
+      (Row ground_row_fast
+           GroundRowCtx
+           ground_row_guard
+           ground_row_run_fast
+           ground_row_run_fallback
+           "Mettapedia.Languages.MeTTa.NativeQuery.ground_row_exact"
+           STAT_GROW_ENTER
+           STAT_GROW_ADMITTED
+           STAT_GROW_DECLINED
+           STAT_GROW_FALLBACK))))

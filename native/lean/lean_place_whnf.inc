@@ -341,7 +341,7 @@ static inline void place_whnf_cache_put(LeanPlaceCtx *pc, uint32_t anc,
         (e0->anc != anc || e0->drop != drop || e0->term != t))
         cv->whnf_l1[s | 1u] = *e0;
     *e0 = (PlaceWhnfEntry){anc, drop, t, val, stamp};
-    if (!cv->expanding && !k->attempts && !anc && k->wave_worker && k->count <= UINT32_MAX &&
+    if (!cv->expanding && !anc && k->wave_worker && k->count <= UINT32_MAX &&
         t < k->terms->base_nodes && val < k->terms->base_nodes &&
         drop < k->terms->base_nodes) {
         if (!cv->base_whnf)
@@ -425,7 +425,7 @@ static inline unsigned place_defeq_cache_get(const LeanPlaceCtx *pc, uint32_t an
     const PlaceConvTables *cv = st->conv;
     if (!cv) return 0u;
     uint32_t g_pos = anc ? pc->gen : st->pers_gen;
-    uint32_t g_neg = pc->gen;
+    uint32_t g_neg = pc->decl;
     uint32_t g_exp = cv->expanding ? ((UINT32_C(1) << 27) | cv->exp_gen) : g_pos;
     uint32_t s = place_hash4(anc, drop, ca, cb) & (PLACE_DEFEQ_MASK & ~1u);
     for (unsigned w = 0; w < 2u; ++w) {
@@ -462,7 +462,7 @@ static inline void place_defeq_cache_put(LeanPlaceCtx *pc, uint32_t anc,
      * globally, while negative results must stay scoped to this expansion epoch
      * so cycle cutoffs never leak out. */
     uint32_t g = (!eq && cv->expanding) ? ((UINT32_C(1) << 27) | cv->exp_gen)
-               : (eq && !anc) ? st->pers_gen : pc->gen;
+               : !eq ? pc->decl : !anc ? st->pers_gen : pc->gen;
     uint32_t stamp = (g << 3) | ((eq && k->hidden) ? 4u : 0u) | (eq ? 1u : 2u);
     uint32_t s = place_hash4(anc, drop, ca, cb) & (PLACE_DEFEQ_MASK & ~1u);
     PlaceDefEqEntry *e0 = &cv->defeq_l1[s];
@@ -470,10 +470,10 @@ static inline void place_defeq_cache_put(LeanPlaceCtx *pc, uint32_t anc,
     unsigned e0_res = e0->stamp & 3u;
     uint32_t e0_g = e0->stamp >> 3;
     bool e0_live = (e0_res == 1u && e0_g == (e0->anc ? pc->gen : st->pers_gen)) ||
-                   (e0_res == 2u && e0_g == pc->gen);
+                   (e0_res == 2u && e0_g == pc->decl);
     if (e0_live && (e0->a != ca || e0->b != cb || e0->anc != anc || e0->drop != drop)) {
-        if ((e1->stamp & 3u) == 2u && (e1->stamp >> 3) == pc->gen)
-            place_neg_ov_put(cv, pc->gen, e1->anc, e1->drop, e1->a, e1->b);
+        if ((e1->stamp & 3u) == 2u && (e1->stamp >> 3) == pc->decl)
+            place_neg_ov_put(cv, pc->decl, e1->anc, e1->drop, e1->a, e1->b);
         *e1 = *e0;
     }
     *e0 = (PlaceDefEqEntry){anc, drop, ca, cb, stamp};
@@ -800,7 +800,8 @@ static inline bool pl_red_whnf_cache_put(PlRedCtx ctx, LeanTerm src, LeanTerm va
 #define RED_DELTA(c, a)                 place_unfold_once((c).pc, (a))
 #define RED_BETA(c, a)                  lean_beta((c).k, (a))
 #define RED_WHNF_CACHED(c, t)           pl_red_whnf_cached((c), (t))
-#define RED_PROJ_DELAYED_OK(c, obj, u)  ((u) && tag((c).k, (obj)) != L_CONST && !pl_red_whnf_cached((c), (obj)))
+/* Reading one field never needs the whole record. */
+#define RED_PROJ_DELAYED_OK(c, obj, u)  ((void)(u), tag((c).k, (obj)) != L_CONST && !pl_red_whnf_cached((c), (obj)))
 #define RED_DELAYED(c, a, full)         lean_suspended_head_ex((c).k, (a), (full), false)
 #define RED_PROJ_LITERAL(c, a, p)       pl_red_proj_literal((c), (a), (p))
 #define RED_PROJ_CONG(c, a, p)          pl_red_proj_cong((c), (a), (p))
@@ -843,7 +844,7 @@ static LeanTerm place_head_step_ex(LeanPlaceCtx *pc, uint32_t depth, LeanTerm a,
         if (((e->stamp >> 1) & 3u) != mode) continue;
         uint32_t eg = e->stamp >> 3;
         if (e->val == a) {
-            if (eg == pc->gen || (cv->expanding && eg == g_exp)) return 0;
+            if (eg == pc->decl || (cv->expanding && eg == g_exp)) return 0;
         } else if ((eg == g_pos || eg == g_exp) && (!(e->stamp & 1u) || k->hidden)) {
             return e->val;
         }
@@ -857,23 +858,24 @@ static LeanTerm place_head_step_ex(LeanPlaceCtx *pc, uint32_t depth, LeanTerm a,
             be->min_count <= k->count && (!(be->stamp & 1u) || k->hidden))
             return be->val;
     }
+    uint64_t trunc0 = k->attempt_truncations;
     LeanTerm out = place_head_step_uncached(pc, depth, a, unfold, forcing, force, recent);
     if (!k->status && !pc->ln_bailed && (!force || !*force)) {
         LeanTerm store_val = (out && out != a) ? out : a;
-        if (store_val != a || !k->attempts) {
+        if (store_val != a || !k->attempts || k->attempt_truncations == trunc0) {
             uint32_t g = cv->expanding ? ((UINT32_C(1) << 27) | cv->exp_gen)
-                       : (store_val != a && !anc) ? pc->st->pers_gen : pc->gen;
+                       : store_val == a ? pc->decl : !anc ? pc->st->pers_gen : pc->gen;
             uint32_t stamp = (g << 3) | (mode << 1) | ((store_val != a && k->hidden) ? 1u : 0u);
             PlaceHeadEntry *e0 = &cv->head_l1[s];
             uint32_t e0_g = e0->stamp >> 3;
-            bool e0_live = (e0->val == e0->term) ? (e0_g == pc->gen)
+            bool e0_live = (e0->val == e0->term) ? (e0_g == pc->decl)
                                                  : (e0_g == (e0->anc ? pc->gen : pc->st->pers_gen));
             if (e0_live && (e0->term != a || e0->anc != anc || e0->drop != drop ||
                             ((e0->stamp >> 1) & 3u) != mode))
                 cv->head_l1[s | 1u] = *e0;
             *e0 = (PlaceHeadEntry){anc, drop, a, store_val, stamp};
         }
-        if (!cv->expanding && !k->attempts && store_val != a && !anc && k->wave_worker &&
+        if (!cv->expanding && store_val != a && !anc && k->wave_worker &&
             k->count <= UINT32_MAX && a < k->terms->base_nodes &&
             store_val < k->terms->base_nodes && drop < k->terms->base_nodes &&
             pc->st->base_gen < (UINT32_C(1) << 27)) {
@@ -1280,13 +1282,14 @@ static bool pl_unit_check(PlConvCtx ctx, LeanTerm a, LeanTerm b, LeanTerm ta) {
             uint32_t eg = ue->stamp >> 3;
             if (res == 1u && eg == ug_pos && (!((ue->stamp >> 2) & 1u) || k->hidden))
                 cached_unit = 1u;
-            else if (res == 2u && eg == pc->gen)
+            else if (res == 2u && eg == pc->decl)
                 cached_unit = 2u;
         }
     }
     if (cached_unit == 2u) return false;
     bool is_unit = (cached_unit == 1u);
     if (!is_unit) {
+        uint64_t trunc0 = k->attempt_truncations;
         if (pc->ln_mode) {
             if (depth && place_is_closed(k, ta)) {
                 LeanPlaceCtx tmp = {0};
@@ -1295,6 +1298,7 @@ static bool pl_unit_check(PlConvCtx ctx, LeanTerm a, LeanTerm b, LeanTerm ta) {
                 tmp.frames = tmp.local_frames;
                 tmp.cap = (uint32_t)(sizeof(tmp.local_frames) / sizeof(tmp.local_frames[0]));
                 tmp.gen = pc->gen;
+                tmp.decl = pc->decl;
                 tmp.ln_mode = true;
                 tmp.ln_open_nodes = pc->ln_open_nodes;
                 if (place_push_ln(&tmp, 0u, ta, 0) && place_push_ln(&tmp, 1u, ta, 0))
@@ -1317,6 +1321,7 @@ static bool pl_unit_check(PlConvCtx ctx, LeanTerm a, LeanTerm b, LeanTerm ta) {
                 tmp.frames = tmp.local_frames;
                 tmp.cap = (uint32_t)(sizeof(tmp.local_frames) / sizeof(tmp.local_frames[0]));
                 tmp.gen = pc->gen;
+                tmp.decl = pc->decl;
                 if (place_push(&tmp, 0u, ta, 0) && place_push(&tmp, 1u, ta1, 0))
                     is_unit = place_defeq(&tmp, 2u, var(k, 1u), var(k, 0u));
                 if (tmp.frames != tmp.local_frames) free(tmp.frames);
@@ -1326,8 +1331,9 @@ static bool pl_unit_check(PlConvCtx ctx, LeanTerm a, LeanTerm b, LeanTerm ta) {
                 is_unit = place_defeq(pc, depth + 2u, var(k, 1u), var(k, 0u));
             }
         }
-        if (!k->status && !pc->ln_bailed && !cv->expanding) {
-            uint32_t g = (is_unit && !uanc) ? pc->st->pers_gen : pc->gen;
+        if (!k->status && !pc->ln_bailed && !cv->expanding &&
+            (is_unit || !k->attempts || k->attempt_truncations == trunc0)) {
+            uint32_t g = !is_unit ? pc->decl : !uanc ? pc->st->pers_gen : pc->gen;
             uint32_t stamp = (g << 3) | ((is_unit && k->hidden) ? 4u : 0u) | (is_unit ? 1u : 2u);
             cv->unit_l1[uslot] = (PlaceUnitEntry){uanc, udrop, ta, stamp};
         }
@@ -1367,6 +1373,8 @@ static inline bool pl_proj_abbrev_hit(PlConvCtx ctx, LeanTerm a, LeanTerm b, con
 #define CONV_SINGLE_VALUED_LOCAL(c, h, ex) pl_single_valued_local((c), (h), (ex))
 #define CONV_IS_UNIT_SELF(c, a, b, t) pl_is_unit_self((c), (a), (b), (t))
 #define CONV_COMPARE(c, a, b)         place_defeq((c).pc, (c).depth, (a), (b))
+#define CONV_RECORD_MISMATCH(c, a, b) ((void)(c), (void)(a), (void)(b), false)
+#define CONV_NEED_BLOCKED(c)          ((void)(c), false)
 #define CONV_REFL(c, a)               ((void)(c), (void)(a), true)
 #define CONV_SYMM(c, r)               ((void)(c), (r))
 #define CONV_TRANS_STEP(c, s, r)      ((void)(c), (void)(s), (r))
@@ -1419,9 +1427,25 @@ static inline bool pl_proj_abbrev_hit(PlConvCtx ctx, LeanTerm a, LeanTerm b, con
 
 #include "lean_conv_core.inc"
 
+typedef struct {
+    LeanPlaceCtx *pc;
+    uint32_t depth;
+    LeanTerm a, b;
+    bool out;
+} PlaceDefeqHop;
+
+static void place_defeq_hop_run(void *ctx) {
+    PlaceDefeqHop *h = (PlaceDefeqHop *)ctx;
+    h->out = place_defeq(h->pc, h->depth, h->a, h->b);
+}
+
 static bool place_defeq(LeanPlaceCtx *pc, uint32_t depth, LeanTerm a, LeanTerm b) {
     LeanKernel *k = pc->k;
     if (!a || !b || pc->ln_bailed || !lean_tick(k)) return false;
+    if (lean_stack_low(k)) {
+        PlaceDefeqHop hop = {pc, depth, a, b, false};
+        return lean_stack_hop(k, place_defeq_hop_run, &hop) && hop.out;
+    }
     if (a == b) return true;
     if (!place_conv_ensure(k, pc->st)) return false;
     PlaceConvTables *cv = pc->st->conv;
@@ -1436,24 +1460,26 @@ static bool place_defeq(LeanPlaceCtx *pc, uint32_t depth, LeanTerm a, LeanTerm b
     }
     uint32_t uslot = place_hash4(anc, drop, ca, cb) & PLACE_UNFIN_MASK;
     PlaceUnfinEntry *ue = &cv->unfin_l1[uslot];
-    uint64_t spent = (ue->gen == pc->gen && ue->anc == anc && ue->drop == drop &&
+    uint64_t spent = (ue->gen == pc->decl && ue->anc == anc && ue->drop == drop &&
                       ue->a == ca && ue->b == cb) ? ue->spent : 0u;
     uint64_t start = k->work;
     if (spent && !k->attempts && !depth &&
         (lean_factor_candidate(k, a) || lean_factor_candidate(k, b)) &&
         lean_factor_conflict(k, a, b))
         return false;
-    if (k->attempts && 2u * spent > k->remaining) {
+    if (k->attempts && spent > k->remaining / 2u) {
         lean_give_up(k, LEAN_SPENT, "work");
         return false;
     }
+    uint64_t trunc0 = k->attempt_truncations;
     PlConvCtx ctx = {k, pc, depth};
     bool eq = pl_search_loop(ctx, a, b, NULL);
     if (!k->status && !pc->ln_bailed) {
-        place_defeq_cache_put(pc, anc, drop, ca, cb, eq);
+        if (eq || !k->attempts || k->attempt_truncations == trunc0)
+            place_defeq_cache_put(pc, anc, drop, ca, cb, eq);
     } else if (k->limit == LEAN_SPENT && k->work - start > spent &&
                k->work - start < UINT32_MAX) {
-        *ue = (PlaceUnfinEntry){anc, drop, ca, cb, pc->gen, (uint32_t)(k->work - start)};
+        *ue = (PlaceUnfinEntry){anc, drop, ca, cb, pc->decl, (uint32_t)(k->work - start)};
     }
     return eq;
 }

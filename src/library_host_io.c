@@ -28,6 +28,15 @@
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__has_include)
+#if __has_include(<sys/single_threaded.h>)
+#include <sys/single_threaded.h>
+#define CETTA_HOST_SINGLE_THREAD (__libc_single_threaded != 0)
+#endif
+#endif
+#ifndef CETTA_HOST_SINGLE_THREAD
+#define CETTA_HOST_SINGLE_THREAD false
+#endif
 
 typedef enum { HOST_STREAM, HOST_LISTENER, HOST_TERMINAL, HOST_STDIO, HOST_WATCH } HostFdKind;
 typedef struct {
@@ -204,21 +213,37 @@ static Atom *listen_local(CettaLibraryContext *ctx, Arena *a, const char *path, 
     }
     return own_fd(ctx, a, f);
 }
+static Atom *local_stream(CettaLibraryContext *ctx, Arena *a, int fd, bool accepted) {
+    struct ucred peer; socklen_t bytes = sizeof(peer);
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &bytes)) { int code = errno; close(fd); return failure(a, "peer", code); }
+    HostFd *f = calloc(1, sizeof(*f));
+    if (!f) { close(fd); return failure(a, accepted ? "accept" : "connect", ENOMEM); }
+    f->fd = fd; f->kind = HOST_STREAM;
+    Atom *owner = own_fd(ctx, a, f);
+    if (owner->kind != ATOM_EXPR || !atom_is_symbol(owner->expr.elems[0], "NativeHandle")) return owner;
+    Atom *identity = term(a, "HostPeer", (Atom *[]){atom_int(a, peer.pid), atom_int(a, peer.uid), atom_int(a, peer.gid)}, 3u);
+    return term(a, accepted ? "HostAccepted" : "HostConnected", (Atom *[]){owner, identity}, 2u);
+}
 static Atom *accept_local(CettaLibraryContext *ctx, Arena *a, HostFd *listener) {
     if (listener->kind != HOST_LISTENER) return failure(a, "accept", EINVAL);
     int fd = accept4(listener->fd, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
     if (fd < 0) return errno == EAGAIN || errno == EWOULDBLOCK ? atom_symbol(a, "HostPending") : failure(a, "accept", errno);
     fd = owned_descriptor(fd);
     if (fd < 0) return failure(a, "accept", errno);
-    struct ucred peer; socklen_t bytes = sizeof(peer);
-    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &bytes)) { int code = errno; close(fd); return failure(a, "peer", code); }
-    HostFd *f = calloc(1, sizeof(*f));
-    if (!f) { close(fd); return failure(a, "accept", ENOMEM); }
-    f->fd = fd; f->kind = HOST_STREAM;
-    Atom *owner = own_fd(ctx, a, f);
-    if (owner->kind != ATOM_EXPR || !atom_is_symbol(owner->expr.elems[0], "NativeHandle")) return owner;
-    Atom *identity = term(a, "HostPeer", (Atom *[]){atom_int(a, peer.pid), atom_int(a, peer.uid), atom_int(a, peer.gid)}, 3u);
-    return term(a, "HostAccepted", (Atom *[]){owner, identity}, 2u);
+    return local_stream(ctx, a, fd, true);
+}
+static Atom *connect_local(CettaLibraryContext *ctx, Arena *a, const char *path) {
+    struct sockaddr_un address = {.sun_family = AF_UNIX};
+    if (!path || path[0] != '/' || strlen(path) >= sizeof(address.sun_path)) return failure(a, "connect", EINVAL);
+    int fd = owned_descriptor(socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
+    if (fd < 0) return failure(a, "connect", errno);
+    strcpy(address.sun_path, path);
+    if (connect(fd, (struct sockaddr *)&address, sizeof(address))) {
+        int code = errno;
+        close(fd);
+        return failure(a, "connect", code);
+    }
+    return local_stream(ctx, a, fd, false);
 }
 static Atom *terminal_open(CettaLibraryContext *ctx, Arena *a, const char *path) {
     if (!path) return failure(a, "terminal-open", EINVAL);
@@ -266,6 +291,7 @@ static Atom *open_signals(CettaLibraryContext *ctx, Arena *a) {
     if (!owner) return failure(a, "signals-open", ENOMEM);
     pthread_mutex_lock(&terminal_lock);
     if (signals_owned) { pthread_mutex_unlock(&terminal_lock); free(owner); return failure(a, "signals-open", EBUSY); }
+    requested_signal = 0;
     struct sigaction action = {0}; action.sa_handler = requested; sigemptyset(&action.sa_mask);
     size_t installed = 0;
     for (; installed < 3u; ++installed) if (sigaction(watched_signals[installed], &action, &owner->previous[installed])) break;
@@ -274,7 +300,7 @@ static Atom *open_signals(CettaLibraryContext *ctx, Arena *a) {
         while (installed) { --installed; (void)sigaction(watched_signals[installed], &owner->previous[installed], NULL); }
         pthread_mutex_unlock(&terminal_lock); free(owner); return failure(a, "signals-open", code);
     }
-    signals_owned = true; requested_signal = 0;
+    signals_owned = true;
     pthread_mutex_unlock(&terminal_lock);
     uint64_t id;
     if (!cetta_native_handle_alloc(ctx, signals_kind, owner, release_signals, &id)) {
@@ -508,6 +534,29 @@ static Atom *buffer_line(Arena *a, HostBuffer *b) {
     return answer;
 }
 
+/* With one thread, the stop signal must reach this waiter. Block it before
+ * checking the flag and restore the old mask atomically in ppoll. Otherwise
+ * a stop in the interval before entering the kernel can go unheard. */
+static int wait_for_fd_or_signal(struct pollfd *fds, size_t count, int timeout) {
+    sigset_t stop, previous;
+    sigemptyset(&stop);
+    for (size_t i = 0; i < 3u; ++i) sigaddset(&stop, watched_signals[i]);
+    int error = pthread_sigmask(SIG_BLOCK, &stop, &previous);
+    if (error) return error;
+    if (!eval_native_interrupted()) {
+        /* A stop may have landed just before the mask. Still report
+         * descriptors that are ready for a caller draining its replies. */
+        if (requested_signal) timeout = 0;
+        struct timespec limit = {timeout / 1000, (timeout % 1000) * 1000000L};
+        CettaOutsideWait wait = cetta_outside_wait_begin();
+        int ready = ppoll(fds, (nfds_t)count, &limit, &previous);
+        if (ready < 0 && errno != EINTR) error = errno;
+        cetta_outside_wait_end(&wait);
+    }
+    int restored = pthread_sigmask(SIG_SETMASK, &previous, NULL);
+    return error ? error : restored;
+}
+
 static Atom *wait_ready(CettaLibraryContext *ctx, Arena *a, Atom *requests, int timeout) {
     if (!requests || requests->kind != ATOM_EXPR || requests->expr.len > 65536u)
         return failure(a, "wait", EINVAL);
@@ -516,7 +565,7 @@ static Atom *wait_ready(CettaLibraryContext *ctx, Arena *a, Atom *requests, int 
     CettaNativeHandleUse *uses = calloc(count ? count : 1u, sizeof(*uses));
     Atom **ready = malloc((count ? count : 1u) * sizeof(*ready));
     if (!fds || !uses || !ready) { free(fds); free(uses); free(ready); return failure(a, "wait", ENOMEM); }
-    int code = 0; bool resized_now = false;
+    int code = 0; bool resized_now = false, watching_size = false;
     for (size_t i = 0; i < count; ++i) {
         Atom *pair = requests->expr.elems[i];
         const char *interest = pair && pair->kind == ATOM_EXPR && pair->expr.len == 2u ? text(pair->expr.elems[1]) : NULL;
@@ -525,12 +574,18 @@ static Atom *wait_ready(CettaLibraryContext *ctx, Arena *a, Atom *requests, int 
         fds[i].fd = f->fd;
         fds[i].events = !strcmp(interest, "read") ? POLLIN : !strcmp(interest, "write") ? POLLOUT : 0;
         if (!strcmp(interest, "resize")) {
+            watching_size = true;
             struct winsize size;
             if (f->kind != HOST_TERMINAL || ioctl(f->fd, TIOCGWINSZ, &size)) { code = ENOTTY; break; }
             if (terminal_resized(f, &size)) resized_now = true;
         }
     }
-    if (!code) {
+    /* A resize, a signal handled by another thread or cooperative host
+     * cancellation still needs periodic observation. */
+    if (!code && timeout > 100 && !watching_size && CETTA_HOST_SINGLE_THREAD &&
+        signals_owned && !requested_signal && !eval_native_needs_poll()) {
+        code = wait_for_fd_or_signal(fds, count, timeout);
+    } else if (!code) {
         struct timespec start; clock_gettime(CLOCK_MONOTONIC, &start);
         int remaining = resized_now ? 0 : timeout;
         for (;;) {
@@ -846,6 +901,7 @@ bool cetta_host_io_call(CettaLibraryContext *ctx, Arena *a, Atom *head, Atom **a
     }
     else if ((!strcmp(operation, "listen") || !strcmp(operation, "listen-recover")) && nargs == 3u &&
         number(args[2], 1, 65536, &value)) answer = listen_local(ctx, a, text(args[1]), (int)value, !strcmp(operation, "listen-recover"));
+    else if (!strcmp(operation, "connect") && nargs == 2u) answer = connect_local(ctx, a, text(args[1]));
     else if (!strcmp(operation, "terminal-open") && nargs == 2u) answer = terminal_open(ctx, a, text(args[1]));
     else if (!strcmp(operation, "watch") && nargs == 2u) answer = watch_directory(ctx, a, text(args[1]));
     else if (!strcmp(operation, "stdio") && nargs == 2u && number(args[1], 0, 2, &value)) {

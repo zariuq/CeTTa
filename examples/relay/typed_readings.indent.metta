@@ -26,7 +26,7 @@ def report($value):
     audit($value)
 
 report(calibrate(8))
-# The caller has a contract, but calibrate has no declared result yet.
+# report expects Nat. The result type of calibrate is still unknown.
 bind!(&job, work:live(
     let* $_ = add-atom(&self, started),
          $known = calibrate(8),

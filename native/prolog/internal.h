@@ -157,15 +157,14 @@ typedef struct {
     char var_prefix;        /* zero for the usual variable syntax */
     bool natural_rationals; /* 1/3 is a fraction */
 } PlSyntax;
-/* How numbers are written for people. GROUPING has a byte for the size of
- * each group of digits, from the right. The last size holds for the rest of
- * the digits as well, unless PL_UNGROUPED follows it. */
+/* How numbers are written for people. GROUPING has the size of each group of digits, from the
+ * right, as a number with a comma behind it. The last size holds for the rest of the digits as
+ * well, unless a dash follows it. */
 typedef struct PlLocale {
     struct PlLocale *next;
     Name alias, point, separator, grouping;
     uint64_t number; /* of its handle, for one without an alias */
 } PlLocale;
-enum { PL_UNGROUPED = 127 };
 /* The types of blobs, in the standard order of terms. */
 typedef enum {
     PL_CLAUSE_BLOB, PL_RECORD_BLOB, PL_VIEW_BLOB, PL_THREAD_BLOB, PL_LOCALE_BLOB, PL_TRIE_BLOB,
@@ -283,6 +282,10 @@ typedef enum {
     SCOPE_FAIL,
     SCOPE_SUCCEED,
     UNFREEZE,
+    /* What the laws of the delay service have found out takes effect. */
+    SETTLE,
+    /* What a variable has become is announced to those who know something about it. */
+    ANNOUNCE,
     /* Signals that had to wait are looked at from here on: behind what was done
      * for another one, and at the end of sig_atomic/1. */
     LOOK_AGAIN,
@@ -342,6 +345,9 @@ typedef struct {
     Link *first, *last;
     size_t count;
 } Chain;
+/* The upper half of a key names the argument. This bit says that the key is that of its form,
+ * several levels deep. */
+#define PL_DEEP_KEY (UINT64_C(1) << 63)
 typedef struct PlBucket {
     uint64_t key;
     Chain rows;
@@ -567,7 +573,8 @@ typedef struct ClauseStore {
     bool read;
 } ClauseStore;
 typedef struct {
-    uint32_t events, count;
+    uint64_t events;
+    size_t count;
 } WakeMark;
 /* What one of the atoms below belongs to. FIRST is the slot in which it was
  * suspended, at EVENT. With VARS it waits for them for good, in every state
@@ -576,7 +583,9 @@ typedef struct {
  * it alone. */
 typedef struct {
     size_t first;
-    uint32_t event, count;
+    uint64_t event;
+    uint32_t count;
+    bool knows; /* it hears of all that becomes known, and not only of values */
     VarId *vars;
 } PlWait;
 typedef struct {
@@ -758,6 +767,11 @@ struct PlGoal {
             uint64_t id;
             bool active;
         } query;
+        /* What the VARIABLE has become is announced after other goals. The laws
+         * about it stay until then, since this goal has their UNKNOWNS. */
+        struct {
+            Atom *variable, *unknowns;
+        } announced;
         struct PlInvocation *invocation;
         /* A saved choice also delimits the successful table reads made
          * on this branch. Their identities belong to the producer. */
@@ -854,8 +868,9 @@ typedef struct {
     size_t retained[PL_STACK_AREAS];
     unsigned active;
 } PlStackPolicy;
-#define PL_MAX_ARITY 65535u
-#define PL_SWI_PROCEDURE_ARITY 1024u
+/* A term, a call or a predicate has as many arguments as there is memory for. The number is
+ * kept in 32 bits, and the clause index needs one of them. A term that wide has 16 gigabytes. */
+#define PL_MAX_ARITY 0x7fffffffu
 typedef struct PlConversion {
     int from, to;
     struct PlConversion *next;
@@ -1575,13 +1590,24 @@ void pl_visit_slots(Pl *, Term *, void (*)(void *, uint32_t), void *);
 Term *pl_list(Pl *, Term *const *, size_t);
 bool pl_fault(Pl *, Term *);
 bool pl_error(Pl *, const char *, const char *, Term *);
-/* A term can be wider than a call. Predicate indicators used just to
- * describe a term do not turn it into executable code. */
-static inline bool pl_procedure_arity(Pl *p, uint64_t arity) {
-    if (pl_swi(p))
-        return arity <= PL_SWI_PROCEDURE_ARITY ||
-               pl_error(p, "representation_error", "max_procedure_arity", NULL);
-    return arity <= PL_MAX_ARITY || pl_error(p, "representation_error", "max_arity", NULL);
+static inline bool pl_too_wide(Pl *p) {
+    return pl_error(p, "resource_error", "memory", NULL);
+}
+/* The next argument of PRED from I on that belongs to a module, or the arity. The last bit of the
+ * set stands for all arguments from there on, and USES tells which. */
+static inline unsigned pl_next_meta_argument(const Pred *pred, unsigned i) {
+    for (; i < 63; ++i) {
+        uint64_t rest = pred->meta_arguments >> i;
+        if (!rest)
+            return pred->arity;
+        if (rest & 1)
+            return i;
+    }
+    if (!(pred->meta_arguments >> 63))
+        return pred->arity;
+    while (i < pred->arity && !strchr("0123456789:^/", pred->uses[i]))
+        ++i;
+    return i;
 }
 bool pl_permission(Pl *, Name, Name, Term *);
 bool pl_permission_term(Pl *, Term *, Name, Term *);
@@ -1852,6 +1878,7 @@ bool pl_is_mutex(const Atom *);
 bool pl_is_library_handle(const Atom *);
 void pl_collect_mutexes(Pl *);
 void pl_free_mutexes(Pl *);
+void pl_free_counters(Pl *);
 void pl_unlock_all(Pl *);
 bool pl_mutex_step(Pl *, Goal *, int64_t *);
 struct PlOutput;
@@ -1873,6 +1900,9 @@ void pl_drop_io_wait(Pl *);
 void pl_reset_delays(Pl *, WakeMark);
 void pl_wake(Pl *);
 bool pl_unfreeze(Pl *, Goal *);
+bool pl_settle_integers(Pl *, Goal *);
+bool pl_announce(Pl *, Goal *);
+bool pl_delays_idle(const Pl *);
 bool pl_flag_overflow(Pl *, Term *);
 void pl_retire(Pl *, Clause *, uint64_t);
 /* Removed clauses are freed once they are as many as those that are left, or
@@ -2027,6 +2057,7 @@ bool pl_between(Pl *, const PlCall *);
 bool pl_plus(Pl *, const PlCall *);
 bool pl_succ(Pl *, const PlCall *);
 bool pl_flag(Pl *, const PlCall *);
+bool pl_is_flag_true(Pl *, const char *); /* a flag of the program or a library */
 bool pl_flag_keys(Pl *, const PlCall *);
 bool pl_transaction_updates(Pl *, const PlCall *);
 bool pl_remove_flag(Pl *, const PlCall *);
@@ -2380,6 +2411,12 @@ bool pl_table(Pl *, const PlCall *);
 bool pl_table_list(Pl *, const PlCall *);
 bool pl_cut_unfinished(Pl *, const PlCall *);
 bool pl_change_waits(Pl *, const PlCall *);
+bool pl_ask_set(Pl *, const PlCall *);
+bool pl_ask_known(Pl *, const PlCall *);
+bool pl_ask_verdict(Pl *, const PlCall *);
+bool pl_ask_degree(Pl *, const PlCall *);
+bool pl_ask_selected(Pl *, const PlCall *);
+bool pl_ask_queued(Pl *, const PlCall *);
 bool pl_collect_tables(Pl *, const PlCall *);
 bool pl_table_inputs(Pl *, const PlCall *);
 bool pl_table_readers(Pl *, const PlCall *);

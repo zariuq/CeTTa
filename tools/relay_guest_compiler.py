@@ -43,7 +43,9 @@ def equations():
             if isinstance(f, tuple):
                 arg = f[1][-1]
                 if f[1][0] == "import!" and isinstance(arg, str) and arg.endswith('.metta"'):
-                    visit(arg[1:-1])
+                    # An import names a file beside the importing one.
+                    target = (LIB / path).parent / arg[1:-1]
+                    visit(target.resolve().relative_to(LIB).as_posix())
             elif f and f[0] == "=" and isinstance(f[1], list) and f[1]:
                 heads[f[1][0]].append((path, f))
 

@@ -18,9 +18,11 @@
 ; Reuse the compiled text and the exported request. Each observation
 ; starts the machine with a new Space and includes reading both documents.
 (= (repeat-reading $image $job $n)
-   (if (== $n 0) Checked
-     (if (verify (guest:readings $image $job 600000))
-       (repeat-reading $image $job (- $n 1)) (Mismatch $n))))
+   (let $one (guest:readings $image $job 600000)
+     (if (verify $one)
+       (if (== $n 1) (Checked (index-atom $one 2))
+         (repeat-reading $image $job (- $n 1)))
+       (Mismatch $n))))
 
 (= (measure $n)
    (let* (($text (document:text &source))

@@ -4,15 +4,17 @@
 #   make cetta-lean               Lean's kernel, with its proofs for Metamath Zero
 #   make cetta-proofs             the kernels of Lean, MM0, HOL Light, Megalodon and Dedukti
 #   make test-proof-programs      the same answers as cetta on right and wrong files
+#   make lean-frontend            Lean's own front end with our kernel, for ordinary Lean files
 #
 # If a kernel comes to need another file, the link fails until the file stands here.
 LEAN_PROGRAM_SRC = native/proof_main.c $(filter-out native/lean/lean_cetta_module.c,$(filter native/lean/%,$(SRC))) \
 	$(patsubst %,native/mm0/mm0_%.c,base holes mmb spec writer) \
-	$(patsubst %,native/tcalc/tcalc_%.c,actions binder collection context core.export derivation digits enumeration \
-		formation memory numbers pool prove scoped) \
+	$(patsubst %,native/tcalc/tcalc_%.c,actions binder collection conclusions context core.export derivation digits enumeration \
+		formation memory numbers pool prove reflection scoped) \
 	native/decimal_value_v1.c native/json_direct_v1.c native/rule_module/rc_hole_ledger.c \
 	$(patsubst %,src/%.c,atom binding/frame_identity deep_call native_sha256 scalar_trie string_ops symbol u64_index)
-PROOF_PROGRAM_SRC = $(LEAN_PROGRAM_SRC) native/mm0/mm0_cetta_module.c native/mm0/mm0_semantic.c src/seal.c \
+PROOF_PROGRAM_SRC = $(LEAN_PROGRAM_SRC) native/mm0/mm0_cetta_module.c native/mm0/mm0_semantic.c \
+	src/seal.c src/shared_transition.c \
 	$(patsubst %,native/dedukti/dk_%.c,check cli keep read rules) \
 	$(patsubst %,native/hol_light/hol_%.c,api cli core env export gc print qdag stream) \
 	$(patsubst %,native/megalodon/mg_%.c,aby aby_instance cli conv elab front hash library ops pfg profiles proof \
@@ -23,8 +25,28 @@ cetta-proofs: $(call proof_program_objects,$(PROOF_PROGRAM_SRC))
 cetta-lean cetta-proofs: $(TCALC_ARCHIVE) $(TCALC_SOLVER_IMAGES)
 	$(CC) $(CFLAGS) -o $@ $(filter-out %.a,$^) $(TCALC_ARCHIVE) -lm -pthread $(GMP_LDFLAGS)
 -include $(patsubst %.o,%.d,$(call proof_program_objects,native/proof_main.c))
+
+# Ordinary Lean files. The program is Lean's own front end, from the libraries of a release, with our kernel in the
+# place of Lean's. It takes the options of `lean`, and it stands in a toolchain with which Lake builds projects.
+#
+#   make lean-frontend LEAN_TOOLCHAIN=DIR        DIR is a release of Lean 4.36 to 4.38, as elan installs it
+#   make test-lean-frontend LEAN_TOOLCHAIN=DIR
+LEAN_FRONTEND_DIR ?= runtime/lean-frontend
+LEAN_FRONTEND = $(LEAN_FRONTEND_DIR)/toolchain/bin/lean
+.PHONY: lean-frontend test-lean-frontend
+lean-frontend: $(LEAN_FRONTEND)
+$(LEAN_FRONTEND): $(addprefix native/lean/frontend/,CettaKernel.lean host.c judge.c objects.c objects.h compare.c \
+		facts.c facts.h link.sh) \
+		$(call proof_program_objects,$(LEAN_PROGRAM_SRC)) $(TCALC_ARCHIVE) $(TCALC_SOLVER_IMAGES)
+	sh native/lean/frontend/link.sh "$(LEAN_TOOLCHAIN)" $(LEAN_FRONTEND_DIR) "$(CC)" $(filter %.o,$^) $(TCALC_ARCHIVE)
+test-lean-frontend: $(LEAN_FRONTEND)
+	@python3 -B tests/lean/frontend/check_frontend.py "$(abspath $(LEAN_FRONTEND_DIR))/toolchain"
+	@python3 -B tests/lean/frontend/check_objects.py "$(abspath $(LEAN_FRONTEND_DIR))/toolchain"
+	@python3 -B tests/lean/frontend/check_revisions.py "$(abspath $(LEAN_FRONTEND_DIR))/toolchain"
+	@python3 -B tests/lean/frontend/check_server.py "$(abspath $(LEAN_FRONTEND_DIR))/toolchain"
+
 .PHONY: test-proof-programs
-test-all: test-proof-programs
+SUITE_CORRECTNESS_GATES += test-proof-programs
 test-proof-programs: cetta-lean cetta-proofs $(BIN)
 	@sh tests/proof_checkers/programs.sh "$(abspath $(BIN))" "$(abspath cetta-lean)" "$(abspath cetta-proofs)"
 
@@ -44,8 +66,8 @@ test-proof-programs: cetta-lean cetta-proofs $(BIN)
 PROOF_CHECKER_DIR ?= runtime/checkers
 
 .PHONY: test-relay-shared-tactic
-test-relay-shared-tactic: $(BIN) $(PROOF_CHECKER_DIR)/lean.tcalc
-	@python3 -B tests/relay/check_shared_tactic.py --binary ./$(BIN) --program $(PROOF_CHECKER_DIR)/lean.tcalc
+test-relay-shared-tactic: $(BIN) $(PROOF_CHECKER_DIR)/lean.inferences.tcalc
+	@python3 -B tests/relay/check_shared_tactic.py --binary ./$(BIN) --program $(PROOF_CHECKER_DIR)/lean.inferences.tcalc
 
 PROOF_CHECKERS := lean megalodon dedukti hol_light mm0
 PROOF_CHECKER_lean := langdef/lean/LeanReduction.module Checking --strategy-from langdef/lean/LeanComputation.module Kernel Answers
@@ -65,6 +87,12 @@ PROOF_CHECKER_mm0 := langdef/mm0/MM0Logic.module MM0
 
 PROOF_CHECKER_PROGRAMS := $(PROOF_CHECKERS:%=$(PROOF_CHECKER_DIR)/%.tcalc)
 DEDUKTI_PROFILE_PROGRAMS := $(DEDUKTI_PROFILES:%=$(PROOF_CHECKER_DIR)/%.tcalc)
+# Computed file clients ask for answers by their declared input ports.
+# The standalone Transform images and their signatures remain independent
+# programs for direct requests, proof replay and the typed session checks.
+COMPUTED_CHECKERS := lean megalodon dedukti $(DEDUKTI_PROFILES)
+COMPUTED_PROGRAMS := $(COMPUTED_CHECKERS:%=$(PROOF_CHECKER_DIR)/%.inferences.tcalc)
+file_checker = $(PROOF_CHECKER_DIR)/$(1)$(if $(filter $(1),$(COMPUTED_CHECKERS)),.inferences).tcalc
 PROOF_CHECKER_COMPILER := tools/compile_module.metta lib/lib_ast.metta langdef/parsers/module_v1.cf \
 	$(wildcard lib/tcalc_gslt*.metta lib/gslt/*/*.metta lib/gslt/*/*/*.metta)
 
@@ -79,6 +107,16 @@ $(PROOF_CHECKER_DIR)/$(1).tcalc $(PROOF_CHECKER_DIR)/$(1).tcalc.signature &: $(w
 	@mv $(PROOF_CHECKER_DIR)/$(1).tcalc.part $(PROOF_CHECKER_DIR)/$(1).tcalc
 endef
 $(foreach name,$(PROOF_CHECKERS) $(DEDUKTI_PROFILES) lean-reconstruct,$(eval $(call proof_checker_rule,$(name))))
+
+define computed_checker_rule
+$(PROOF_CHECKER_DIR)/$(1).inferences.tcalc: $(wildcard $(dir $(firstword $(PROOF_CHECKER_$(1))))*.module) $(PROOF_CHECKER_SESSION_$(1)) $(PROOF_CHECKER_COMPILER) $(BIN)
+	@mkdir -p $(PROOF_CHECKER_DIR)
+	$(abspath $(BIN)) --no-results --lang petta tools/compile_module.metta \
+		$(addprefix --session ,$(PROOF_CHECKER_SESSION_$(1))) $$@.part \
+		$(wordlist 1,2,$(PROOF_CHECKER_$(1))) --inferences $(wordlist 3,$(words $(PROOF_CHECKER_$(1))),$(PROOF_CHECKER_$(1)))
+	@mv $$@.part $$@
+endef
+$(foreach name,$(COMPUTED_CHECKERS),$(eval $(call computed_checker_rule,$(name))))
 
 # The grammar of the files that a program checks: its module in langdef, the theory, and the category of a text. Beside
 # the program there is the grammar as a program of the calculus, NAME.reader, and as a parser, NAME.parser. The option
@@ -103,9 +141,10 @@ $(foreach name,$(PROOF_CHECKER_GRAMMARS),$(eval $(call proof_checker_parser_rule
 
 .PHONY: proof-checkers test-proof-checkers test-proof-checker-modules test-proof-checker-session test-proof-checker-reading \
 	test-proof-checker-texts
-proof-checkers: $(PROOF_CHECKER_PROGRAMS) $(PROOF_CHECKER_PARSERS) $(DEDUKTI_PROFILE_PROGRAMS)
+proof-checkers: $(PROOF_CHECKER_PROGRAMS) $(PROOF_CHECKER_PARSERS) $(DEDUKTI_PROFILE_PROGRAMS) $(COMPUTED_PROGRAMS)
 .PHONY: dedukti-profiles
 dedukti-profiles: $(PROOF_CHECKER_DIR)/dedukti.tcalc $(DEDUKTI_PROFILE_PROGRAMS) \
+	$(foreach name,dedukti $(DEDUKTI_PROFILES),$(call file_checker,$(name))) \
 	$(PROOF_CHECKER_DIR)/dedukti.reader $(PROOF_CHECKER_DIR)/dedukti.parser
 SUITE_CORRECTNESS_GATES += test-proof-checkers test-proof-checker-session test-proof-checker-reading test-proof-checker-texts
 .PHONY: test-proof-checker-order
@@ -153,16 +192,16 @@ PROOF_FILE_TESTS := $(sort $(patsubst tests/%/computed_kernel/,%,$(dir $(wildcar
 define proof_file_test
 .PHONY: test-$(1)-computed-kernel
 SUITE_CORRECTNESS_GATES += test-$(1)-computed-kernel
-test-$(1)-computed-kernel: $(PROOF_CHECKER_DIR)/$(1).tcalc $(filter %/$(1).parser %/$(1).reader,$(PROOF_CHECKER_PARSERS))
+test-$(1)-computed-kernel: $(call file_checker,$(1)) $(filter %/$(1).parser %/$(1).reader,$(PROOF_CHECKER_PARSERS))
 	@set -eu; cd tests/$(1)/computed_kernel; for part in *_computed_kernel.metta check_*.metta; do \
 		out=$$$$("$(abspath $(BIN))" --no-results --lang petta $$$$part \
-			"$(abspath $(PROOF_CHECKER_DIR))/$(1).tcalc" "$(abspath $(BIN))") || \
+			"$(abspath $(call file_checker,$(1)))" "$(abspath $(BIN))") || \
 			{ printf '%s\n' "$$$$out" | grep '^is ' | tail -n 5; exit 1; }; \
 		echo "PASS $$$${part%.metta}: $$$$(printf '%s\n' "$$$$out" | grep -c '^is ') tests"; \
 	done
 endef
 $(foreach name,$(PROOF_FILE_TESTS),$(eval $(call proof_file_test,$(name))))
-test-lean-computed-kernel: | $(LEAN_BUILD_DIR)
+test-lean-computed-kernel: $(PROOF_CHECKER_DIR)/lean.tcalc | $(LEAN_BUILD_DIR)
 
 # The same files once more, for the languages with a grammar, where a program of the calculus reads them:
 #
@@ -173,15 +212,16 @@ test-lean-computed-kernel: | $(LEAN_BUILD_DIR)
 define read_by_transform_test
 .PHONY: test-$(1)-read-by-transform
 SUITE_CORRECTNESS_GATES += test-$(1)-read-by-transform
-test-$(1)-read-by-transform: $(PROOF_CHECKER_DIR)/$(1).tcalc $(PROOF_CHECKER_DIR)/$(1).reader
+test-$(1)-read-by-transform: $(call file_checker,$(1)) $(PROOF_CHECKER_DIR)/$(1).reader
 	@set -eu; cd tests/$(1)/computed_kernel; for part in *_computed_kernel.metta; do \
 		out=$$$$("$(abspath $(BIN))" --no-results --lang petta ../../proof_checkers/read_by_transform.metta $$$$part \
-			"$(abspath $(PROOF_CHECKER_DIR))/$(1).tcalc" "$(abspath $(BIN))") || \
+			"$(abspath $(call file_checker,$(1)))" "$(abspath $(BIN))") || \
 			{ printf '%s\n' "$$$$out" | grep '^is ' | tail -n 5; exit 1; }; \
 		echo "PASS $$$${part%.metta}: $$$$(printf '%s\n' "$$$$out" | grep -c '^is ') tests with files read by Transform"; \
 	done
 endef
 $(foreach name,$(filter-out lean hol_light,$(PROOF_CHECKER_GRAMMARS)),$(eval $(call read_by_transform_test,$(name))))
+test-megalodon-computed-kernel test-megalodon-read-by-transform: $(PROOF_CHECKER_DIR)/megalodon.tcalc
 
 # These controls require both the native checker and the derived one.
 # Check the verdict, refusal site and assumptions through both readers.
@@ -196,10 +236,10 @@ test-lean-arena-report: $(BIN) | $(LEAN_BUILD_DIR)
 	trap 'rm -rf -- "$$tmp"' EXIT; \
 	"$(abspath $(BIN))" --no-results --lang petta tests/lean/arena_report.metta "$(abspath $(BIN))" "$$tmp"
 
-test-lean-kernel-controls: $(PROOF_CHECKER_DIR)/lean.tcalc $(PROOF_CHECKER_DIR)/lean.reader $(BIN)
+test-lean-kernel-controls: $(call file_checker,lean) $(PROOF_CHECKER_DIR)/lean.reader $(BIN)
 	@set -eu; cd tests/lean/kernel_controls; \
 	out=$$("$(abspath $(BIN))" --no-results --lang petta kernel_controls.metta \
-		"$(abspath $(PROOF_CHECKER_DIR))/lean.tcalc" "$(abspath $(BIN))") || \
+		"$(abspath $(call file_checker,lean))" "$(abspath $(BIN))") || \
 		{ printf '%s\n' "$$out" | tail -n 8; exit 1; }; \
 	test "$$(printf '%s\n' "$$out" | grep -c '^is ')" = 12 || \
 		{ printf '%s\n' "$$out" | tail -n 8; exit 1; }; \
@@ -223,25 +263,27 @@ test-lean-kernel-controls-mm0: $(BIN)
 # independently replayed proof file. A native comparison is optional.
 .PHONY: test-lean-recursion-flags
 SUITE_CORRECTNESS_GATES += test-lean-recursion-flags
-test-lean-recursion-flags: $(PROOF_CHECKER_DIR)/lean.tcalc
+test-lean-recursion-flags: $(call file_checker,lean)
 	@python3 -B tests/lean/check_recursion_flags.py "$(abspath $(BIN))" "$<"
 
 # What the kernel of Lean costs does not grow with the digits of the numbers in a file.
 .PHONY: test-lean-number-growth
 SUITE_CORRECTNESS_GATES += test-lean-number-growth
-test-lean-number-growth: $(PROOF_CHECKER_DIR)/lean.tcalc
-	@python3 -B tests/lean/computed_kernel/check_number_growth.py "$(abspath $(BIN))" $(PROOF_CHECKER_DIR)/lean.tcalc
+test-lean-number-growth: $(call file_checker,lean)
+	@python3 -B tests/lean/computed_kernel/check_number_growth.py "$(abspath $(BIN))" "$<"
 
 .PHONY: test-dedukti-profiles
 SUITE_CORRECTNESS_GATES += test-dedukti-profiles
 test-dedukti-profiles: dedukti-profiles
 	@python3 -B tests/dedukti/check_profiles.py "$(abspath $(BIN))" "$(abspath $(PROOF_CHECKER_DIR))"
+	@python3 -B tests/dedukti/check_reductions.py "$(abspath $(BIN))" "$(abspath $(call file_checker,dedukti))"
 
 # Dedukti's kernel and the checkers that are computed from the definition, on small theories.
 .PHONY: test-dedukti-kernel
-test-all: test-dedukti-kernel
+SUITE_CORRECTNESS_GATES += test-dedukti-kernel
 test-dedukti-kernel: cetta-proofs dedukti-profiles
 	@python3 -B tests/dedukti/check_kernel.py "$(abspath cetta-proofs)" "$(abspath $(BIN))" "$(abspath $(PROOF_CHECKER_DIR))"
+	@python3 -B tests/dedukti/check_random_systems.py "$(abspath cetta-proofs)"
 
 .PHONY: test-dedukti-comparison
 SUITE_CORRECTNESS_GATES += test-dedukti-comparison
@@ -265,8 +307,8 @@ test-dedukti-reader-growth: $(BIN)
 
 # A Prolog program finds theorems. The kernels of HOL Light, Dedukti and Lean judge its proofs in the same process.
 .PHONY: test-prolog-theorems
-test-all: test-prolog-theorems
-test-prolog-theorems: $(foreach name,dedukti lean,$(PROOF_CHECKER_DIR)/$(name).tcalc $(PROOF_CHECKER_DIR)/$(name).reader)
+SUITE_CORRECTNESS_GATES += test-prolog-theorems
+test-prolog-theorems: $(foreach name,dedukti lean,$(call file_checker,$(name)) $(PROOF_CHECKER_DIR)/$(name).reader)
 	@out=$$("$(abspath $(BIN))" --no-results --lang petta tests/prolog/theorems.metta) || \
 		{ printf '%s\n' "$$out" | grep '^is ' | tail -n 5; exit 1; }; \
 	echo "PASS: $$(printf '%s\n' "$$out" | grep -c '^is ') tests of a Prolog program's theorems before three kernels"

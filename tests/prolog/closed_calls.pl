@@ -41,6 +41,24 @@ law((X=pair(one,two),run([X,stop],Out,[]),Out=[_,B],change(B,z)),X,[pair(z,two)]
 law((Box=box(a),view(Box,Old),permanent(Box,b),view(Box,New)),Old-New,[a-b]).
 law((X=box(1),run([stop,X],_,[Y]),permanent(Y,3)),X,[box(3)]).
 
+% So does one that a pattern has looked into, or that was compared before.
+pick([H|T],K,Out) :- ( H=pair(K,_) -> Out=H ; pick(T,K,Out) ).
+law((X=pair(one,two),pick([pair(zero,zero),X],one,Y),change(Y,z)),X,[pair(z,two)]).
+last_of([X],Out) :- !, Out=X.
+last_of([_|T],Out) :- last_of(T,Out).
+law((X=pair(one,two),last_of([a,b,X],Y),change(Y,z)),X,[pair(z,two)]).
+looked(pair(a,_),1).
+looked(pair(b,_),2).
+looked(pair(c,_),3).
+looked(pair(d,_),4).
+looked(pair(e,_),5).
+keep([],_,none).
+keep([X|T],N,Out) :- ( looked(X,N) -> Out=X ; keep(T,N,Out) ).
+law((X=pair(d,two),keep([pair(a,1),pair(b,2),X],4,Y),change(Y,z)),X,[pair(z,two)]).
+rest_after([stop|T],T).
+rest_after([H|T],Out) :- H\==stop, rest_after(T,Out).
+law((L=[a,b,stop,c,d],rest_after(L,T),change(T,z)),L,[[a,b,stop,z,d]]).
+
 % A later clause might fit only after a permanent change. Its eligibility
 % cannot be cached at the time of the earlier answer, even through a call.
 inspect(B,one) :- B \= box(2).

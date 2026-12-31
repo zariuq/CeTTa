@@ -3,6 +3,7 @@
 #include "siwc.h"
 #include "siwc_crypto.h"
 #include "siwc_store.h"
+#include "thread_signals.h"
 #include <curl/curl.h>
 #include <openssl/crypto.h>
 #include <sys/socket.h>
@@ -535,7 +536,7 @@ CettaSiwcOperation *cetta_siwc_start(const char *kind, const char *id, unsigned 
     else { char random[44]; if (!cetta_siwc_random(random)) goto fail; snprintf(op->id, sizeof(op->id), "r_%s", random); }
     if (!op->kind || !op->store || !op->issuer || !op->discovery || !op->api || !op->phase || pipe2(op->stop, O_CLOEXEC | O_NONBLOCK)) goto fail;
     op->deadline = deadline ? milliseconds() + deadline : 0;
-    if (pthread_create(&op->thread, NULL, run, op)) goto fail;
+    if (cetta_thread_create(&op->thread, NULL, run, op)) goto fail;
     return op;
 fail:
     if (op->stop[0] >= 0) close(op->stop[0]);

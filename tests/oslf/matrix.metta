@@ -1,0 +1,73 @@
+; Replay the two published question tables in batches. The settled
+; reference rows prescribe a Boolean result. The remaining rows require
+; agreement of both front doors and their evidence.
+!(import! &self "native.metta")
+
+(= (matrix:option $dir $opt)
+   (case (str:split "=" $opt)
+     ((("definitions" $file) (format-args "definitions={}/{}" ($dir $file)))
+      (("fuel" $_n) ignored)
+      (("hints" $_n) ignored)
+      ($_ (exam:fail (unknown-option $opt))))))
+(= (matrix:expected $word)
+   (case $word
+     (("P" "established") ("R" "refuted") ("open" pending)
+      ("established" "established") ("refuted" "refuted") ("suspended" pending)
+      ($_ (exam:fail (expected $word))))))
+(= (matrix:row $dir $line)
+   (let* (($parts (map-atom (str:split "|" $line) $p (str:trim $p)))
+          ($source (format-args "{}/{}" ($dir (car-atom $parts))))
+          ($options (if (== (size-atom $parts) 5) ()
+                     (map-atom (str:split " " (index-atom $parts 5)) $opt (matrix:option $dir $opt))))
+          ($flags (filter-atom $options $o (not (== $o ignored))))
+          ($want (matrix:expected (car-atom (str:split " " (index-atom $parts 4)))))
+          ($request (format-args "{} | {} | {}" ((index-atom $parts 1) (index-atom $parts 2) (index-atom $parts 3)))))
+     ((cons-atom $source $flags) $request $want)))
+(= (matrix:load $dir $name)
+   (let* (($text (fs:read-text (format-args "{}/{}.txt" ($dir $name))))
+          ($lines (map-atom (str:split "\n" $text) $line (str:trim $line)))
+          ($data (filter-atom $lines $line (not (or (== $line "") (str:starts-with $line "#"))))))
+     (map-atom $data $line (matrix:row $dir $line))))
+
+(= (matrix:replay $exe $args $requests $answers)
+   (let* (($rows (map-atom (list:range (size-atom $requests)) $i
+                    (format-args "{} | {}" ((index-atom $requests $i) (index-atom $answers $i)))))
+          ($reply (exam:run-lines (append $exe (cons-atom "--replay-batch" $args)) $rows)))
+     (map-atom $reply $item ((json:parse-at $item ("checked")) (json:parse-at $item ("assuming"))))))
+
+(= (matrix:selection $native $host $args $rows)
+   (let* (($requests (map-atom $rows $row (index-atom $row 1)))
+          ($cmd (cons-atom "--batch" $args))
+          ($answers (exam:run-lines (append $native (append $cmd ("threads=1"))) $requests))
+          ($other (exam:run-lines (append $host (append $cmd ("threads=4"))) $requests))
+          (ok (if (== $answers $other) ok (exam:fail (different-evidence $args))))
+          ($results (map-atom $answers $item ((json:parse-at $item ("answer")) (json:parse-at $item ("assuming")))))
+          (ok (exam:check $args (matrix:replay $native $args $requests $answers) $results))
+          (ok (exam:check $args (matrix:replay $host (append $args ("threads=4")) $requests $other) $results)))
+     (map-atom (list:range (size-atom $rows)) $i
+       (let* (($want (index-atom (index-atom $rows $i) 2))
+              ($got (car-atom (index-atom $results $i))))
+         (if (and (or (== $got "established") (== $got "refuted"))
+                  (or (== $want pending) (== $want $got)))
+             ($got (== $want pending))
+             (exam:fail ($args (index-atom $requests $i) $want $got)))))))
+
+(= (matrix:check $native $host $dir)
+   (let* (($rows (append (matrix:load $dir "matrix") (matrix:load $dir "acceptance")))
+          ($cases (unique-atom (map-atom $rows $row (car-atom $row))))
+          ($results (foldl-atom $cases () $all $key
+             (let $group (filter-atom $rows $row (== (car-atom $row) $key))
+               (append $all (matrix:selection $native $host $key $group)))))
+          ($n (size-atom $results))
+          (ok (exam:check published $n (size-atom $rows)))
+          (ok (exam:check published (>= $n 1094) True))
+          ($positive (size-atom (filter-atom $results $r (== (car-atom $r) "established"))))
+          ($open (size-atom (filter-atom $results $r (index-atom $r 1))))
+          ($_ (system:write stdout (format-args "{} published questions across {} selections, {} established, {} refuted, {} originally open. Standalone and hosted answers and replay agree.\n"
+                     ($n (size-atom $cases) $positive (- $n $positive) $open)))))
+      ok))
+
+!(let* ((($native $host $dir) (system:args))
+        (ok (matrix:check ((str:concat $native "")) ((str:concat $host "") "--oslf") (str:concat $dir ""))))
+   (system:exit 0))
+!(system:exit 2)

@@ -226,6 +226,7 @@
      (((fvar $x) (below:name $edit $labels $x))
       ((bvar $i) (let (below:edit $clause $seen $new $outer) $edit (if (< $i $depth) $term (bvar (+ $i (gslt:length $new))))))
       ((apply invoke (LCons (fvar $f) $arguments)) (apply invoke (LCons (fvar $f) (below:terms $edit $labels $depth $arguments))))
+      ((apply open-body (LCons (fvar $f) $arguments)) (apply open-body (LCons (fvar $f) (below:terms $edit $labels $depth $arguments))))
       ((apply $label $arguments2) (apply $label (below:terms $edit $labels $depth $arguments2)))
       ((lambda $hint $body) (lambda $hint (below:term $edit (LCons $hint $labels) (+ $depth 1) $body)))
       ((mlambda $k $hints $body2)

@@ -8,6 +8,7 @@ import operator
 import os
 from pathlib import Path
 import re
+import resource
 import subprocess
 
 from check_petta_definition import Writer, atoms_of
@@ -15,8 +16,10 @@ from transform_program import ROOT, compile_module, trees
 
 
 def run(cmd, limit=10):
-    p = subprocess.run(cmd, text=True, capture_output=True, timeout=limit, cwd=ROOT,
-                       env=dict(os.environ, CETTA_CHECK="tcalc.shortcuts=checked"))
+    """`limit` counts processor seconds: a busy machine changes no outcome."""
+    p = subprocess.run(cmd, text=True, capture_output=True, timeout=60 * limit, cwd=ROOT,
+                       env=dict(os.environ, CETTA_CHECK="tcalc.shortcuts=checked"),
+                       preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CPU, (limit, limit)))
     assert not p.returncode and not p.stderr, (cmd, p.stdout[-500:], p.stderr[-500:])
     return p.stdout
 

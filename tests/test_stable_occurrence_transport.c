@@ -3952,7 +3952,10 @@ static void test_equation_coordinate_retention(void) {
                     assert(space_remove_occurrence_mask_stable(&space, mask, len, &removed));
                     assert(removed == 1u);
                     bool changed_equations = phase == 1u || phase == 2u;
-                    assert(space.native.eq_idx_dirty == (was_dirty || changed_equations));
+                    /* The unifying index can withdraw one occurrence at
+                     * a repeated key. A directional rule still rebuilds. */
+                    bool rebuild = phase == 2u;
+                    assert(space.native.eq_idx_dirty == (was_dirty || rebuild));
                     assert(space.equation_revision == revision + (changed_equations ? 1u : 0u));
                     assert_equations_match_rebuild(&space, &scratch, head, query);
                     if (phase == 2u)
@@ -3965,7 +3968,7 @@ static void test_equation_coordinate_retention(void) {
             }
         }
     }
-    puts("PASS: data-only contraction retains equation indexes; changed equations rebuild with exact order, duplicate and open-pattern results");
+    puts("PASS: retained and rebuilt equation indexes preserve order, duplicates and open patterns");
 }
 
 static bool atom_has_form(Atom *atom, SymbolId head) {
@@ -4057,7 +4060,13 @@ static void test_single_erasure_equation_retention(void) {
                         (size_t)(len - removed - 1u) * sizeof(*expected));
             len--;
             assert_atom_ids(&space, expected, len);
-            assert(space.native.eq_idx_dirty == (!warm || equation_change));
+            /* Both an ordinary rule and a fact replaced by the last
+             * ordinary rule can keep the index. The published revision
+             * still changes, including for duplicate keys. */
+            bool followed = atom_has_form(removed_atom, g_builtin_syms.equals) ||
+                (moved_tail && removed_atom->kind == ATOM_GROUNDED &&
+                 atom_has_form(tail, g_builtin_syms.equals));
+            assert(space.native.eq_idx_dirty == (!warm || (equation_change && !followed)));
             assert(space.equation_revision == revision + (equation_change ? 1u : 0u));
             assert_equations_match_rebuild(&space, &scratch, head, query);
         }
@@ -4553,6 +4562,65 @@ static void test_packed_entry_views(TermUniverse *universe, Arena *a) {
 
 static Atom *one_column(Arena *a, Atom *head, unsigned n) {
     return atom_expr(a, (Atom *[]){head, atom_int(a, n)}, 2u);
+}
+
+/* Every survivor keeps its publication number even when the same
+ * atom also occurs on the other side of a gap. The mask can remove
+ * a prefix, a single middle occurrence, many runs, or the suffix. */
+static void test_occurrence_runs(TermUniverse *universe, Arena *arena) {
+    enum { ROWS = 193 };
+    Space s;
+    space_init_with_universe(&s, universe);
+    Atom *tag = atom_symbol(arena, "occurrence-run");
+    Atom *query = atom_expr2(arena, tag, atom_var(arena, "slot"));
+    uint64_t numbers[ROWS];
+    unsigned values[ROWS];
+    unsigned n = ROWS;
+    for (unsigned i = 0u; i < n; i++) {
+        values[i] = i % 11u;
+        space_add(&s, one_column(arena, tag, values[i]));
+    }
+    for (unsigned pass = 0u; pass < 6u; pass++) {
+        SpaceOccurrenceCursor cursor;
+        assert(space_occurrence_cursor_init(&s, query, &cursor));
+        for (unsigned i = 0u; i < n; i++) {
+            Atom *atom = NULL;
+            assert(space_occurrence_cursor_next(&cursor, NULL, &atom) ==
+                   SPACE_OCCURRENCE_CURSOR_ITEM);
+            assert(atom_eq(atom, one_column(arena, tag, values[i])));
+            uint64_t id = space_occurrence_cursor_number(&cursor);
+            assert(id);
+            if (!pass)
+                numbers[i] = id;
+            else
+                assert(id == numbers[i]);
+        }
+        assert(space_occurrence_cursor_next(&cursor, NULL, NULL) ==
+               SPACE_OCCURRENCE_CURSOR_END);
+        space_occurrence_cursor_release(&cursor);
+        if (pass == 5u)
+            break;
+        uint8_t mask[ROWS] = {0};
+        unsigned kept = 0u;
+        for (unsigned i = 0u; i < n; i++) {
+            bool erase = pass == 0u ? i == 0u :
+                         pass == 1u ? i == n / 2u :
+                         pass == 2u ? i % 17u < 5u :
+                         pass == 3u ? i % 2u :
+                                      i + 7u >= n;
+            if (erase)
+                mask[i] = 1u;
+            else {
+                values[kept] = values[i];
+                numbers[kept++] = numbers[i];
+            }
+        }
+        CettaCount removed;
+        assert(space_remove_occurrence_mask_stable(&s, mask, n, &removed));
+        assert(removed == n - kept && space_length64(&s) == kept);
+        n = kept;
+    }
+    space_free(&s);
 }
 
 /* An occurrence's number follows it across a dense migration, the
@@ -5240,6 +5308,7 @@ int main(void) {
     test_nested_snapshots(false);
     test_nested_snapshots(true);
     test_column_identities(&universe, &scratch);
+    test_occurrence_runs(&universe, &scratch);
     test_occurrence_numbers(&universe, &scratch);
     test_ordinary_numbering(&universe, &scratch);
     test_packed_entry_views(&universe, &scratch);

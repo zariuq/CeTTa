@@ -750,12 +750,14 @@ static void test_closed_need_admission_and_collection(void) {
                 (CettaMatchDecisionSemanticIdentity){
                     .compiler_identity = cetta_match_decision_compiler_identity(),
                 }, NULL);
-        if (i < 2u) {
+        if (i == 0u) {
+            /* Both of its equations fit this call. */
             assert(!program);
             continue;
         }
         assert(program);
-        Atom *expected = parse(&fixture.source, i == 2u ? "22" : "4000");
+        Atom *expected = parse(&fixture.source,
+                               i == 1u ? "second" : i == 2u ? "22" : "4000");
         for (unsigned collect = 0u; collect < 2u; collect++) {
             Arena scratch;
             arena_init_detached(&scratch);
@@ -771,8 +773,9 @@ static void test_closed_need_admission_and_collection(void) {
             CettaRuntimeStats stats;
             cetta_runtime_stats_snapshot(&stats);
             cetta_runtime_stats_disable();
-            assert(stats.counters[
-                CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_THUNK_MEMO_STORE] > 0u);
+            if (i >= 2u)
+                assert(stats.counters[
+                    CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_THUNK_MEMO_STORE] > 0u);
             if (i == 2u)
                 assert(stats.counters[
                     CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_THUNK_MEMO_HIT] > 0u);

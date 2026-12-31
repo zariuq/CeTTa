@@ -12,6 +12,8 @@ from pathlib import Path
 import re
 import subprocess
 
+from fixture_jobs import fixture_jobs
+
 HERE = Path(__file__).resolve().parent
 
 
@@ -32,7 +34,7 @@ def main():
     options = parser.parse_args()
     options.work.mkdir(parents=True, exist_ok=True)
     scripts = [HERE / f"{name}.metta" for name in ("rule_names", "rule_name_maps", "hidden_moves", "undeclared_sorts")]
-    with ThreadPoolExecutor(2) as pool:
+    with ThreadPoolExecutor(fixture_jobs(2)) as pool:
         for line in pool.map(lambda script: ask(options.cetta.resolve(), script), scripts):
             print(line)
 

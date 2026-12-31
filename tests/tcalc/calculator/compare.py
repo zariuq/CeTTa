@@ -19,6 +19,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
@@ -26,6 +27,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+from threading import BoundedSemaphore
 import time
 
 if __package__ in (None, ""):
@@ -74,6 +76,13 @@ LIB_MODAL = REPO / "lib/tcalc_gslt_modal_maps.metta"
 LIB_IND = REPO / "lib/tcalc_gslt_ind.metta"
 LIB_EVENT_MAPS = REPO / "lib/tcalc_gslt_event_maps.metta"
 LIB_TRANSFORM = REPO / "lib/tcalc_gslt_transform.metta"
+_slots = nullcontext()
+
+
+def set_jobs(jobs: int | None) -> None:
+    """Share one subprocess budget across the calculator's nested worker pools."""
+    global _slots
+    _slots = BoundedSemaphore(jobs) if jobs is not None else nullcontext()
 
 
 def set_cetta(path: Path | str) -> None:
@@ -105,7 +114,7 @@ def compile_module_text(mod_text: str, work: Path, stem: str) -> tuple[bool, Pat
         tc_p.unlink()
     drv_p.write_text(
         f'!(import! &self {json.dumps(str(LIB_MODAL))})\n'
-        f'!(let $c (gslt:compile-transform {json.dumps(str(mod_p))} "" LNil) '
+        f'!(let $c (gslt:compile-inferences {json.dumps(str(mod_p))} "" LNil) '
         f'(case $c (((Compiled $r $f $t) (let $_ (fs:write {json.dumps(str(tc_p))} $t) (println! (OK $r $f)))) '
         f'($e (println! (ERR $e))))))\n'
     )
@@ -128,7 +137,8 @@ def run_limited(command: list[str], seconds: int) -> subprocess.CompletedProcess
             requests = sum(line.startswith("!(") and not line.startswith("!(import!") for line in lines)
         seconds *= max(1, requests)
     limited = ["sh", "-c", f'ulimit -S -t {seconds}; exec "$@"', "sh", *command]
-    proc = subprocess.run(limited, capture_output=True, text=True, timeout=20 * seconds)
+    with _slots:
+        proc = subprocess.run(limited, capture_output=True, text=True, timeout=20 * seconds)
     # The HE adapter propagates a signal as a shell exit status.
     if proc.returncode in (-signal.SIGXCPU, 128 + signal.SIGXCPU):
         raise subprocess.TimeoutExpired(command, seconds, proc.stdout, proc.stderr)

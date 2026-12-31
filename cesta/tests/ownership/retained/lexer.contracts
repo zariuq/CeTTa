@@ -1,0 +1,4 @@
+(function tokenize (opaque 0) (initializes 2)
+  (stores-record 2 ((data) (owns tokens (retains (borrow 1 data))))))
+(function transfer_tokens (returns-record ((data) (owns tokens (retains (inherits 0 data))))))
+(function inspect (opaque 0) (opaque 1))

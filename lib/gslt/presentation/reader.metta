@@ -473,12 +473,7 @@
 ; child trees retains arity, order and repeated occurrences. The raw
 ; module still supplies its original tree to the profile decoders.
 (= (profile:data-message $sort $message $root)
-   (case ($sort $message $root)
-     ((("TokenProfileData" "GetTokenProfile" "TokenProfileV1") True)
-      (("TokenProfileData" "GetTokenProfile" "TokenProfileV2") True)
-      (("TokenProfileData" "GetTokenProfile" "BinaryTokenProfile") True)
-      (("ScopeProfileData" "GetScopeProfile" "ScopeProfile") True)
-      ($_ False))))
+   (gslt:member ($sort $message $root) (gslt:tuple-list (profile:data-signatures))))
 
 (= (profile:children LNil) (Data LNil LNil))
 (= (profile:children (LCons $x $xs))

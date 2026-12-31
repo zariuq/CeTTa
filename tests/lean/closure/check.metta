@@ -62,7 +62,7 @@
 (= (refused-proof $out $line $prior)
    (let $seen (verdict $out 1)
      (case $seen
-       ((((Refused $n $at (NotAdmitted $_what)) ("P"))
+       ((((Invalid $n $at (NotAdmitted $_what)) ("P"))
          (require (== ($n $at) ($prior $line)) ($line $seen)))
         ($_ (fail ($line $seen)))))))
 (= (damaged $line $prior)
@@ -97,7 +97,7 @@
           ($_write (fs:write $out (str:join "\n" $other)))
           ($result (verdict $out 1)))
      (case $result
-       ((((Refused 4 190 (NotAdmitted $_what)) ()) true)
+       ((((Invalid 4 190 (NotAdmitted $_what)) ()) true)
         ($_ (fail (SwappedProof $result)))))))
 
 ; Whole mutual and quotient packages, including the recursor equations

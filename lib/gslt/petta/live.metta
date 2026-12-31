@@ -686,12 +686,18 @@
 (= (live:of-kind $kind (LCons $form $forms))
    (let $more (live:of-kind $kind $forms) (case $form (((form (LCons (token $word) $_)) (if (== $word $kind) (LCons $form $more) $more)) ($_1 $more)))))
 
+; The values of an atom in a space: HE runs it to the end with `metta`, PeTTa with
+; `evalc`, where `metta` is no function.
+(: live:run (-> Atom Atom %Undefined%))
+(= (live:run $atom $room)
+   (if (== (gslt:dialect) petta) (evalc $atom $room) (metta $atom %Undefined% $room)))
+
 ; The answers of a program to a judgment about a term, as the space prefers them.
 (= (live:asked $space (Program $room $names) $judgment $term)
    (let $named (if (== $names LNil) $term (live:named $names $term))
      (case (if (== $names LNil) none (gslt:bad-in $named))
        (((some $bad) (gslt:diagnostic $bad))
-        ($_ (let* (($text (gslt:format "(page:{} {})" $judgment (gslt:transform-text (live:term $named)))) ($call (parse $text)) ($answer (metta $call %Undefined% $room)) ($form (live:form $answer))
+        ($_ (let* (($text (gslt:format "(page:{} {})" $judgment (gslt:transform-text (live:term $named)))) ($call (parse $text)) ($answer (live:run $call $room)) ($form (live:form $answer))
                    ($found (parse (gslt:transform-text (live:unquoted any $form)))))
               (live:preferred $space $found)))))))
 (: live:preferred (-> Atom Atom %Undefined%))
@@ -739,7 +745,7 @@
 (= (live:values $space $language $definition $question)
    (case $definition
      (((Unfoldable $env $table $labels (Host $constants $own $same))
-       (if (gslt:member Whole $same) (metta $question %Undefined% $space)
+       (if (gslt:member Whole $same) (live:run $question $space)
            (case (live:form $question)
              (((gslt:bad $why $what) (gslt:invalid $why $what)) ($form (live:values-by $space $language $definition $labels $constants $question $form))))))
       ($bad $bad))))
@@ -749,14 +755,14 @@
    (case (live:shape-of $space $question $form $labels $constants)
      (((Shape $equation $words $operands)
        (case (live:program-for $language $space $equation $equation $words live:reached-call live:call-program (Asks $definition $form))
-         (((Program $room $_) (let $asked (cons-atom live:question $operands) (metta $asked %Undefined% $room)))
+         (((Program $room $_) (let $asked (cons-atom live:question $operands) (live:run $asked $room)))
           (Written (live:values-written $space $language $definition $form))
           ($bad $bad))))
       ($_1 (live:values-written $space $language $definition $form)))))
 (= (live:values-written $space $language $definition $form)
    (let $equation (gslt:transform-text (petta:form2 "=" (form (LCons (token "live:question") LNil)) $form))
      (case (live:program-for $language $space "" $equation (live:tagged written (live:names-of $form)) live:reached-call live:call-program (Asks $definition $form))
-       (((Program $room $_) (let $asked (parse "(live:question)") (metta $asked %Undefined% $room)))
+       (((Program $room $_) (let $asked (parse "(live:question)") (live:run $asked $room)))
         ((gslt:invalid $why ("live:question" $what)) (gslt:invalid $why $what))
         ($bad $bad)))))
 ; (Shape EQUATION WORDS OPERANDS) if the operands look like data, about which the space

@@ -2641,6 +2641,7 @@ cycle through a looked-up step (`independent_cycle`).
 | `shared_terms` | a term that doubles as a tree with each firing grows by one stored node, and so does the cost of the step |
 | `identical_atoms` | a thousand copies of one atom: a thousand members of each step, one successor computed once |
 | `flat_identical_atoms` | two hundred copies of one atom met by two patterns: k(k-1) matches in a state, one successor; under step `one` one copy of each term is tried, under both backends |
+| `identical_open_atoms` | two copies of one atom that holds an unknown: a rule takes one of them, reads the other and tells the unknown, and the state it reaches keeps one copy, with the value |
 | `independent_*` | pairs of firings that do not commute, or commute at states with unknowns, where independent firings must not be looked up wrongly (section 5) |
 | `rho_*.rho`, `chr_*.chr` | programs in f1r3lang and CHR notation (section 8); `rho_dining_philosophers` and `chr_dining_philosophers` have the outcomes of `dining_philosophers`; `chr_gcd` is CHR's gcd on unary numbers; `chr_primes` is CHR's prime sieve, its arithmetic given as atoms: one outcome, the primes to 12 |
 | `refused_*` | refused programs and profiles, each with the place of the fault |
@@ -4017,6 +4018,16 @@ the list of omitted inferences can be inspected together. One example is
 An inference with `not J(a)` is among them if `J` leads to a judgment that is
 computed or that has lost an inference. A computation tells what holds, and it can
 miss an answer.
+
+`(gslt:computing-inferences PATH THEORY LIBRARY STRATEGY)` gives the same plan as
+inferences for `query`, and leaves open there what the computations can miss. An
+omitted inference keeps its conclusion and has the one premise `...`, for which no
+search is known. An inference whose premise became a computation is written with
+that computation, and once more with `...` as `Uncovered:NAME`. A question that
+meets such an inference is `undecided` if nothing else answers it, and never
+`refused`. `(gslt:compile-inference-answers PATH THEORY LIBRARY STRATEGY)` writes
+the inferences of a complete plan without them, so its answers are those of the
+computation itself. A proof checker is asked in this form.
 
 The words `all` and `first` say which answers a question wants of a judgment.
 In the program `first` is `(first)` at the end of a `mode`. Such a question
@@ -6730,7 +6741,7 @@ an empty answer list pending.
 
 The clause representation uses `ask` as a data constructor. If the calling
 space gives `ask` an executable meaning, import the compiler into a named
-space and evaluate its query there with `(metta QUERY %Undefined% SPACE)`.
+space and evaluate its query there with `(evalc QUERY SPACE)`.
 The runnable example is `tests/tcalc/modules/occurrences/space-answers.metta`.
 
 A range-restricted first-order

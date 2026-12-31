@@ -92,7 +92,7 @@
 (= (proved:conversions $lang $terms $items (LCons $first $more) $roots $claims)
    (let* (($equations (LCons $first $more))
           ($inner (proved:relation $items $equations))
-          ($laws (proved:premises-at $inner (proved:laws $lang (conversion:partition $items) $equations)))
+          ($laws (proved:premises-at ordinary (proved:laws $lang (conversion:partition $items) $equations)))
           ($keys (gslt:dedup (gslt:collect-fields proved:keys $roots)))
           ($through (proved:through $roots $keys))
           ($raw (proved:premises-at $inner (gslt:collect-fields proved:redex $roots)))

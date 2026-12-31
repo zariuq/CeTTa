@@ -271,8 +271,8 @@
         ((some $bad) (gslt:diagnostic $bad))))))
 (= (seq:image (CompiledRoute $map $_ $_1) (ReadSequent $p $_2) $profile)
    (seq:proof-term $map $p))
-(= (seq:image (TheoryMapWitnesses (MapSource $map $_ $rules $_2 $_3) $_4
-               (Readings (Presentation $_5 $before) $_6) $proofs)
+(= (seq:image (TheoryMapWitnesses (MapSource $map (StageActions $_ $_1 $before $_2) $rules $_3 $_4)
+               $_5 (Readings $_6) $proofs)
                (ReadSequent ($op $_7) $tree) $profile)
    (let $action (mapping:action $map $rules $proofs $before)
      (case (mapping:move $action 0 $tree $profile)

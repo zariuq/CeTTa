@@ -210,19 +210,17 @@ def invalid_pages(folder, script, request):
         path.write_text(text.replace('with note(a,"A")', "with " + replacement, 1))
         for mode in ("declared", "proofs"):
             script.append(f"""!(case {request(path, "ScopeChoice", mode)}
-  (((gslt:refused "{reason}" $detail) ExpectedRefusal)
+  (((gslt:invalid "{reason}" $detail) ExpectedRefusal)
    ($bad (Mismatch {i} {mode}))))""")
 
 
-def compile_pages(machine, folder, pages, lang="petta", *, direct=False):
+def compile_pages(machine, folder, pages, lang="petta"):
     base = machine.parent.parent if machine.parent.name == "runtime" else machine.parent
 
     def request(path, entry, mode):
-        args = f'{json.dumps(str(path))} "{entry}" LNil'
-        if not direct:
-            return f"(gslt:compile-contexts {args} {mode})"
+        # The ordinary compiler passes local assumptions as operands.
         operation = "compile-with-proofs" if mode == "proofs" else "compile-transform"
-        return f"(gslt:{operation} {args} Firings)"
+        return f'(gslt:{operation} {json.dumps(str(path))} "{entry}" LNil)'
 
     script = ['!(import! &self "lib/tcalc_gslt_proofs.metta")']
     invalid_pages(folder, script, request)
@@ -244,35 +242,6 @@ def compile_pages(machine, folder, pages, lang="petta", *, direct=False):
             or result.stdout.count("ExpectedRefusal") != 6):
         raise AssertionError((result.returncode, result.stdout[:600], result.stderr[:250]))
     return images
-
-
-def local(binary, program, cases):
-    queries = []
-    for want, job in cases:
-        [(tag, claim, continuation)] = forms(job)
-        assert tag == "goal"
-        if isinstance(want, tuple):
-            queries.append(f"(query {claim[0]} {display(claim[1])})")
-        else:
-            assert continuation == ("@", ("accepted",))
-            queries.append(f"(query {display(claim)})")
-    result = subprocess.run([binary, "--lang", "tcalc", "--profile", "budget=250000", "/dev/stdin"],
-                            cwd=ROOT, input=program + "\n" + "\n".join(queries) + "\n",
-                            capture_output=True, text=True, timeout=90)
-    if result.returncode or result.stderr:
-        raise AssertionError((result.returncode, result.stderr[:300]))
-    outputs, n = [], 0
-    for row in forms(result.stdout):
-        if row[0] == "answer":
-            outputs.append(row[2][1:])
-        if row[0] == "queried":
-            want = cases[n][0]
-            assert row[2] == ("refused" if want is False else "answered"), (n, row, queries[n][:170])
-            if isinstance(want, tuple):
-                assert list(map(alpha, outputs)) == [alpha(want)], (n, str(outputs)[:180])
-            outputs = []
-            n += 1
-    assert n == len(cases) and not outputs
 
 
 def judge(machine, image, job, budget, work=None):
@@ -537,17 +506,7 @@ def field_order(machine):
     print("PASS: interleaved declarations, numeric order, binder sorts, resets and 12 negative cases")
 
 
-def same_image(machine, name, image):
-    script = f"""!(import! &self checker)
-!(let (Image $page $text) (checker:image {name})
-    (Same $page (== $text (document:text &emitted))))"""
-    p = subprocess.run([machine, "--quiet", "--lang", "relay", "--relay-text", "emitted", image, "-e", script],
-                       cwd=ROOT, text=True, capture_output=True, timeout=45)
-    if p.returncode or p.stderr or p.stdout.splitlines() != [f"[(Same {name} True)]"]:
-        raise AssertionError((name, p.returncode, p.stdout[:100], p.stderr[:180]))
-
-
-def exercise(machine, cases, require_direct, from_source=False):
+def exercise(machine, cases, from_source=False):
     base = machine.parent.parent if machine.parent.name == "runtime" else machine.parent
     sources = [machine, SOURCE, EXAMPLES, base / "lib/tcalc_gslt_transform.metta",
                *(base / "lib" / f"relay_{name}.metta" for name in
@@ -559,44 +518,32 @@ def exercise(machine, cases, require_direct, from_source=False):
         return {p: sha256(p.read_bytes()).digest() for p in sources}
     before = stamps()
     with tempfile.TemporaryDirectory() as work:
-        images = compile_pages(machine, Path(work), cases, direct=require_direct)
-        second = compile_pages(machine, Path(work), FIXTURES, "he", direct=require_direct)
+        images = compile_pages(machine, Path(work), cases)
+        second = compile_pages(machine, Path(work), FIXTURES, "he")
         for name, other in second.items():
             assert images[name].read_bytes() == other.read_bytes(), name
         for page, image in images.items():
             program = image.read_text()
-            if require_direct and page in ("DependentProofs", "ExplicitPathsProofs"):
-                same_image(machine, page, image)
             if "Local_" in program and page.startswith("NoAssumption"):
                 raise AssertionError("an assumption-free page gained a context")
             rules = forms(program)
-            n_rules = sum(r[0] == "infer" for r in rules)
-            if not require_direct:
-                assert n_rules and not any(r[0] == "transform" for r in rules), page
-                local(machine, program, cases[page])
-                count = n_rules
-                kind = "inferences"
-            else:
-                assert rules[:2] == [("step", "one"), ("native-binder", "lam")], page
-                start = rules.index(("object-signature",)) + 1
-                assert all(row[0] in ("result-sort", "congruence") for row in rules[2:start-1]), page
-                assert all(row[0] == "transform" for row in rules[start:]), page
-                count = len(rules) - start
-                assert count > 0 and len({row[1] for row in rules[start:]}) == count, page
-                kind = "transforms"
-                if page == "DependentProofs":
-                    assert judge(machine, image, cases[page][0][1], 1) is None
-                closed, inferred = [], []
-                for i, (expected, job) in enumerate(cases[page]):
-                    charges = closed if expected is True else inferred if isinstance(expected, tuple) else None
-                    got = judge(machine, image, job, 250000, charges)
-                    if alpha(got) != alpha(expected):
-                        raise AssertionError((page, i, expected, got, job[:170]))
-                if page not in FIXTURES:
-                    print(f"{page} work for successful queries, closed {sum(closed)}, "
-                          f"from proof {sum(inferred)}", flush=True)
+            assert all(r[0] in ("transform", "step", "native-binder") for r in rules), page
+            labels = [r[1] for r in rules if r[0] == "transform"]
+            count = len(labels)
+            assert count and len(set(labels)) == count, page
+            if page == "DependentProofs":
+                assert judge(machine, image, cases[page][0][1], 1) is None
+            closed, inferred = [], []
+            for i, (expected, job) in enumerate(cases[page]):
+                charges = closed if expected is True else inferred if isinstance(expected, tuple) else None
+                got = judge(machine, image, job, 250000, charges)
+                if alpha(got) != alpha(expected):
+                    raise AssertionError((page, i, expected, got, job[:170]))
+            if page not in FIXTURES:
+                print(f"{page} work for successful queries, closed {sum(closed)}, "
+                      f"from proof {sum(inferred)}", flush=True)
             recovered = sum(isinstance(want, tuple) for want, _ in cases[page])
-            print(f"{page} {count} {kind}, {len(cases[page]) - recovered} decisions, "
+            print(f"{page} {count} transforms, {len(cases[page]) - recovered} decisions, "
                   f"{recovered} statements inferred", flush=True)
         if from_source:
             implicit_certificate(machine, images["ExplicitPathsProofs"])
@@ -727,7 +674,7 @@ def authored_proof(machine):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=ROOT / "cetta")
-    parser.add_argument("--direct", type=Path, help="run on the single Transform compiler")
+    parser.add_argument("--direct", type=Path, help="ask the same requests of another build")
     parser.add_argument("--from-source", action="store_true", help="also compile the proof checker inside Relay")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
@@ -737,7 +684,7 @@ def main():
     reviews(binary)
     cases = requests(binary)
     machine = args.direct.resolve(strict=True) if args.direct else binary
-    exercise(machine, cases, bool(args.direct) or args.from_source, args.from_source)
+    exercise(machine, cases, args.from_source)
     if args.from_source:
         authored_proof(machine)
 

@@ -654,19 +654,24 @@ PROGRAMS = {
    (let* (($_ (until READ 4000)) ($_ (add-atom &jobs open)) ($_ (io:sleep 100)) ($_ (add-atom &jobs sign))) ())))
 !(progn (add-atom &go keeper) (add-atom &go news))
 !(collapse (get-atoms &jobs))""", r"(?s)^\(stayed 1 seen\)\n.*^\(open\)$", []),
-    # It waits for the end of the other's turn, who then acts and keeps the job.
+    # It waits for the end of the other's turn, who then acts and keeps the job.  A turn is
+    # waited for twice as long as its owner has lost before.  Nobody sees from outside that
+    # it has begun, and its owner cannot say so without acting: so the first try, which the
+    # mark ends, is a long one, and the second acts as soon as the rule wants the job.
     "a rule wants what another comes to keep, and one beside it something else": (STAYS + """
 (= (keeps)
-   (transaction
-     (let* (($n (once (transform &jobs (take (job 1)) 1))) ($all (collapse (match &marks (mark $m) $m))) ($_ (io:sleep 200))
-            ($_ (fs:append-text READ "x")) ($sign (until CHANGED 200)))
-       (stayed $n $sign))))
+   (let $_ (fs:append-text BEGUN "x")
+     (transaction
+       (let* (($n (once (transform &jobs (take (job 1)) 1))) ($all (collapse (match &marks (mark $m) $m)))
+              ($_ (if (== $all (0)) (until CHANGED 4000) (until OPENED 4000)))
+              ($_ (fs:append-text READ "x")) ($sign (until CHANGED 4000)))
+         (stayed $n $sign)))))
 !(await (transform &jobs (, (take (job $n)) (read open)) (println! (did $n))))
 !(await (transform &jobs (take sign) (fs:append-text CHANGED "x")))
 !(await (transform &go (take keeper) (println! (catch (keeps)))))
 !(await (transform &go (take news)
-   (let* (($_ (io:sleep 100)) ($_ (add-atom &marks (mark 1))) ($_ (io:sleep 150)) ($_ (add-atom &jobs open))
-          ($_ (add-atom &jobs sign))) ())))
+   (let* (($_ (until BEGUN 4000)) ($_ (io:sleep 1000)) ($_ (add-atom &marks (mark 1))) ($_ (io:sleep 500))
+          ($_ (add-atom &jobs open)) ($_ (add-atom &jobs sign)) ($_ (fs:append-text OPENED "x"))) ())))
 !(progn (add-atom &go keeper) (add-atom &go news))
 !(collapse (get-atoms &jobs))""", r"(?s)^\(stayed 1 seen\)\n.*^\(open\)$", []),
     "an await wants what another keeps": (STAYS + """
@@ -819,7 +824,7 @@ MORE = "".join(f"\n(more {n})\n!(add-atom &s (more {n}))" for n in range(20))
 def start(binary, workers, text, folder):
     """Run TEXT, whose files are in FOLDER, and read what it noted."""
     program = Path(folder) / "program.metta"
-    for file in ("read", "changed", "notes"):
+    for file in ("read", "changed", "notes", "begun", "opened"):
         text = text.replace(file.upper(), f'"{folder}/{file}"')
     program.write_text(text)
     profile = ["--profile", "extended"] if "(new-space queue)" in text else []

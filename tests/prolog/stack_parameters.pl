@@ -44,8 +44,8 @@ law(set_prolog_stack(global,factor(2.5)),ok,raises(type_error(integer,2.5))).
 law(set_prolog_stack(global,factor(2147483648)),ok,raises(representation_error(int(2147483648)))).
 law(set_prolog_stack(x,foo(bad)),ok,raises(type_error(evaluable,bad/0))).
 law(set_prolog_stack(trail,low(-3+2)),ok,raises(domain_error(not_less_than_zero,-1))).
-law(set_prolog_stack(global,low(1<<90)),ok,
-    raises(representation_error(size_t(1237940039285380274899124224)))).
+law((prolog_stack_property(global,low(Old)), set_prolog_stack(global,low(1<<90)),
+     prolog_stack_property(global,low(New)), set_prolog_stack(global,low(Old)), New > Old), ok, [ok]).
 law(set_prolog_stack(global,limit(100)),ok,raises(permission_error(limit,stacks,100))).
 law((prolog_stack_property(global,factor(Old)),
      catch(set_prolog_stack(global,factor(2147483648)),_,true), prolog_stack_property(global,factor(New)),

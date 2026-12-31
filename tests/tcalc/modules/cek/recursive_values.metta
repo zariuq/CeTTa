@@ -27,6 +27,10 @@
      (data-path) "" LNil $strategy "Term" "\"Pair\"(\"Stuck\",\"Tick\")"))
 !(visited-left (strategy "RightFirst"))
 !(visited-left (strategy "LeftFirst"))
+!(visited-left (strategy "Inherited"))
+!(visited-left (strategy "InheritedFocus"))
+!(tcalc:cek-observe (observe (target (value "\"Envelope\"(\"Ok\",\"Spin\")")) (fuel 1000))
+    (data-path) "" LNil (strategy "Inherited") "Term" "\"Envelope\"(\"Tick\",\"Spin\")")
 !(tcalc:cek-observe (observe (target (value "\"Ok\"")) (fuel 1000)) (data-path) "" LNil
    "Strategy ByText for Data { Value { Ok; Pair(Value, Value); } Eval { seq Pair(left, right); seq Use(item); } }"
    "Term" "\"Use\"(\"Pair\"(\"Ok\",\"Stuck\"))")

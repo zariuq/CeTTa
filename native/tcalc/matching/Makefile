@@ -3,13 +3,16 @@ AR ?= ar
 BUILD ?= build
 CFLAGS ?= -O2 -std=c11 -Wall -Wextra -Werror
 DEVELOPMENT_REFERENCE ?= 0
-CPPFLAGS += -I. -I../tisa/text -I../tisa -DTISA_DEV_REFERENCE=$(DEVELOPMENT_REFERENCE)
+.DEFAULT_GOAL := all
+TISA_BUILD := $(BUILD)
+include ../tisa/build.mk
+CPPFLAGS += -I. $(TISA_INCLUDES) -DTISA_DEV_REFERENCE=$(DEVELOPMENT_REFERENCE)
 
 MATCH_VIEW_HEADERS = native_match_view.h ../../mam/cetta_mam_place.h
 
 OBJECTS = $(BUILD)/native_component.o $(BUILD)/native_match.o $(BUILD)/native_emit.o $(BUILD)/native_output.o $(BUILD)/native_match_view.o $(BUILD)/native_query.o \
-          $(BUILD)/native_admission.o $(BUILD)/native_predicate_query.o $(BUILD)/tisa_load.o $(BUILD)/tisa_ref.o \
-          $(BUILD)/tisa_x86.o $(BUILD)/tisa_print.o $(BUILD)/native_unify.o $(BUILD)/native_emit_image.o $(BUILD)/native_selection.o
+          $(BUILD)/native_admission.o $(BUILD)/native_predicate_query.o $(TISA_OBJECTS) \
+          $(BUILD)/native_unify.o $(BUILD)/native_emit_image.o $(BUILD)/native_selection.o
 
 .PHONY: all check
 TESTS = runtime loader_failure view view_failure query query_failure call_failures \
@@ -38,14 +41,6 @@ $(BUILD)/native_query.o: native_query.c native_query.h $(MATCH_VIEW_HEADERS) nat
 $(BUILD)/native_admission.o: native_admission.c native_admission.h native_query.h $(MATCH_VIEW_HEADERS) native_match.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 $(BUILD)/native_predicate_query.o: native_predicate_query.c native_predicate_query.h native_query.h $(MATCH_VIEW_HEADERS) native_match.h | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
-$(BUILD)/tisa_load.o: ../tisa/text/tisa_load.c ../tisa/text/tisa_load.h ../tisa/tisa.h | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
-$(BUILD)/tisa_ref.o: ../tisa/tisa_ref.c ../tisa/tisa_ref.h ../tisa/tisa.h | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
-$(BUILD)/tisa_x86.o: ../tisa/tisa_x86.c ../tisa/tisa_x86.h ../tisa/tisa.h | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
-$(BUILD)/tisa_print.o: ../tisa/tisa_print.c ../tisa/tisa_print.h ../tisa/tisa.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 $(BUILD)/native_unify.o: native_unify.S | $(BUILD)
 	$(CC) -c $< -o $@
@@ -115,22 +110,13 @@ check:
 	$(MAKE) DEVELOPMENT_REFERENCE=1 BUILD="$(abspath $(BUILD))/reference-checks" check
 endif
 
-$(OBJECTS): ../tisa/tisa.h ../tisa/tisa_ref.h ../tisa/tisa_x86.h ../tisa/tisa_print.h ../tisa/text/tisa_load.h
+$(filter-out $(TISA_OBJECTS),$(OBJECTS)): $(TISA_HEADERS)
 
 # Optional host client. CETTA names a checkout containing native/tcalc;
 # the standalone matching library has no CeTTa build dependency.
 .PHONY: check-tcalc
-ifeq ($(DEVELOPMENT_REFERENCE),1)
-check-tcalc: $(BUILD)/libnative_match.a
-	@test -n "$(CETTA)" || { echo 'set CETTA to the CeTTa checkout'; exit 1; }
-	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -D_POSIX_C_SOURCE=200809L -I"$(CETTA)/native/tcalc" \
-		test_tcalc_view.c native_tcalc_view.c $(BUILD)/libnative_match.a -o $(BUILD)/test_tcalc_view
-	$(BUILD)/test_tcalc_view
-	$(CC) $(CPPFLAGS) $(CFLAGS) -UNDEBUG -D_POSIX_C_SOURCE=200809L -I"$(CETTA)/native/tcalc" \
-		test_emit_tcalc.c native_tcalc_view.c $(BUILD)/libnative_match.a -o $(BUILD)/test_emit_tcalc
-	$(BUILD)/test_emit_tcalc
-
-else
 check-tcalc:
-	$(MAKE) DEVELOPMENT_REFERENCE=1 BUILD="$(abspath $(BUILD))/reference-checks" CETTA="$(CETTA)" check-tcalc
-endif
+	@test -n "$(CETTA)" || { echo 'set CETTA to the CeTTa checkout'; exit 1; }
+	$(MAKE) -C "$(CETTA)" BUILD=core HOST_MATCHING="$(CURDIR)" \
+		HOST_MATCHING_BUILD="$(abspath $(BUILD))$(if $(filter 1,$(DEVELOPMENT_REFERENCE)),,/reference-checks)" \
+		HOST_MATCHING_CFLAGS="$(CFLAGS)" test-tcalc-matching

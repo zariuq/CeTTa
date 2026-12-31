@@ -64,7 +64,7 @@ later hypothesis wins. Valid MM0 constructs that this encoding does not
 support -- dependent return types on terms or definitions, (input string) /
 (output string) declarations, dummy variables of an uninhabited sort used
 outside a binder, and definitions whose opening captures a variable of an
-argument -- stop with NotRead (exit 2), never Refused. So does an axiom or a
+argument -- stop with NotRead (exit 2), never Invalid. So does an axiom or a
 theorem with the name of another one, or of a term: MM0's own programs do not
 agree on such a library.
 
@@ -94,14 +94,14 @@ The exit status is that of the worst line:
 
   0  (Accepted N)              all N declarations are right
 
-  1  (Refused LINE WHY)        the text that begins on LINE does not parse:
+  1  (Invalid LINE WHY)        the text that begins on LINE does not parse:
      (NoParse N COLUMN (expected ...))
                                it goes wrong at this column of line N. At most
                                four signs or words that could stand there are
                                named: Name is any name, End is the end of the
                                text, and ... stands for more of them
      (NoToken N COLUMN)        nothing in the language is written like that
-     (Refused LINE NAME WHY)   declaration NAME on LINE is wrong. WHY is
+     (Invalid LINE NAME WHY)   declaration NAME on LINE is wrong. WHY is
                                (NotAdmitted WHAT) if a proof step does not
                                show the theorem, (NotFormed WHY) if a term or
                                definition equation is ill-formed, or a reader

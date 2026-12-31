@@ -1,0 +1,6 @@
+(cesta project/1 (compiler gcc) (out "out") (artifact-cache "../shared-cache")
+  (target data (kind generator) (inputs "value.metta" "value.txt")
+    (outputs "gen/value.h" "gen/value.c")
+    (command "HOST" "--quiet" "--no-results" "--lang" "petta" "value.metta"))
+  (target app (flags "-std=c11" "-O2" "-Wall" "-Werror") (depends data)
+    (sources "main.c") (source "gen/value.c" (include "gen"))))

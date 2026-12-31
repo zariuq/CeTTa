@@ -997,6 +997,44 @@ static void exercise_growth(void) {
     assert(released == before + n + n / 2 + 1);
 }
 
+typedef struct {
+    CettaLibraryContext *ctx;
+    unsigned visited, live;
+} HandleWalk;
+
+static bool count_handles(const Atom *term, void *data) {
+    HandleWalk *walk = data;
+    ++walk->visited;
+    if (cetta_native_handle_get_owned(walk->ctx, kind, (Atom *)term)) ++walk->live;
+    return false;
+}
+
+static void check_handle_walk(CettaLibraryContext *ctx, Arena *a, Atom *handle, Atom *printed) {
+    /* A large shared proof can sit beside a live handle. The printed
+     * spelling has no owner. Both orders exercise the same barrier. */
+    Atom *proof = printed;
+    for (unsigned i = 0; i < 80; ++i) proof = atom_expr2(a, proof, proof);
+    assert(cetta_native_handle_id_absent(proof, NULL));
+    assert(!cetta_native_handle_id_absent(handle, NULL));
+    Atom *part = atom_expr2(a, proof, handle);
+    Atom *root = atom_expr3(a, part, part, atom_expr2(a, handle, proof));
+    Atom unknown = *root;
+    unknown.structural_facts = 0;
+    for (unsigned i = 0; i < 2; ++i) {
+        Atom *tree = i ? &unknown : root;
+        HandleWalk full = {.ctx = ctx}, cut = {.ctx = ctx};
+        bool complete = false;
+        assert(!atom_graph_any_checked(tree, count_handles, NULL, &full, SIZE_MAX, &complete));
+        assert(complete && full.live == 1 && full.visited > 80);
+        assert(!atom_graph_any_checked(tree, count_handles, cetta_native_handle_id_absent,
+                                       &cut, 5, &complete));
+        assert(complete && cut.live == full.live && cut.visited == 5);
+        assert(!atom_graph_any_checked(tree, count_handles, cetta_native_handle_id_absent,
+                                       &cut, 4, &complete));
+        assert(!complete);
+    }
+}
+
 int main(void) {
     SymbolTable symbols;
     symbol_table_init(&symbols);
@@ -1025,6 +1063,7 @@ int main(void) {
     Atom *printed = cetta_native_handle_atom(&source, kind, id);
     assert(atom_eq(handle, printed));
     assert(!cetta_native_handle_get_owned(ctx, kind, printed));
+    check_handle_walk(ctx, &source, handle, printed);
     assert(!cetta_native_handle_get_owned(ctx, "wrong-kind", handle));
     int observed = 0;
     assert(!cetta_native_handle_read_owned(ctx, printed, kind, copy_integer, &observed));

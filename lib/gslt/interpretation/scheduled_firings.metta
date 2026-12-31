@@ -163,7 +163,7 @@
      (((Ok $boundary)
        (let* (((MapReading (MapTheory $sl $sv) $_) $from)
               ((MapTheory $tl $tv) $to))
-         (case (Pair (gslt:transform-theory $sl $sv) (gslt:transform-theory $tl $tv))
+         (case (Pair (gslt:inference-program $sl $sv LNil) (gslt:inference-program $tl $tv LNil))
            (((Pair (Compiled $_2 $_3 $source) (Compiled $_4 $_5 $target))
              (case (Pair (gslt:relation-environment $source $sr) (gslt:relation-environment $target $tr))
                (((Pair (Ok $a) (Ok $b))

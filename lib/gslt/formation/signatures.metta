@@ -188,16 +188,15 @@
       ($other (gslt:premise-typed-variables $pr)))))
 (= (gslt:names-of-premises LNil) LNil)
 (= (gslt:names-of-premises (LCons $p $ps)) (gslt:append (gslt:names-of-premise $p) (gslt:names-of-premises $ps)))
-; The same without the terms of tests, in which a name must be absent
-; or for which a judgment must have no answer. The test of a member gets
-; a value for a name of its own (gslt:asked-inside).
+; Names whose values matter outside freshness subjects. An absence or
+; comparison supplies no value, but it does use one. A freshness test
+; of the same parameter must wait for that value as well.
 (= (gslt:untested-names LNil) LNil)
 (= (gslt:untested-names (LCons $p $ps))
    (gslt:append
      (case $p
        (((fresh $x $t) (LCons $x LNil))
-        ((query $r $args) (if (condition:is-test $r) LNil (gslt:names-list $args)))
-        ((allof $c $x (query $r2 $args2)) (LCons $c (gslt:drop-name $x (gslt:names-list $args2))))
+        ((query $r $args) (gslt:names-list $args))
         ((allof $c $x $body) (LCons $c (gslt:drop-name $x (gslt:untested-names (LCons $body LNil)))))
         ($other (gslt:names-of-premise $p))))
      (gslt:untested-names $ps)))

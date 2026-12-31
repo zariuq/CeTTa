@@ -487,9 +487,9 @@ class Spec:
                 "determinate-pure-call pattern kinds must be variable, "
                 "atom, expression")
         if entries(pure_call, "selection-judgment") != [
-                ["selection-judgment", "whnf-disjoint"]]:
+                ["selection-judgment", "apart"]]:
             raise SpecError(
-                "determinate-pure-call selection must use whnf-disjoint")
+                "determinate-pure-call selection must use apart")
         self.register_instructions = [
             atom_text(item[1], "register-expression instruction")
             for item in entries(register, "instruction") if len(item) == 2
@@ -2358,10 +2358,11 @@ typedef enum {{
 {pure_call_pattern_kind_constants}
 }} CettaGsltPatternKind;
 
-/* Executable unique-match evidence generated from the pure-call component.
- * The runtime projects representation facts into this judgment; uncertainty
- * (including differences below a shared constructor) is deliberately not
- * evidence of determinacy. */
+/* Executable unique-match evidence generated from the pure-call component:
+ * whether two patterns differ in what their outermost nodes show. The runtime
+ * projects representation facts into this judgment. Two patterns are apart
+ * when it holds at some position below constructors that they share, and the
+ * runtime walks there. Uncertainty is deliberately not evidence. */
 static inline bool cetta_gslt_pure_call_whnf_disjoint(
     CettaGsltPatternKind left_kind,
     CettaGsltPatternKind right_kind,

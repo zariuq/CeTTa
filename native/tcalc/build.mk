@@ -83,12 +83,15 @@ native/tcalc/tcalc_scoped.%.o: CFLAGS += -I$(TCALC_REF_DIR)
 native/tcalc/tcalc_syntax.%.o native/tcalc/tcalc_proofs.%.o: CFLAGS += -I$(TCALC_REF_DIR)
 native/tcalc/tcalc_syntax.%.o: native/tcalc/tcalc_judgments.inc native/tcalc/tcalc_computed.inc native/tcalc/tcalc_natural.h native/tcalc/tcalc_sessions.inc native/tcalc/tcalc_typed.inc native/tcalc/tcalc_certificates.inc native/tcalc/tcalc_judgment_names.inc native/tcalc/tcalc_frontier.h native/tcalc/tcalc_contexts.h native/tcalc/tcalc_numbers.h native/tcalc/tcalc_names.h native/tcalc/tcalc_conclusions.h native/tcalc/tcalc_construct.h native/tcalc/tcalc_closed.h
 TCALC_PLACE_HEADERS := native/mam/cetta_mam_place.h native/mam/cetta_mam_place_env.h
-TCALC_READER_HEADERS := $(TCALC_PLACE_HEADERS) native/mam/cetta_mam_decimal.h
+TCALC_READER_HEADERS := $(TCALC_PLACE_HEADERS) native/mam/cetta_mam_decimal.h native/tcalc/tcalc_finite_parameters.inc
 native/tcalc/tcalc_syntax.%.o: $(TCALC_REF_DIR)/tcalc_binder_name.h $(TCALC_READER_HEADERS)
 TCALC_OWNERSHIP = cd native/tcalc && $(CESTA) export-c --std=c11 tcalc_core.cesta
 TCALC_OWNERSHIP_FLAGS = -- -I. -D_POSIX_C_SOURCE=200809L
 # The MeTTa module, its proof guest sessions, and native CeTTa spaces link into the host.
 SRC += $(TCALC_SRC) native/tcalc/tcalc_cetta_module.c native/tcalc/guest_session.c native/megalodon/mg_live_guest.c native/tcalc/guest_manifest.c native/tcalc/tcalc_space.c
+# Kernels of region words, compiled and run within a program.
+SRC += native/tcalc/words/lower.c native/tcalc/words/kernel_value.c
+native/tcalc/words/lower.%.o native/tcalc/words/kernel_value.%.o: CFLAGS += -Inative/tcalc -Inative/tcalc/tisa
 
 # Pinned starting theories use the JSON value reader in every build.
 ifeq ($(ENABLE_JSON_GSLT),0)
@@ -97,7 +100,7 @@ endif
 
 TCALC_HEADERS = $(addprefix native/tcalc/,tcalc_functional.h tcalc_core.h tcalc_find.h tcalc_flat_layout.h tcalc_records.h tcalc_term_facts.h tcalc_syntax.h tcalc_notation.h tcalc_actions.h \
 	tcalc_cli.h tcalc_x86.h tcalc_proofs.h tcalc_compiled.h tcalc_digits.h tcalc_natural.h tcalc_binder.h tcalc_spelling.inc tcalc_term_memo.h tcalc_memory.h tcalc_scoped.h tcalc_collection.h tcalc_formation.h tcalc_context.h tcalc_derivation.h tcalc_numbers.h tcalc_names.h tcalc_conclusions.h tcalc_construct.h tcalc_frontier.h tcalc_judgments.inc tcalc_computed.inc tcalc_sessions.inc tcalc_typed.inc tcalc_certificates.inc tcalc_judgment_names.inc tcalc_relation_calls.inc tcalc_presentations.inc tcalc_domains.inc tcalc_pool.h tcalc_qdag.h tcalc_cursor.h tcalc_binary.h x86/ordinary_flat_cesta.h \
-	tcalc_lists.generated.h tcalc_axes_enums.generated.h tcalc_axes_names.generated.h \
+	tcalc_finite_parameters.inc tcalc_lists.generated.h tcalc_axes_enums.generated.h tcalc_axes_names.generated.h \
 	tcalc_fire.generated.h) \
 	src/runner.h src/generated/runner_axes.generated.h src/generated/runner_lists.generated.h \
 	native/kernel/kernel.h native/kernel/tcalc_bridge.h native/kernel/batch.h native/open_memstream_v1.h \
@@ -114,9 +117,8 @@ ifeq ($(CESTA_BUILD),1)
 # The export is a tracked generated artifact (tools/generated_artifact.sh): its identity names the core,
 # the unit and its headers and the Cesta tool's own sources, so a fresh checkout uses the export as it is
 # and a change of any of them exports (and checks) the core again.
-TCALC_CORE_INPUTS = native/tcalc/tcalc_core.cesta $(TCALC_UNIT) $(TCALC_HEADERS) \
-	$(sort $(wildcard $(CESTA_SOURCE)/src/*.[ch] $(CESTA_SOURCE)/grammar/* $(CESTA_SOURCE)/presentations/*)) \
-	$(CESTA_SOURCE)/Makefile $(CESTA_SOURCE)/tools/embed.c
+CESTA_TOOL_INPUTS := $(addprefix $(CESTA_SOURCE)/,$(shell tools/cesta_tool.sh inputs "$(CESTA_SOURCE)"))
+TCALC_CORE_INPUTS = native/tcalc/tcalc_core.cesta $(TCALC_UNIT) $(TCALC_HEADERS) $(CESTA_TOOL_INPUTS)
 $(TCALC_CORE): $(TCALC_CORE_INPUTS) | $(CESTA)
 	@set -eu; \
 	if sh tools/generated_artifact.sh current $@.identity $@ -- $(TCALC_CORE_INPUTS); then exit 0; fi; \
@@ -567,7 +569,7 @@ test-tcalc-shortcuts-comparison: $(TCALC_TEST_DIR)/tcalc_main $(TCALC_SHORTCUTS_
 # test-tcalc-core runs.
 .PHONY: test-tcalc-planted-faults
 SUITE_COMPREHENSIVE_GATES += test-tcalc-planted-faults
-test-tcalc-planted-faults: $(TCALC_TEST_DIR)/tcalc_main
+test-tcalc-planted-faults: $(TCALC_TEST_DIR)/tcalc_main $(TCALC_SOLVER) $(TCALC_DEEP_CALL)
 	python3 -B tests/tcalc/check_planted_faults.py $(TCALC_TEST_DIR)/planted-faults $(CC) $(TCALC_TEST_CFLAGS) $(TCALC_TEST_INCLUDES) \
 		tests/tcalc/tcalc_main.c $(TCALC_SRC) native/tcalc/tcalc_inference.c $(CHECKED_SRC) $(TCALC_X86_LINK) $(TCALC_SOLVER) $(TCALC_DEEP_CALL)
 
@@ -878,14 +880,17 @@ test-tcalc-cek-must: $(BIN)
 	@$(abspath $(BIN)) tests/tcalc/modules/must/queries.metta > "$(TCALC_TEST_DIR)/cek-must.out"
 	@diff -u tests/tcalc/modules/must/queries.expected "$(TCALC_TEST_DIR)/cek-must.out"
 
-test-tcalc-modules: $(addprefix test-tcalc-suite-,$(TCALC_SUITES)) test-tcalc-cek-must
-test-tcalc-modules: test-tcalc-occurrence-answers
-.PHONY: test-tcalc-binary-float
-test-tcalc-modules: test-tcalc-binary-float
-test-tcalc-binary-float: $(BIN) tests/tcalc/check_binary_float.py langdef/definitions/ho/BinaryFloat.module
-	@python3 -B tests/tcalc/check_binary_float.py "$(abspath $(BIN))" "$(TCALC_TEST_DIR)"
+# A command-line module check includes these suites and scripts. Keep the
+# aggregate free of recipes so the stage runner can share them with
+# test-tcalc-scripts. The other module checks run together as before.
+.PHONY: test-tcalc-module-library test-tcalc-binary-float
+test-tcalc-modules: $(addprefix test-tcalc-suite-,$(TCALC_SUITES)) test-tcalc-binary-float
+test-tcalc-modules: test-tcalc-script-compiler_layers test-tcalc-module-library
+test-tcalc-binary-float: test-tcalc-script-binary_float
+test-tcalc-script-binary_float: tests/tcalc/check_binary_float.py langdef/definitions/ho/BinaryFloat.module
+test-tcalc-module-library: test-tcalc-cek-must test-tcalc-occurrence-answers
 
-test-tcalc-modules: test-tcalc-control-schemas
+test-tcalc-module-library: test-tcalc-control-schemas
 test-tcalc-control-schemas: $(BIN)
 	@mkdir -p "$(TCALC_TEST_DIR)"
 	@$(abspath $(BIN)) --lang petta tests/tcalc/control_publication.metta > "$(TCALC_TEST_DIR)/control-publication.out"
@@ -893,7 +898,7 @@ test-tcalc-control-schemas: $(BIN)
 
 # A question about a collection with an unknown rest against the answers for every small value of it.
 .PHONY: test-tcalc-unknown-rests
-test-tcalc-modules: test-tcalc-unknown-rests
+test-tcalc-module-library: test-tcalc-unknown-rests
 test-tcalc-unknown-rests: $(BIN)
 	@mkdir -p "$(TCALC_TEST_DIR)"
 	@$(abspath $(BIN)) --lang petta --no-results tests/tcalc/unknown_rests.metta > "$(TCALC_TEST_DIR)/unknown-rests.out"
@@ -902,7 +907,7 @@ test-tcalc-unknown-rests: $(BIN)
 
 # A carrier with a unit but without flattening: its answers, and the maps from and to it.
 .PHONY: test-tcalc-carrier-units
-test-tcalc-modules: test-tcalc-carrier-units
+test-tcalc-module-library: test-tcalc-carrier-units
 test-tcalc-carrier-units: $(BIN)
 	@mkdir -p "$(TCALC_TEST_DIR)"
 	@$(abspath $(BIN)) --lang petta --no-results tests/tcalc/carrier_units.metta > "$(TCALC_TEST_DIR)/carrier-units.out"
@@ -910,7 +915,7 @@ test-tcalc-carrier-units: $(BIN)
 
 # A value that only the result of a rule names: a claim about one step settles it.
 .PHONY: test-tcalc-asked-results
-test-tcalc-modules: test-tcalc-asked-results
+test-tcalc-module-library: test-tcalc-asked-results
 test-tcalc-asked-results: $(BIN)
 	@mkdir -p "$(TCALC_TEST_DIR)"
 	@$(abspath $(BIN)) --lang petta --no-results tests/tcalc/asked_results.metta > "$(TCALC_TEST_DIR)/asked-results.out"
@@ -918,7 +923,7 @@ test-tcalc-asked-results: $(BIN)
 
 # Maps between rules that leave the rest of a collection open.
 .PHONY: test-tcalc-rest-maps
-test-tcalc-modules: test-tcalc-rest-maps
+test-tcalc-module-library: test-tcalc-rest-maps
 test-tcalc-rest-maps: $(BIN)
 	@mkdir -p "$(TCALC_TEST_DIR)"
 	@$(abspath $(BIN)) --lang petta --no-results tests/tcalc/rest_maps.metta > "$(TCALC_TEST_DIR)/rest-maps.out"
@@ -926,7 +931,7 @@ test-tcalc-rest-maps: $(BIN)
 
 # An inequality between collections with an open rest, in a rule.
 .PHONY: test-tcalc-apart-open-rest
-test-tcalc-modules: test-tcalc-apart-open-rest
+test-tcalc-module-library: test-tcalc-apart-open-rest
 test-tcalc-apart-open-rest: $(BIN)
 	@mkdir -p "$(TCALC_TEST_DIR)"
 	@$(abspath $(BIN)) --lang petta tests/petta/tcalc_apart_open_rest_rewrite.metta > "$(TCALC_TEST_DIR)/apart-open-rest.out"
@@ -936,7 +941,7 @@ test-tcalc-apart-open-rest: $(BIN)
 # secrets. Each has a wrong variant that has to be noticed.
 TCALC_USES = voting double_votes growing_library secrets purses
 .PHONY: test-tcalc-uses
-test-tcalc-modules: test-tcalc-uses
+test-tcalc-module-library: test-tcalc-uses
 test-tcalc-uses: $(BIN)
 	@mkdir -p "$(TCALC_TEST_DIR)"
 	@set -e; for use in $(TCALC_USES); do \
@@ -948,14 +953,14 @@ test-tcalc-uses: $(BIN)
 
 # Several premises about each member of a collection, and the proofs of them.
 .PHONY: test-tcalc-member-premises
-test-tcalc-modules: test-tcalc-member-premises
+test-tcalc-module-library: test-tcalc-member-premises
 test-tcalc-member-premises: $(BIN)
 	@mkdir -p "$(TCALC_TEST_DIR)"
 	@$(abspath $(BIN)) --lang petta --no-results tests/tcalc/member_premises.metta > "$(TCALC_TEST_DIR)/member-premises.out"
 	@diff -u tests/tcalc/member_premises.expected "$(TCALC_TEST_DIR)/member-premises.out"
 
 .PHONY: test-tcalc-replacement-in-extended
-test-tcalc-modules: test-tcalc-replacement-in-extended
+test-tcalc-module-library: test-tcalc-replacement-in-extended
 test-tcalc-replacement-in-extended: $(BIN)
 	@mkdir -p "$(TCALC_TEST_DIR)"
 	@set -e; for language in petta he; do for profile in "" "--profile extended"; do \
@@ -973,12 +978,12 @@ test-lib-ast: $(BIN)
 
 # That library and the layers of the compiler (lib/gslt/README.md).
 .PHONY: test-tcalc-compiler-layers
-test-tcalc-modules: test-tcalc-compiler-layers
+test-tcalc-module-library: test-lib-ast
 test-tcalc-compiler-layers: test-lib-ast test-tcalc-script-compiler_layers
 
 .PHONY: test-tcalc-modules tcalc-modules-regenerate
 SUITE_CORRECTNESS_GATES += test-tcalc-modules
-test-tcalc-modules: $(BIN)
+test-tcalc-module-library: $(BIN)
 	@sh tests/tcalc/modules/run.sh $(abspath $(BIN)) $(abspath $(TCALC_TEST_DIR))/modules
 tcalc-modules-regenerate: $(BIN)
 	@set -eu; test -n "$(MEGALODON_MODULE)" || { echo "give MEGALODON_MODULE=<path to MegalodonKernel.module>"; exit 1; }; \

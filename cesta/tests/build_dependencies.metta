@@ -1,0 +1,127 @@
+; Exercise ordinary Make dependency tracking for mixed C and Cesta units.
+; A deleted generated cache must be harmless, while editing the shared
+; header must rebuild both objects and relink.
+!(import! &self "cesta_test.metta")
+!(import! &self "native_cases.metta")
+
+(= (deps:unit) "(unit (fn int value (void) (return FACTOR)))\n")
+
+(= (deps:project $dir $cc)
+   (let* (($_unit (fixture:save $dir "value.cesta" (deps:unit)))
+          ($_main (fixture:save $dir "main.c" "int value(void);int main(void){return value()==FACTOR?0:1;}\n"))
+          ($_header (fixture:save $dir "constants.h" "#define FACTOR 4\n"))
+          ($file (str:join ""
+            (".DEFAULT_GOAL := app\nCPPFLAGS := -include constants.h\n"
+             "CFLAGS := -std=c11 -O3 -g0 -Wall -Wextra -Werror -MMD -MP\n"
+             "export CESTA_BUILD_DIR := $(CURDIR)/build/cesta-generated\n"
+             "include " (ct:source "cesta.mk")
+             "\napp: main.o value.o\n\t$(CC) $(LDFLAGS) $^ $(LDLIBS) -o $@\n"
+             "-include main.d value.d\n")))
+          ($_saved (fixture:save $dir "Makefile" $file))
+          ($compiler (str:concat "CC=" $cc))
+          ($tool (str:concat "CESTA=" (ct:cesta))))
+     ("make" "-s" $compiler $tool)))
+
+(= (deps:timestamps $dir)
+   (let* (($raw (fixture:run $dir ("stat" "-c" "%y" "main.o" "value.o" "app")))
+          ($times (str:split "\n" (str:trim $raw)))
+          ($_count (ct:require (== (size-atom $times) 3) (MissingMtimes $raw))))
+     $times))
+
+(= (deps:later $before $after)
+   (map-atom (0 1 2) $i
+     (ct:require (< (str:compare (index-atom $before $i) (index-atom $after $i)) 0)
+                 (MissingRebuild $i $before $after))))
+
+(= (deps:authored $key $data $file)
+   (ct:require (and (ct:contains $data $file) (not (ct:contains $data "cesta-generated")))
+               (WrongDependency $key $file $data)))
+
+(= (deps:incremental $dir $cc)
+   (let* (($command (deps:project $dir $cc))
+          ($_initial (fixture:run $dir $command))
+          ($_app (fixture:run $dir ("./app")))
+          ($depfile (ct:read (fixture:path $dir "value.d")))
+          ($_value (deps:authored $cc $depfile "value.cesta"))
+          ($_header (ct:require (ct:contains $depfile "constants.h") (MissingHeader $cc $depfile)))
+          ($before (deps:timestamps $dir))
+          ($_repeat (fixture:run $dir $command))
+          ($_stable (ct:require (== $before (deps:timestamps $dir)) (SpuriousRebuild $cc)))
+          ; Pin the cache location in this project so the removal is always exercised.
+          ($_move (fixture:run $dir ("mv" "build/cesta-generated" "retained-cache")))
+          ($_again (fixture:run $dir $command))
+          ($_independent (ct:require (== $before (deps:timestamps $dir)) (DependsOnCache $cc)))
+          ($_edit (fixture:save $dir "constants.h" "#define FACTOR 7\n"))
+          ($_rebuild (fixture:run $dir $command))
+          ($_new (fixture:run $dir ("./app")))
+          ($later (deps:timestamps $dir))
+          ($_changed (deps:later $before $later))
+          ($_cesta (fixture:save $dir "value.cesta" "(unit (fn int value (void) (return (+ FACTOR 1))))\n"))
+          ($_main (fixture:save $dir "main.c" "int value(void);int main(void){return value()==FACTOR+1?0:1;}\n"))
+          ($_built (fixture:run $dir $command))
+          ($_fresh (deps:later $later (deps:timestamps $dir))))
+     (fixture:run $dir ("./app"))))
+
+(= (deps:space $dir $cc)
+   (let* (($source (fixture:save $dir "source value.cesta" (deps:unit)))
+          ($args ("-std=c11" "-MMD" "-MP" "-MF" "spaced.d" "-include" "constants.h" "-c" $source "-o" "spaced.o"))
+          ($_built (fixture:run $dir (fixture:cc $cc () $args)))
+          ($deps (ct:read (fixture:path $dir "spaced.d"))))
+     (deps:authored $cc $deps "source\\ value.cesta")))
+
+(= (deps:convert $dir $cc $input $key)
+   (let* (($tool (ct:cesta))
+          ($stem (ct:replace $key "/" "-"))
+          ($doc (fixture:run $dir ($tool "convert" "--from" "compact-c/2" "--to" $key $input)))
+          ($source (fixture:save $dir (str:concat $stem ".cesta") $doc))
+          ($obj (fixture:path $dir (str:concat $stem ".o")))
+          ($flags ("-std=gnu11" "-Wall" "-Wextra" "-Werror")))
+     (fixture:run $dir (fixture:cc $cc $flags ("-c" $source "-o" $obj)))))
+
+(= (deps:modes $cc)
+   (("MM-stdout" ("-MM") stdout)
+    ("M-stdout" ("-M") stdout)
+    ("MM-output" ("-MM" "-o" "specified.dep") "specified.dep")
+    ("MM-MF" ("-MM" "-MF" "specified.dep") "specified.dep")
+    ("MMD-stdout" ("-c" "-MMD" "-MF" "-" "-o" "answer.o") stdout)
+    ("assembly" ("-S" "-MMD" "-o" "answer.s") "answer.d")
+    ("preprocess" ("-E" "-MMD" "-o" "answer.i") "answer.d")
+    ("link" ("-MMD" "-o" "answer") "answer.d")
+    ("link-default" ("-MMD") (if (== $cc "gcc") "a-answer.d" "answer.d"))))
+
+(= (deps:mode $dir $cc ($name $flags $target))
+   (let* (($path (fixture:path $dir $name))
+          ($_ready (ct:mkdir $path))
+          ($_input (fixture:save $path "answer.cesta" "(unit (fn int main (void) (return 0)))\n"))
+          ($data (fixture:run $path (fixture:cc $cc (cons-atom "-std=c11" $flags) ("answer.cesta"))))
+          ($deps (if (== $target stdout) $data (ct:read (fixture:path $path $target))))
+          ($_verified (deps:authored ($name $cc) $deps "answer.cesta"))
+          ($_linked (case $name
+                      (("link" (fixture:run $path ("./answer")))
+                       ("link-default" (fixture:run $path ("./a.out")))
+                       ($_ true)))))
+     $name))
+
+(= (deps:compiler $cc)
+   (let* (($dir (fixture:dir $cc))
+          ($_make (deps:incremental $dir $cc))
+          ($_space (deps:space $dir $cc))
+          ($raw (fixture:save $dir "sealed-input.cesta" "(unit (fn int answer (void) (return 4)))\n"))
+          ($keys ("ast/1" "compact-c/1" "compact-c/2" "cmera-style/1"))
+          ($compiled (map-atom $keys $key (deps:convert $dir $cc $raw $key)))
+          ($modes (map-atom (deps:modes $cc) $row (deps:mode $dir $cc $row)))
+          ($_all (ct:require (and (== (size-atom $modes) 9) (== (size-atom $compiled) 4))
+                            (MissingDependencyModes $cc))))
+     (JsonObject ((JsonPair "compiler" $cc) (JsonPair "header_rebuild" true)
+                  (JsonPair "source_rebuild" true) (JsonPair "unchanged_no_rebuild" true)
+                  (JsonPair "expendable_generated_cache" true) (JsonPair "explicit_dependency_path" true)
+                  (JsonPair "spaced_source_dependency" true) (JsonPair "automatic_versioned_presentation" true)
+                  (JsonPair "native_dependency_modes" (JsonArray $modes))))))
+
+(= (deps:suite)
+   (let* (($rows (map-atom ("gcc" "clang") $cc (deps:compiler $cc)))
+          ($_saved (ct:summary "build-dependencies/summary.json" (JsonArray $rows))))
+     (Passed "Cesta build dependencies passed GCC/Clang header and source edits, cache removal, four input styles and nine modes per compiler")))
+
+!(ct:begin "build-dependencies")
+!(ct:check (collapse (deps:suite)))

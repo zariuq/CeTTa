@@ -39,7 +39,7 @@
      (((Ok (LCons $stage $proofs))
        (case (gslt:lookup-type $seen $stage)
          ((none
-           (case (gslt:compile-probe-stage $stage $library)
+           (case (gslt:compile-inference-stage $stage $library)
              (((Ok (StageProgram $stage $_ $program))
                (case (event:rows $program $proofs $profile)
                  (((Ok $rows) (event:tables $rest $library $profile (LCons ($stage (Table $program $rows)) $seen)))
@@ -87,7 +87,7 @@
 
 (= (event:action $from $to $map $library $profile)
    (if (ind:identity-map $from $to $map) identity
-       (ind:hop-action $from $to $map $library $profile)))
+       (ind:receipt-action $from $to $map $library $profile)))
 
 (= (event:arrow $tables $from $to $action $indices $profile)
    (case (Pair (gslt:lookup-type $tables $from) (gslt:lookup-type $tables $to))
@@ -758,7 +758,7 @@
       ($bad $bad))))
 
 (= (event:match-source $from $slots $hops $lib $profile)
-   (case (gslt:compile-probe-stage $from $lib)
+   (case (gslt:compile-inference-stage $from $lib)
      (((Ok (StageProgram $at $source $program))
        (case (event:permutation $slots)
          (((Ok $columns)

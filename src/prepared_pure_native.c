@@ -41,7 +41,7 @@
  * begins again. */
 #include "prepared_pure_native.h"
 
-#include "../native/tcalc/tisa/tisa_ref.h"
+#include "../native/tcalc/tisa/tisa_builder.h"
 #include "../native/tcalc/tisa/tisa_x86.h"
 
 #include <stdio.h>
@@ -110,7 +110,7 @@ enum {
 
 /* The run's codes, in ret_val. */
 enum { PPN_CODE_ANSWER = 0, PPN_CODE_EMPTY, PPN_CODE_DECLINE, PPN_CODE_ROOM,
-       PPN_CODE_YIELD, PPN_CODE_HEAP, PPN_CODE_OPEN, PPN_CODE_PIECE };
+       PPN_CODE_YIELD, PPN_CODE_HEAP, PPN_CODE_OPEN, PPN_CODE_PIECE, PPN_CODE_ASK };
 
 /* t-ISA registers.  A division wants R2 and R8 for itself. */
 enum { R1 = 1, R2, R3, R4, R_PC, R6, R7, R8, R_FRAME, R_STATE, R_FRAMES };
@@ -120,11 +120,21 @@ enum { R1 = 1, R2, R3, R4, R_PC, R6, R7, R8, R_FRAME, R_STATE, R_FRAMES };
 enum { R_ANSWER = R2, PPN_REGISTER_ARGUMENTS = 3 };
 static const uint8_t argument_register[PPN_REGISTER_ARGUMENTS] = {R3, R6, R7};
 
+/* A question of the code: words [first, +count) of its answer go to the registers
+ * that `places` says; without an answer the run goes on at `target`. */
+typedef struct {
+    uint32_t number, target, first, count;
+} Question;
+
+/* Word `word` of an answer goes to register `reg`, whose type is `type`. */
+typedef struct {
+    uint32_t word, reg;
+    PpnType type;
+} AnswerPlace;
+
 struct PpnImage {
-    TcIsaProgram program;
+    TcIsaProgram entry; /* only the region and argument declarations survive compilation */
     TcIsaX86 code;
-    TcIsaStmt **chunks;
-    size_t chunk_len, chunk_used;
     uint32_t frame_bytes;
     uint32_t root_code, root_registers, root_argument_base, root_arguments;
     uint32_t piece_results;
@@ -143,6 +153,10 @@ struct PpnImage {
     PpnHeap heap;
     size_t constant_words; /* the heap's prefix of the program's constants */
     PpnOpen *open;
+    PpnAsk *ask;
+    void *asker;
+    Question *questions; /* by code, NULL without any */
+    AnswerPlace *places;
     PpnCapturePrefix *capture_prefix;
     size_t most_bytes, most_heap, most_frames; /* the program's limit, the call's; 0: none */
     /* What the collector reads: each body's register types, the body of
@@ -165,95 +179,47 @@ struct PpnImage {
 #endif
     size_t code_len;
     size_t block_words;
-    const char *declined;  /* why the last run declined */
+    const char *declined;  /* why the last run declined, */
+    bool overflowed;       /* and whether for that */
     uint32_t tight;        /* its collections that gave little */
     uint64_t turns;        /* of the last run */
 };
 
 static bool heap_reserve(PpnHeap *heap, size_t words);
 
+/* The arguments and constants have their storage already. Only these three
+ * operations can ask for more room and go on in the middle of a run. */
+static bool may_grow_heap(const PpnImage *im) {
+    return im->block_words != 0u || im->open != NULL || im->questions != NULL;
+}
+
 /* ---- statements ---------------------------------------------------------- */
 
-typedef struct {
-    PpnImage *image;
-    bool failed;
-} Builder;
+typedef TcIsaArena Builder;
 
-static TcIsaStmt *node(Builder *b) {
-    PpnImage *im = b->image;
-    enum { CHUNK = 1024 };
-    if (b->failed)
-        return NULL;
-    if (im->chunk_len == 0u || im->chunk_used == CHUNK) {
-        TcIsaStmt **chunks = realloc(im->chunks, sizeof(*chunks) * (im->chunk_len + 1u));
-        TcIsaStmt *chunk = chunks ? calloc(CHUNK, sizeof(*chunk)) : NULL;
-        if (!chunk) {
-            if (chunks)
-                im->chunks = chunks;
-            b->failed = true;
-            return NULL;
-        }
-        im->chunks = chunks;
-        im->chunks[im->chunk_len++] = chunk;
-        im->chunk_used = 0u;
-    }
-    return &im->chunks[im->chunk_len - 1u][im->chunk_used++];
-}
-
-static const TcIsaStmt *instr(Builder *b, TcIsaInstr ins) {
-    TcIsaStmt *s = node(b);
-    if (!s)
-        return NULL;
-    s->kind = TISA_CTRL_INSTR;
-    s->u.instr = ins;
-    return s;
-}
-
+/* Short forms for nested t-ISA blocks. */
 static const TcIsaStmt *seq(Builder *b, const TcIsaStmt *x, const TcIsaStmt *y) {
-    if (!x)
-        return y;
-    if (!y)
-        return x;
-    TcIsaStmt *s = node(b);
-    if (!s)
-        return NULL;
-    s->kind = TISA_CTRL_SEQ;
-    s->u.seq.first = x;
-    s->u.seq.second = y;
-    return s;
+    return tisa_stmt_seq(b, x, y);
 }
 
 static const TcIsaStmt *when(Builder *b, uint8_t cond, const TcIsaStmt *then_b,
                              const TcIsaStmt *else_b) {
-    TcIsaStmt *s = node(b);
-    if (!s)
-        return NULL;
-    s->kind = TISA_CTRL_IF;
-    s->u.if_cond.cond_reg = cond;
-    s->u.if_cond.then_branch = then_b;
-    s->u.if_cond.else_branch = else_b;
-    return s;
+    return tisa_stmt_if(b, cond, then_b, else_b);
 }
 
 static const TcIsaStmt *leave(Builder *b, uint64_t code) {
-    TcIsaStmt *r = node(b);
-    if (!r)
-        return NULL;
-    r->kind = TISA_CTRL_RETURN;
-    r->u.ret.outcome = TISA_OUTCOME_FIRED;
-    r->u.ret.ret_reg = R1;
-    return seq(b, instr(b, (TcIsaInstr){.op = TISA_OP_IMM, .ty = TISA_TYPE_U64,
-                                        .dst = R1, .imm64 = code}), r);
+    return seq(b, tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_IMM, .ty = TISA_TYPE_U64,
+                                                  .dst = R1, .imm64 = code}),
+               tisa_stmt_return(b, TISA_OUTCOME_FIRED, R1));
 }
 
 /* A loop whose turns each pay `units` of the run's allowance; one that is not
  * paid for runs `pause` instead. */
 static const TcIsaStmt *funded(Builder *b, uint32_t units, const TcIsaStmt *body,
                                const TcIsaStmt *pause) {
-    TcIsaStmt *s = node(b);
+    TcIsaStmt *s = tisa_stmt_new(b, TISA_CTRL_FUNDED_LOOP);
     if (!s)
         return NULL;
-    s->kind = TISA_CTRL_FUNDED_LOOP;
     s->u.funded_loop.units = units;
     s->u.funded_loop.body = body;
     s->u.funded_loop.pause = pause;
@@ -262,47 +228,43 @@ static const TcIsaStmt *funded(Builder *b, uint32_t units, const TcIsaStmt *body
 
 /* The end of the innermost such loop. */
 static const TcIsaStmt *leave_loop(Builder *b) {
-    TcIsaStmt *s = node(b);
-    if (!s)
-        return NULL;
-    s->kind = TISA_CTRL_LEAVE;
-    return s;
+    return tisa_stmt_new(b, TISA_CTRL_LEAVE);
 }
 
 static const TcIsaStmt *imm(Builder *b, uint8_t dst, uint64_t value) {
-    return instr(b, (TcIsaInstr){.op = TISA_OP_IMM, .ty = TISA_TYPE_U64,
-                                 .dst = dst, .imm64 = value});
+    return tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_IMM, .ty = TISA_TYPE_U64,
+                                           .dst = dst, .imm64 = value});
 }
 
 static const TcIsaStmt *imm_bool(Builder *b, uint8_t dst, bool value) {
-    return instr(b, (TcIsaInstr){.op = TISA_OP_IMM, .ty = TISA_TYPE_BOOL,
-                                 .dst = dst, .imm64 = value ? 1u : 0u});
+    return tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_IMM, .ty = TISA_TYPE_BOOL,
+                                           .dst = dst, .imm64 = value ? 1u : 0u});
 }
 
 static const TcIsaStmt *mov(Builder *b, uint8_t dst, uint8_t src) {
-    return instr(b, (TcIsaInstr){.op = TISA_OP_MOV, .ty = TISA_TYPE_U64,
-                                 .dst = dst, .src1 = src});
+    return tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_MOV, .ty = TISA_TYPE_U64,
+                                           .dst = dst, .src1 = src});
 }
 
 static const TcIsaStmt *bin(Builder *b, TcIsaBinOp op, TcIsaValType ty,
                             uint8_t dst, uint8_t x, uint8_t y) {
-    return instr(b, (TcIsaInstr){.op = TISA_OP_BIN, .subop = (uint8_t)op,
-                                 .ty = ty, .dst = dst, .src1 = x, .src2 = y});
+    return tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_BIN, .subop = (uint8_t)op,
+                                           .ty = ty, .dst = dst, .src1 = x, .src2 = y});
 }
 
 /* dst := x op the constant k. */
 static const TcIsaStmt *bin_imm(Builder *b, TcIsaBinOp op, TcIsaValType ty,
                                 uint8_t dst, uint8_t x, uint64_t k) {
-    return instr(b, (TcIsaInstr){.op = TISA_OP_BIN, .subop = (uint8_t)op,
-                                 .ty = ty, .dst = dst, .src1 = x,
-                                 .bit_width = 1u, .imm64 = k});
+    return tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_BIN, .subop = (uint8_t)op,
+                                           .ty = ty, .dst = dst, .src1 = x,
+                                           .bit_width = 1u, .imm64 = k});
 }
 
 static const TcIsaStmt *shift(Builder *b, TcIsaShiftOp op, uint8_t dst,
                               uint8_t src, uint8_t by) {
-    return instr(b, (TcIsaInstr){.op = TISA_OP_SHIFT, .subop = (uint8_t)op,
-                                 .ty = TISA_TYPE_U64, .dst = dst, .src1 = src,
-                                 .bit_width = by});
+    return tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_SHIFT, .subop = (uint8_t)op,
+                                           .ty = TISA_TYPE_U64, .dst = dst, .src1 = src,
+                                           .bit_width = by});
 }
 
 static const TcIsaStmt *shl(Builder *b, uint8_t dst, uint8_t src, uint8_t by) {
@@ -319,66 +281,66 @@ static const TcIsaStmt *shrs(Builder *b, uint8_t dst, uint8_t src, uint8_t by) {
 
 static const TcIsaStmt *pick(Builder *b, uint8_t dst, uint8_t cond,
                              uint8_t if_true, uint8_t if_false) {
-    return instr(b, (TcIsaInstr){.op = TISA_OP_SELECT, .ty = TISA_TYPE_U64,
-                                 .dst = dst, .src3 = cond, .src1 = if_true,
-                                 .src2 = if_false});
+    return tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_SELECT, .ty = TISA_TYPE_U64,
+                                           .dst = dst, .src3 = cond, .src1 = if_true,
+                                           .src2 = if_false});
 }
 
 static const TcIsaStmt *cmp(Builder *b, TcIsaCmpCond cond, uint8_t dst,
                             uint8_t x, uint8_t y) {
-    return instr(b, (TcIsaInstr){.op = TISA_OP_CMP, .subop = (uint8_t)cond,
-                                 .ty = TISA_TYPE_U64, .dst = dst, .src1 = x,
-                                 .src2 = y});
+    return tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_CMP, .subop = (uint8_t)cond,
+                                           .ty = TISA_TYPE_U64, .dst = dst, .src1 = x,
+                                           .src2 = y});
 }
 
 static const TcIsaStmt *cmp_imm(Builder *b, TcIsaCmpCond cond, uint8_t dst,
                                 uint8_t x, uint64_t k) {
-    return instr(b, (TcIsaInstr){.op = TISA_OP_CMP, .subop = (uint8_t)cond,
-                                 .ty = TISA_TYPE_U64, .dst = dst, .src1 = x,
-                                 .bit_width = 1u, .imm64 = k});
+    return tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_CMP, .subop = (uint8_t)cond,
+                                           .ty = TISA_TYPE_U64, .dst = dst, .src1 = x,
+                                           .bit_width = 1u, .imm64 = k});
 }
 
 static const TcIsaStmt *base(Builder *b, uint8_t dst, uint8_t region) {
-    return instr(b, (TcIsaInstr){.op = TISA_OP_LOAD, .ty = TISA_TYPE_PTR,
-                                 .subop = TISA_MEM_U64, .region_id = TISA_REGION_FRAME,
-                                 .dst = dst, .src1 = TISA_V0,
-                                 .disp32 = (int32_t)(16u * region)});
+    return tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_LOAD, .ty = TISA_TYPE_PTR,
+                                           .subop = TISA_MEM_U64, .region_id = TISA_REGION_FRAME,
+                                           .dst = dst, .src1 = TISA_V0,
+                                           .disp32 = (int32_t)(16u * region)});
 }
 
 static const TcIsaStmt *length(Builder *b, uint8_t dst, uint8_t region) {
-    return instr(b, (TcIsaInstr){.op = TISA_OP_LOAD, .ty = TISA_TYPE_U64,
-                                 .subop = TISA_MEM_U64, .region_id = TISA_REGION_FRAME,
-                                 .dst = dst, .src1 = TISA_V0,
-                                 .disp32 = (int32_t)(16u * region + 8u)});
+    return tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_LOAD, .ty = TISA_TYPE_U64,
+                                           .subop = TISA_MEM_U64, .region_id = TISA_REGION_FRAME,
+                                           .dst = dst, .src1 = TISA_V0,
+                                           .disp32 = (int32_t)(16u * region + 8u)});
 }
 
 static const TcIsaStmt *addr(Builder *b, uint8_t region, uint8_t dst,
                              uint8_t base_reg, uint8_t index, int32_t disp) {
-    return instr(b, (TcIsaInstr){.op = TISA_OP_ADDR, .ty = TISA_TYPE_PTR,
-                                 .region_id = region, .dst = dst, .src1 = base_reg,
-                                 .src2 = index, .scale_lg2 = 0u, .disp32 = disp});
+    return tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_ADDR, .ty = TISA_TYPE_PTR,
+                                           .region_id = region, .dst = dst, .src1 = base_reg,
+                                           .src2 = index, .scale_lg2 = 0u, .disp32 = disp});
 }
 
 static const TcIsaStmt *load(Builder *b, uint8_t region, uint8_t dst,
                              uint8_t ptr, int32_t disp) {
-    return instr(b, (TcIsaInstr){.op = TISA_OP_LOAD, .ty = TISA_TYPE_U64,
-                                 .subop = TISA_MEM_U64, .region_id = region,
-                                 .dst = dst, .src1 = ptr, .disp32 = disp});
+    return tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_LOAD, .ty = TISA_TYPE_U64,
+                                           .subop = TISA_MEM_U64, .region_id = region,
+                                           .dst = dst, .src1 = ptr, .disp32 = disp});
 }
 
 static const TcIsaStmt *store(Builder *b, uint8_t region, uint8_t ptr,
                               int32_t disp, uint8_t value) {
-    return instr(b, (TcIsaInstr){.op = TISA_OP_STORE, .ty = TISA_TYPE_U64,
-                                 .subop = TISA_MEM_U64, .region_id = region,
-                                 .src1 = ptr, .src2 = value, .disp32 = disp});
+    return tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_STORE, .ty = TISA_TYPE_U64,
+                                           .subop = TISA_MEM_U64, .region_id = region,
+                                           .src1 = ptr, .src2 = value, .disp32 = disp});
 }
 
 /* The constant k to memory. */
 static const TcIsaStmt *store_imm(Builder *b, uint8_t region, uint8_t ptr,
                                   int32_t disp, uint64_t k) {
-    return instr(b, (TcIsaInstr){.op = TISA_OP_STORE, .ty = TISA_TYPE_U64,
-                                 .subop = TISA_MEM_U64, .region_id = region,
-                                 .src1 = ptr, .disp32 = disp, .bit_width = 1u, .imm64 = k});
+    return tisa_stmt_instr(b, (TcIsaInstr){.op = TISA_OP_STORE, .ty = TISA_TYPE_U64,
+                                           .subop = TISA_MEM_U64, .region_id = region,
+                                           .src1 = ptr, .disp32 = disp, .bit_width = 1u, .imm64 = k});
 }
 
 /* ---- types --------------------------------------------------------------- */
@@ -416,6 +378,13 @@ static PpnType *reg_type(Types *t, uint32_t body, uint32_t reg) {
 }
 
 static bool op_is_comparison(uint8_t op) { return op >= PPN_EQ; }
+static bool op_is_boolean(uint8_t op) { return op >= PPN_AND && op <= PPN_NOT; }
+
+/* Whether the host may compute the code (PpnCode.hosted), or always does. */
+static bool can_ask(const PpnCode *code) {
+    return code->kind == PPN_ASK ||
+        (code->hosted && (code->kind == PPN_BINARY || code->kind == PPN_BRANCH_BINARY));
+}
 
 static bool falls_through(const PpnCode *code) {
     return !code->returns && code->kind != PPN_JUMP && code->kind != PPN_TAIL_CALL &&
@@ -425,7 +394,18 @@ static bool falls_through(const PpnCode *code) {
 static bool can_jump(const PpnCode *code) {
     return code->kind == PPN_BRANCH || code->kind == PPN_BRANCH_BINARY ||
         code->kind == PPN_JUMP || (code->kind == PPN_MATCH && code->target != PPN_NO_TARGET) ||
-        code->kind == PPN_PROTECT || code->kind == PPN_RELEASE;
+        code->kind == PPN_PROTECT || code->kind == PPN_RELEASE ||
+        (code->kind == PPN_ASK && code->target != PPN_NO_TARGET);
+}
+
+/* Whether a call or a question puts its answer in register reg. */
+static bool answers_in(const PpnView *v, const PpnCode *code, uint32_t reg) {
+    if (code->kind == PPN_CALL || code->kind == PPN_BINARY)
+        return !code->returns && code->dst == reg;
+    for (uint32_t k = 0u; code->kind == PPN_ASK && k < code->op_count; k++)
+        if (v->match_ops[code->first_op + k].operand == reg)
+            return true;
+    return false;
 }
 
 /* For each code where an answer of none goes on that it gives, or a call that
@@ -542,7 +522,8 @@ static void find_live(const PpnView *v, const uint32_t *body_of, const uint32_t 
             else
                 memset(now, 0, words * sizeof(*now));
             const PpnMatchOp *ops = &v->match_ops[code->first_op];
-            uint32_t op_count = code->kind == PPN_MATCH ? code->op_count : 0u;
+            uint32_t op_count = code->kind == PPN_MATCH || code->kind == PPN_ASK
+                ? code->op_count : 0u;
             if (code->kind == PPN_MOVE || code->kind == PPN_BINARY || code->kind == PPN_BUILD ||
                 code->kind == PPN_CALL)
                 dead_register(now, width, code->dst);
@@ -562,7 +543,7 @@ static void find_live(const PpnView *v, const uint32_t *body_of, const uint32_t 
                 if (ops[k].kind == PPN_MATCH_SAME && !own)
                     live_operand(now, width, (PpnOperand){.reg = ops[k].operand});
             }
-            if (code->kind == PPN_BUILD || code->kind == PPN_EXTEND ||
+            if (code->kind == PPN_BUILD || code->kind == PPN_EXTEND || code->kind == PPN_ASK ||
                 code->kind == PPN_CALL || code->kind == PPN_TAIL_CALL) {
                 for (uint32_t i = 0u; i < code->argc; i++)
                     live_operand(now, width, v->args[code->first_arg + i]);
@@ -639,6 +620,17 @@ static bool is_unmatched_equation(const Types *t, size_t e) {
         t->view->heads[h].unmatched_equation == e;
 }
 
+/* The type of a op b.  Two integers give one, or the run declines; the host gives any
+ * number, and so does a quotient that it may compute (PpnCode.hosted). */
+static PpnType binary_type(const Types *t, uint32_t body, const PpnCode *code) {
+    if (op_is_comparison(code->op))
+        return PPN_TYPE_BOOL;
+    return code->hosted && (code->op == PPN_DIV ||
+                            operand_type(t, body, code->a) == PPN_TYPE_TERM ||
+                            operand_type(t, body, code->b) == PPN_TYPE_TERM)
+        ? PPN_TYPE_TERM : PPN_TYPE_INT;
+}
+
 static bool infer(Types *t) {
     const PpnView *v = t->view;
     size_t root = v->equation_len;
@@ -686,7 +678,7 @@ static bool infer(Types *t) {
                 value = operand_type(t, body, code->a);
                 break;
             case PPN_BINARY:
-                value = op_is_comparison(code->op) ? PPN_TYPE_BOOL : PPN_TYPE_INT;
+                value = binary_type(t, body, code);
                 break;
             case PPN_BUILD:
                 value = PPN_TYPE_TERM;
@@ -698,6 +690,16 @@ static bool infer(Types *t) {
                 PpnType matched = operand_type(t, body, code->a);
                 if (!infer_match(t, body, &v->match_ops[code->first_op],
                                  code->op_count, &matched, 1u))
+                    return false;
+                break;
+            }
+            case PPN_ASK: {
+                PpnType answered[PPN_MATCH_REGISTERS];
+                for (uint32_t k = 0u; k < PPN_MATCH_REGISTERS; k++)
+                    answered[k] = PPN_TYPE_TERM;
+                if (code->argc > PPN_MAX_ARITY || code->returns ||
+                    !infer_match(t, body, &v->match_ops[code->first_op], code->op_count,
+                                 answered, PPN_MATCH_REGISTERS))
                     return false;
                 break;
             }
@@ -793,8 +795,10 @@ static bool check_types(const Types *t, char *why, size_t why_size) {
             ok = a != PPN_TYPE_UNKNOWN && b2 != PPN_TYPE_UNKNOWN;
             if (code->kind == PPN_BRANCH_BINARY)
                 ok = ok && op_is_comparison(code->op);
-            if (code->op == PPN_SAME_TYPED)
+            if (code->op == PPN_SAME_TYPED && !code->hosted)
                 ok = ok && a == b2 && a != PPN_TYPE_TERM;
+            if (code->hosted && code->returns)
+                ok = false; /* the value has a register, where the host puts it */
             break;
         case PPN_EXTEND: {
             const PpnCode *next = c + 1u < v->code_len ? code + 1 : NULL;
@@ -814,6 +818,7 @@ static bool check_types(const Types *t, char *why, size_t why_size) {
         case PPN_BUILD:
         case PPN_CALL:
         case PPN_TAIL_CALL:
+        case PPN_ASK:
             for (uint32_t i = 0u; ok && i < code->argc; i++)
                 ok = operand_type(t, body, v->args[code->first_arg + i]) !=
                     PPN_TYPE_UNKNOWN;
@@ -1077,11 +1082,13 @@ typedef enum {
                          header and g->longest elements; or to records under construction */
 } ValueKind;
 
-/* Computations beside PpnOp's ADD, SUB, MUL, REM (by b that is not 0) and the
- * comparisons of integers. */
+/* Computations beside PpnOp's ADD, SUB, MUL, REM and QUOT (by b that is not 0, nor -1
+ * for QUOT) and the comparisons of integers. */
 enum {
     DUE_OFFSET = 64,  /* a + the constant b, as words */
-    DUE_AND,          /* the bits of a that the constant b has */
+    DUE_AND,          /* the bits that both a and b have, */
+    DUE_OR,           /* one of them, */
+    DUE_XOR,          /* or one alone */
     DUE_UNTAG,        /* the integer of a term word */
     DUE_UNTAG_BOOL,   /* the truth value of one */
     DUE_TAG_BOOL,     /* the term word of a truth value */
@@ -1098,6 +1105,9 @@ typedef struct {
     uint8_t record;   /* of an expression: its VALUE_RECORD, as long as that names it; of a
                          record its first element, as long as that names it in `owner` */
     uint8_t owner;
+    uint8_t shown;    /* of a loan: the value that a look at it gave, as long as that names
+                         it in `loan` */
+    uint8_t loan;
     int32_t at;
     uint64_t word;    /* of a literal; of a record its length, or PPN_NONE where unknown:
                          then `at` is one that it does not have, or -1 */
@@ -1120,15 +1130,25 @@ static uint32_t first_of(Set s) {
                : 64u + (uint32_t)__builtin_ctzll((uint64_t)(s >> 64));
 }
 
+/* Where a path goes on after a miss: at a code; or, for the call of a head, at
+ * the choice of an equation from the at-th on. */
+typedef struct {
+    uint32_t head;  /* PPN_NO_HEAD: a code, or PPN_NO_TARGET where there is no answer */
+    uint32_t at;
+} Place;
+
 typedef struct {
     const TcIsaStmt *code;           /* what has been lowered */
     uint32_t steps;                  /* codes and patterns on the way so far */
     bool knows;                      /* what the next code asks: no place to stop at */
+    Place asked;                     /* the arm whose question ask_at_once has answered last, */
+    uint32_t asked_op;               /* and its number among the questions of that arm, from 1 */
     uint32_t body;                   /* whose registers are held */
     const uint64_t *live;            /* those that are read later on, or NULL for none */
     Value values[PPN_VALUES];
     Held held[PPN_VALUES];
     uint32_t held_len;
+    uint32_t used;                   /* the places in VALUES that are taken */
     Set pinned;                      /* values in use beside those */
     uint16_t locked;                 /* t-ISA registers in use */
     uint16_t fixed;                  /* t-ISA registers that have their last word */
@@ -1164,6 +1184,9 @@ typedef struct {
     uint32_t loop;                /* the head whose calls of itself are this arm's turns */
     uint64_t start;               /* the arm */
     bool begun;                   /* it has lowered something */
+    /* The code whose operands are looked at now, if the host computes it where the
+     * code does not (refused), else PPN_NO_TARGET. */
+    uint32_t hosted;
 } Walk;
 
 static void put(Walk *w, Path *p, const TcIsaStmt *s) {
@@ -1213,6 +1236,14 @@ static uint8_t word_at(Walk *w, Path *p, PpnType type, uint8_t region, int32_t a
         .kinds = type == PPN_TYPE_TERM ? any_kind(w->g) : 0u, .region = region, .at = at});
 }
 
+/* What is known of v by a look at it, if it can be a loan; else v itself. */
+static uint8_t seen(const Path *p, uint8_t v) {
+    const uint8_t u = p->values[v].shown;
+    const Value *x = &p->values[u];
+    return u && x->loan == v &&
+        (x->kind == VALUE_LITERAL || (x->kind == VALUE_WORD && (x->reg || x->at >= 0))) ? u : v;
+}
+
 /* The values that something still reads, `but` counting as computed already. */
 static Set needed(const Path *p, uint32_t width, uint8_t but) {
     Set set = p->pinned;
@@ -1250,27 +1281,43 @@ static uint8_t first_element(const Path *p, uint8_t record) {
     return v && p->values[v].kind != VALUE_FREE && p->values[v].owner == record ? v : 0u;
 }
 
-/* What nothing reads any more is forgotten.  The record of an expression that
- * is still needed stays known as long as its register is not taken, and so does
- * the record's first element. */
+/* Whether v tells more about a value of `kept`: what a look at a loan found, the
+ * record of an expression, or that record's first element.  It is known as long
+ * as its register is not taken. */
+static bool tells_of(const Path *p, uint8_t v, Set kept) {
+    const Value *x = &p->values[v];
+    if (x->kind == VALUE_RECORD)
+        return x->a && (kept >> x->a & 1) && p->values[x->a].record == v;
+    if (x->owner && (kept >> x->owner & 1) && first_element(p, x->owner) == v)
+        return x->reg || x->kind == VALUE_LITERAL;
+    return x->loan && (kept >> x->loan & 1) && seen(p, x->loan) == v;
+}
+
+/* What nothing reads any more is forgotten, but not what is known of the rest. */
 static void sweep(Walk *w, Path *p) {
     uint32_t n = 0u;
     for (uint32_t i = 0u; i < p->held_len; i++)
         if (p->held[i].fresh || is_live(p->live, w->g->width, p->held[i].reg))
             p->held[n++] = p->held[i];
     p->held_len = n;
-    Set need = needed(p, w->g->width, 0u);
-    for (uint32_t v = 1u; v < PPN_VALUES; v++) {
-        Value *x = &p->values[v];
-        if (x->kind == VALUE_FREE || (need >> v & 1))
-            continue;
-        if (x->kind == VALUE_RECORD && x->a && (need >> x->a & 1) &&
-            p->values[x->a].record == v)
-            continue;
-        if (x->owner && first_element(p, x->owner) == v && (x->reg || x->kind == VALUE_LITERAL))
-            continue;
-        x->kind = VALUE_FREE;
+    Set need = needed(p, w->g->width, 0u), rest = 0;
+    for (uint32_t v = 1u; v < PPN_VALUES; v++)
+        if (p->values[v].kind != VALUE_FREE && !(need >> v & 1))
+            rest |= ONE(v);
+    p->used = 0u;
+    for (Set before = 0; before != need;) {
+        uint32_t v;
+        before = need;
+        EACH(v, rest)
+            if (tells_of(p, (uint8_t)v, need))
+                need |= ONE(v);
+        rest &= ~need;
     }
+    for (uint32_t v = 1u; v < PPN_VALUES; v++)
+        if (need >> v & 1)
+            p->used += p->values[v].kind != VALUE_FREE;
+        else
+            p->values[v].kind = VALUE_FREE;
 }
 
 /* ---- registers ----------------------------------------------------------- */
@@ -1390,8 +1437,8 @@ static void claim(Walk *w, Path *p, uint8_t r, uint8_t but) {
         } else if (other) {
             claim(w, p, other, but);
             put(w, p, x->kind == VALUE_RECORD
-                ? instr(w->g->b, (TcIsaInstr){.op = TISA_OP_MOV, .ty = TISA_TYPE_PTR,
-                                              .dst = other, .src1 = r})
+                ? tisa_stmt_instr(w->g->b, (TcIsaInstr){
+                      .op = TISA_OP_MOV, .ty = TISA_TYPE_PTR, .dst = other, .src1 = r})
                 : mov(w->g->b, other, r));
             x->reg = other;
         } else {
@@ -1414,7 +1461,8 @@ static uint8_t take(Walk *w, Path *p) {
 /* ---- computing ----------------------------------------------------------- */
 
 static bool commutes(uint8_t op) {
-    return op == PPN_ADD || op == PPN_MUL || op == PPN_EQ;
+    return op == PPN_ADD || op == PPN_MUL || op == PPN_EQ || op == DUE_AND || op == DUE_OR ||
+        op == DUE_XOR;
 }
 
 static uint8_t mirrored(uint8_t op) {
@@ -1436,11 +1484,16 @@ static const TcIsaStmt *operation(Builder *b, uint8_t op, uint8_t r, uint8_t x, 
     case PPN_SUB:
     case PPN_MUL:
     case PPN_REM:
+    case PPN_QUOT:
     case DUE_OFFSET:
-    case DUE_AND: {
+    case DUE_AND:
+    case DUE_OR:
+    case DUE_XOR: {
         TcIsaBinOp kind = op == PPN_ADD ? TISA_BIN_SADD_CHK : op == PPN_SUB ? TISA_BIN_SSUB_CHK
             : op == PPN_MUL ? TISA_BIN_SMUL_CHK : op == PPN_REM ? TISA_BIN_SREM
-            : op == DUE_AND ? TISA_BIN_AND : TISA_BIN_ADD;
+            : op == PPN_QUOT ? TISA_BIN_SDIV
+            : op == DUE_AND ? TISA_BIN_AND : op == DUE_OR ? TISA_BIN_OR
+            : op == DUE_XOR ? TISA_BIN_XOR : TISA_BIN_ADD;
         return constant ? bin_imm(b, kind, TISA_TYPE_U64, r, x, k)
                         : bin(b, kind, TISA_TYPE_U64, r, x, y);
     }
@@ -1566,9 +1619,40 @@ static uint8_t compute(Walk *w, Path *p, uint8_t v, uint8_t r) {
     return r;
 }
 
-/* The path declines. */
+static Path *copy_of(Walk *w, const Path *p) {
+    Path *q = malloc(sizeof(*q));
+    if (!q) {
+        w->g->b->failed = true;
+        return NULL;
+    }
+    *q = *p;
+    q->code = NULL;
+    return q;
+}
+
+static void ask(Walk *w, Path *p, uint32_t c);
+
+/* What becomes of the path where the code cannot go on with its operands: the host
+ * computes w->hosted, or the run declines. */
+static const TcIsaStmt *refused(Walk *w, const Path *p) {
+    if (w->hosted == PPN_NO_TARGET)
+        return decline(w->g);
+    Path *q = copy_of(w, p);
+    if (!q)
+        return NULL;
+    const uint32_t c = w->hosted;
+    w->hosted = PPN_NO_TARGET;
+    q->locked = 0u;
+    ask(w, q, c);
+    w->hosted = c;
+    const TcIsaStmt *s = q->code;
+    free(q);
+    return s;
+}
+
+/* The path goes no further. */
 static uint8_t give_up(Walk *w, Path *p) {
-    put(w, p, decline(w->g));
+    put(w, p, refused(w, p));
     return 0u;
 }
 
@@ -1588,10 +1672,13 @@ static uint8_t due(Walk *w, Path *p, uint8_t op, uint8_t a, uint8_t b2, PpnType 
             return give_up(w, p);
         if (op == PPN_REM)
             sum = j == -1 ? 0 : i % j;
-        if (op == PPN_ADD || op == PPN_SUB || op == PPN_MUL || op == PPN_REM)
+        if (op == PPN_QUOT)
+            sum = i / j;
+        if (op == PPN_ADD || op == PPN_SUB || op == PPN_MUL || op == PPN_REM || op == PPN_QUOT)
             return literal(w, p, type, (uint64_t)sum);
-        if (op == DUE_AND)
-            return literal(w, p, type, x->word & y->word);
+        if (op == DUE_AND || op == DUE_OR || op == DUE_XOR)
+            return literal(w, p, type, op == DUE_AND ? x->word & y->word
+                                       : op == DUE_OR ? x->word | y->word : x->word ^ y->word);
     }
     return new_value(w, p, (Value){.kind = VALUE_DUE, .type = (uint8_t)type, .kinds = kinds,
                                    .op = op, .a = a, .b = b2, .at = -1});
@@ -1624,7 +1711,7 @@ static bool of_kind(Walk *w, Path *p, uint8_t v, uint8_t kind) {
     p->locked = locked;
     put(w, p, tag_bits(b, r, kind));
     put(w, p, cmp_imm(b, TISA_CMP_NE, PPN_FLAG, PPN_FLAG, 0u));
-    put(w, p, when(b, PPN_FLAG, decline(w->g), NULL));
+    put(w, p, when(b, PPN_FLAG, refused(w, p), NULL));
     x->kinds = kind;
     return true;
 }
@@ -1701,17 +1788,6 @@ typedef struct {
     bool holds;
     bool opposite;   /* PPN_FLAG has the opposite of the condition */
 } Fork;
-
-static Path *copy_of(Walk *w, const Path *p) {
-    Path *q = malloc(sizeof(*q));
-    if (!q) {
-        w->g->b->failed = true;
-        return NULL;
-    }
-    *q = *p;
-    q->code = NULL;
-    return q;
-}
 
 static Fork part(Walk *w, Path *p, bool opposite) {
     Fork f = {.before = p->code, .other = copy_of(w, p), .holds = true, .opposite = opposite};
@@ -2099,9 +2175,10 @@ static void leave_for(Walk *w, Path *p, uint64_t arm) {
 
 /* The collector looks at each term register that counts as read behind the
  * path's end.  Where the body began in this arm one that no way has written is
- * not a term yet, so it becomes one, but for `but`, which a call writes: the
- * frame is at `to`. */
-static void clear_unwritten(Walk *w, Path *p, const uint64_t *live, uint8_t to, uint32_t but) {
+ * not a term yet, so it becomes one, but for those where `last`, the call or the
+ * question that the path ends with, has its answer: the frame is at `to`. */
+static void clear_unwritten(Walk *w, Path *p, const uint64_t *live, uint8_t to,
+                            const PpnCode *last) {
     if (p->called_len == 0u &&
         (w->start < w->g->v->code_len || w->start >= waiting_arm(w->g->v, 0u)))
         return;
@@ -2109,7 +2186,7 @@ static void clear_unwritten(Walk *w, Path *p, const uint64_t *live, uint8_t to, 
         for (uint64_t set = live[i]; set; set &= set - 1u) {
             uint32_t reg = 64u * i + (uint32_t)__builtin_ctzll(set);
             if (operand_type(w->g->t, p->body, (PpnOperand){.reg = reg}) != PPN_TYPE_TERM ||
-                reg == but || held_value(p, reg))
+                (last && answers_in(w->g->v, last, reg)) || held_value(p, reg))
                 continue;
             put(w, p, store_imm(w->g->b, PPN_REGION_FRAMES, to, reg_disp(reg), 0u));
         }
@@ -2131,7 +2208,7 @@ static void go_to(Walk *w, Path *p, uint32_t c) {
     for (uint32_t i = 0u; i < w->g->im->live_words; i++)
         reads |= p->live[i] != 0u;
     uint8_t to = reads ? frame(w, p) : 0u;
-    clear_unwritten(w, p, p->live, to, UINT32_MAX);
+    clear_unwritten(w, p, p->live, to, NULL);
     for (uint32_t i = 0u; i < p->held_len; i++)
         t[n++] = (Target){.region = PPN_REGION_FRAMES, .base = to, .at = reg_disp(p->held[i].reg),
                           .value = p->held[i].value};
@@ -2140,8 +2217,27 @@ static void go_to(Walk *w, Path *p, uint32_t c) {
     leave_for(w, p, c);
 }
 
+/* Decline unless x, a term word that is no integer, is a floating-point number.  Uses
+ * `at` and flag. */
+static const TcIsaStmt *floating_or_decline(Gen *g, uint8_t x, uint8_t at, uint8_t flag) {
+    Builder *b = g->b;
+    if (!g->v->floats)
+        return decline(g);
+    const TcIsaStmt *header =
+        seq(b, base(b, at, PPN_REGION_HEAP),
+        seq(b, addr(b, PPN_REGION_HEAP, at, at, flag, 0),
+        seq(b, load(b, PPN_REGION_HEAP, at, at, 0),
+        seq(b, cmp_imm(b, TISA_CMP_NE, flag, at, PPN_RECORD_FLOAT),
+               when(b, flag, decline(g), NULL)))));
+    return seq(b, bin_imm(b, TISA_BIN_SUB, TISA_TYPE_U64, at, x, PPN_WORD_EXPRESSION),
+           seq(b, bin_imm(b, TISA_BIN_AND, TISA_TYPE_U64, flag, at, 7u),
+           seq(b, cmp_imm(b, TISA_CMP_NE, flag, flag, 0u),
+           seq(b, when(b, flag, decline(g), NULL),
+           seq(b, mov(b, flag, at), header)))));
+}
+
 /* Decline unless x, a value of type `have`, is of the class in register cls,
- * NUMBER or BOOL.  Uses flag. */
+ * NUMBER or BOOL.  Uses flag and cls. */
 static const TcIsaStmt *owed_class(Gen *g, uint8_t x, PpnType have, uint8_t cls, uint8_t flag) {
     Builder *b = g->b;
     if (have != PPN_TYPE_TERM)
@@ -2150,7 +2246,8 @@ static const TcIsaStmt *owed_class(Gen *g, uint8_t x, PpnType have, uint8_t cls,
                    when(b, flag, decline(g), NULL));
     const TcIsaStmt *number =
         seq(b, bin_imm(b, TISA_BIN_AND, TISA_TYPE_U64, flag, x, 1u),
-        seq(b, cmp_imm(b, TISA_CMP_NE, flag, flag, 0u), when(b, flag, decline(g), NULL)));
+        seq(b, cmp_imm(b, TISA_CMP_NE, flag, flag, 0u),
+               when(b, flag, floating_or_decline(g, x, cls, flag), NULL)));
     const TcIsaStmt *truth =
         seq(b, bin_imm(b, TISA_BIN_XOR, TISA_TYPE_U64, flag, x, PPN_WORD_BOOL),
         seq(b, bin_imm(b, TISA_BIN_AND, TISA_TYPE_U64, flag, flag, 7u),
@@ -2260,15 +2357,55 @@ static const TcIsaStmt *revealed(Walk *w, const Path *p, uint8_t r, uint8_t at) 
                when(b, PPN_FLAG, read, NULL)));
 }
 
-static void reveal(Walk *w, Path *p, uint8_t v) {
+/* What a look at v finds: the expression that it stands for if it is a loan.  The
+ * host declines at a term that only it can judge, an unbound variable of Prolog.
+ * V stays the loan that it is, so an answer gives back the very same term. */
+static uint8_t shown(Walk *w, Path *p, uint8_t v) {
     if (p->values[v].type != PPN_TYPE_TERM || !(p->values[v].kinds & PPN_KIND_LOAN))
-        return;
+        return v;
+    uint8_t known = seen(p, v);
+    if (known != v) {
+        p->pinned |= ONE(known);
+        return known;
+    }
     const uint16_t locked = p->locked;
-    uint8_t r = in_register(w, p, v), at = take(w, p);
-    put(w, p, revealed(w, p, r, at));
-    p->values[v].kinds &= (uint8_t)~PPN_KIND_LOAN;
-    p->values[v].at = -1;
+    uint8_t r = in_register(w, p, v), to = take(w, p), at = take(w, p);
+    put(w, p, mov(w->g->b, to, r));
+    put(w, p, revealed(w, p, to, at));
+    known = new_value(w, p, (Value){.kind = VALUE_WORD, .type = PPN_TYPE_TERM, .reg = to, .at = -1,
+                                    .kinds = p->values[v].kinds & (uint8_t)~PPN_KIND_LOAN, .loan = v});
+    p->values[v].shown = known;
     p->locked = locked;
+    return known;
+}
+
+/* PPN_FLAG := whether the term word in r, an expression by its tag, is a floating-point
+ * number.  Uses `at`. */
+static const TcIsaStmt *is_floating(Builder *b, uint8_t r, uint8_t at) {
+    return seq(b, bin_imm(b, TISA_BIN_SUB, TISA_TYPE_U64, PPN_FLAG, r, PPN_WORD_EXPRESSION),
+           seq(b, base(b, at, PPN_REGION_HEAP),
+           seq(b, addr(b, PPN_REGION_HEAP, at, at, PPN_FLAG, 0),
+           seq(b, load(b, PPN_REGION_HEAP, at, at, 0),
+                  cmp_imm(b, TISA_CMP_EQ, PPN_FLAG, at, PPN_RECORD_FLOAT)))));
+}
+
+/* Of two distinct words, x and y, where a number can be floating: two expressions are
+ * refused, and so is a floating number beside anything, whose value it can have. */
+static const TcIsaStmt *refused_numbers(Walk *w, const Path *p, uint8_t rx, uint8_t ry, uint8_t at) {
+    Builder *b = w->g->b;
+    const TcIsaStmt *alone[2];
+    for (uint32_t i = 0u; i < 2u; i++)
+        alone[i] = seq(b, is_floating(b, i ? ry : rx, at), when(b, PPN_FLAG, refused(w, p), NULL));
+    const TcIsaStmt *first =
+        seq(b, tag_bits(b, ry, PPN_KIND_EXPRESSION),
+        seq(b, cmp_imm(b, TISA_CMP_EQ, PPN_FLAG, PPN_FLAG, 0u),
+               when(b, PPN_FLAG, refused(w, p), alone[0])));
+    const TcIsaStmt *second =
+        seq(b, tag_bits(b, ry, PPN_KIND_EXPRESSION),
+        seq(b, cmp_imm(b, TISA_CMP_EQ, PPN_FLAG, PPN_FLAG, 0u), when(b, PPN_FLAG, alone[1], NULL)));
+    return seq(b, tag_bits(b, rx, PPN_KIND_EXPRESSION),
+           seq(b, cmp_imm(b, TISA_CMP_EQ, PPN_FLAG, PPN_FLAG, 0u),
+                  when(b, PPN_FLAG, first, second)));
 }
 
 /* Whether the values x and y are the same term, a truth value; two distinct
@@ -2283,25 +2420,33 @@ static uint8_t same(Walk *w, Path *p, uint8_t x, uint8_t y) {
     if (!(x = as_type(w, p, x, as)) || !(y = as_type(w, p, y, as)))
         return 0u;
     uint8_t kx = p->values[x].kinds, ky = p->values[y].kinds;
-    if (as != PPN_TYPE_TERM || !(kx & deep) || !(ky & deep))
+    const bool lent = as == PPN_TYPE_TERM && ((kx | ky) & PPN_KIND_LOAN);
+    /* The host compares two numbers by their values, a pattern does not. */
+    const bool numbers = as == PPN_TYPE_TERM && w->hosted != PPN_NO_TARGET && w->g->v->floats &&
+        ((kx & deep && ky & (deep | PPN_KIND_INT)) || (ky & deep && kx & PPN_KIND_INT));
+    if (as != PPN_TYPE_TERM || (!lent && !numbers && (!(kx & deep) || !(ky & deep))))
         return as == PPN_TYPE_TERM && !(kx & ky) ? literal(w, p, PPN_TYPE_BOOL, 0u)
             : due(w, p, PPN_EQ, x, y, PPN_TYPE_BOOL, 0u);
     const uint16_t locked = p->locked;
     uint8_t rx, ry;
     in_registers(w, p, x, y, &rx, &ry);
-    uint8_t equal = take(w, p), at = w->g->v->open ? take(w, p) : 0u;
-    const TcIsaStmt *both =
-        seq(b, seq(b, tag_bits(b, rx, PPN_KIND_EXPRESSION),
+    uint8_t equal = take(w, p), at = lent || numbers ? take(w, p) : 0u;
+    /* what a look at them finds; they stay the loans that they are */
+    uint8_t sx = kx & PPN_KIND_LOAN ? take(w, p) : rx, sy = ky & PPN_KIND_LOAN ? take(w, p) : ry;
+    const TcIsaStmt *both = numbers ? refused_numbers(w, p, sx, sy, at) :
+        seq(b, seq(b, tag_bits(b, sx, PPN_KIND_EXPRESSION),
                    cmp_imm(b, TISA_CMP_EQ, PPN_FLAG, PPN_FLAG, 0u)),
             when(b, PPN_FLAG,
-                 seq(b, seq(b, tag_bits(b, ry, PPN_KIND_EXPRESSION),
+                 seq(b, seq(b, tag_bits(b, sy, PPN_KIND_EXPRESSION),
                             cmp_imm(b, TISA_CMP_EQ, PPN_FLAG, PPN_FLAG, 0u)),
-                     when(b, PPN_FLAG, decline(w->g), NULL)), NULL));
-    if (at) {
+                     when(b, PPN_FLAG, refused(w, p), NULL)), NULL));
+    if (lent) {
         /* a loan and what it stands for are the same term, too */
-        both = seq(b, seq(b, revealed(w, p, rx, at), revealed(w, p, ry, at)),
-               seq(b, cmp(b, TISA_CMP_EQ, equal, rx, ry), when(b, equal, NULL, both)));
-        p->values[x].at = p->values[y].at = -1;
+        const TcIsaStmt *look =
+            seq(b, sx != rx ? seq(b, mov(b, sx, rx), revealed(w, p, sx, at)) : NULL,
+                   sy != ry ? seq(b, mov(b, sy, ry), revealed(w, p, sy, at)) : NULL);
+        both = seq(b, look,
+               seq(b, cmp(b, TISA_CMP_EQ, equal, sx, sy), when(b, equal, NULL, both)));
     }
     put(w, p, cmp(b, TISA_CMP_EQ, equal, rx, ry));
     put(w, p, when(b, equal, NULL, both));
@@ -2317,7 +2462,7 @@ static uint8_t kind_in(Walk *w, Path *p, uint8_t v, uint8_t kinds) {
     if (type != PPN_TYPE_TERM)
         return literal(w, p, PPN_TYPE_BOOL,
                        (kinds & (type == PPN_TYPE_INT ? PPN_KIND_INT : PPN_KIND_BOOL)) != 0u);
-    reveal(w, p, v);
+    v = shown(w, p, v);
     uint8_t can = p->values[v].kinds;
     if (!(can & kinds) || !(can & (uint8_t)~kinds))
         return literal(w, p, PPN_TYPE_BOOL, (can & kinds) != 0u);
@@ -2350,13 +2495,14 @@ static uint8_t remainder_of(Walk *w, Path *p, uint8_t op, uint8_t a, uint8_t d) 
                    PPN_TYPE_INT, 0u);
     if (!constant) {
         put(w, p, cmp_imm(b, TISA_CMP_EQ, PPN_FLAG, in_register(w, p, d), 0u));
-        put(w, p, when(b, PPN_FLAG, decline(w->g), NULL));
+        put(w, p, when(b, PPN_FLAG, refused(w, p), NULL));
         p->locked = locked;
     }
     uint8_t rest = due(w, p, PPN_REM, a, d, PPN_TYPE_INT, 0u);
     if (op == PPN_REM)
         return rest;
-    p->pinned &= ~ONE(a);
+    if (a != d)
+        p->pinned &= ~ONE(a);
     uint8_t r = in_register(w, p, rest), t = take(w, p);
     if (constant) {
         /* t := d where r has the other sign, else 0 */
@@ -2382,14 +2528,126 @@ static uint8_t remainder_of(Walk *w, Path *p, uint8_t op, uint8_t a, uint8_t d) 
     return new_value(w, p, (Value){.kind = VALUE_WORD, .type = PPN_TYPE_INT, .reg = t, .at = -1});
 }
 
+/* a QUOT d, or a DIV d, which declines where d does not divide a.  A divisor of 0
+ * declines, and so does a quotient that is no word. */
+static uint8_t quotient_of(Walk *w, Path *p, uint8_t op, uint8_t a, uint8_t d) {
+    Builder *b = w->g->b;
+    const bool constant = p->values[d].kind == VALUE_LITERAL;
+    const int64_t k = (int64_t)p->values[d].word;
+    const uint16_t locked = p->locked;
+    if (constant && k == 0)
+        return give_up(w, p);
+    if (constant && k == 1)
+        return a;
+    if (constant && k == -1)
+        return due(w, p, PPN_SUB, literal(w, p, PPN_TYPE_INT, 0u), a, PPN_TYPE_INT, 0u);
+    uint8_t q;
+    if (constant) {
+        q = due(w, p, PPN_QUOT, a, d, PPN_TYPE_INT, 0u);
+    } else {
+        /* a / -1 is 0 - a, which declines where that is no word */
+        uint8_t ra, rd;
+        in_registers(w, p, a, d, &ra, &rd);
+        uint8_t r = take(w, p);
+        put(w, p, cmp_imm(b, TISA_CMP_EQ, PPN_FLAG, rd, 0u));
+        put(w, p, when(b, PPN_FLAG, refused(w, p), NULL));
+        put(w, p, cmp_imm(b, TISA_CMP_EQ, PPN_FLAG, rd, (uint64_t)-1));
+        put(w, p, when(b, PPN_FLAG,
+                       seq(b, imm(b, r, 0u), bin(b, TISA_BIN_SSUB_CHK, TISA_TYPE_U64, r, r, ra)),
+                       bin(b, TISA_BIN_SDIV, TISA_TYPE_U64, r, ra, rd)));
+        q = new_value(w, p, (Value){.kind = VALUE_WORD, .type = PPN_TYPE_INT, .reg = r, .at = -1});
+        p->locked = locked;
+    }
+    if (op == PPN_QUOT)
+        return q;
+    if (p->values[q].kind == VALUE_LITERAL && p->values[a].kind == VALUE_LITERAL)
+        return (int64_t)p->values[a].word % k == 0 ? q : give_up(w, p);
+    /* the product of quotient and divisor is no longer than a, so it is a word */
+    uint8_t ra, rq;
+    in_registers(w, p, a, q, &ra, &rq);
+    if (constant)
+        put(w, p, bin_imm(b, TISA_BIN_MULLO, TISA_TYPE_U64, PPN_FLAG, rq, (uint64_t)k));
+    else
+        put(w, p, bin(b, TISA_BIN_MULLO, TISA_TYPE_U64, PPN_FLAG, rq, in_register(w, p, d)));
+    put(w, p, cmp(b, TISA_CMP_NE, PPN_FLAG, PPN_FLAG, ra));
+    put(w, p, when(b, PPN_FLAG, refused(w, p), NULL));
+    p->locked = locked;
+    return q;
+}
+
+/* The smaller or the larger of a and d. */
+static uint8_t either_of(Walk *w, Path *p, uint8_t op, uint8_t a, uint8_t d) {
+    Builder *b = w->g->b;
+    if (p->values[a].kind == VALUE_LITERAL && p->values[d].kind == VALUE_LITERAL)
+        return ((int64_t)p->values[a].word < (int64_t)p->values[d].word) == (op == PPN_MIN) ? a : d;
+    const uint16_t locked = p->locked;
+    uint8_t ra, rd;
+    in_registers(w, p, a, d, &ra, &rd);
+    uint8_t r = take(w, p);
+    put(w, p, cmp(b, TISA_CMP_SLT, PPN_FLAG, ra, rd));
+    put(w, p, op == PPN_MIN ? pick(b, r, PPN_FLAG, ra, rd) : pick(b, r, PPN_FLAG, rd, ra));
+    p->locked = locked;
+    return new_value(w, p, (Value){.kind = VALUE_WORD, .type = PPN_TYPE_INT, .reg = r, .at = -1});
+}
+
+/* The absolute value of a, which declines where that is no word: with s the sign
+ * of a, 0 or -1, it is (a xor s) - s. */
+static uint8_t absolute(Walk *w, Path *p, uint8_t a) {
+    Builder *b = w->g->b;
+    const int64_t k = (int64_t)p->values[a].word;
+    if (p->values[a].kind == VALUE_LITERAL)
+        return k >= 0 ? a : k == INT64_MIN ? give_up(w, p) : literal(w, p, PPN_TYPE_INT, (uint64_t)-k);
+    const uint16_t locked = p->locked;
+    uint8_t ra = in_register(w, p, a), s = take(w, p), r = take(w, p);
+    put(w, p, shrs(b, s, ra, 63u));
+    put(w, p, bin(b, TISA_BIN_XOR, TISA_TYPE_U64, r, ra, s));
+    put(w, p, bin(b, TISA_BIN_SSUB_CHK, TISA_TYPE_U64, r, r, s));
+    p->locked = locked;
+    return new_value(w, p, (Value){.kind = VALUE_WORD, .type = PPN_TYPE_INT, .reg = r, .at = -1});
+}
+
+/* Whether the path goes on with integers x and y: one of them that is none is refused,
+ * both by one test. */
+static bool both_integers(Walk *w, Path *p, uint8_t x, uint8_t y) {
+    Builder *b = w->g->b;
+    const uint8_t values[2] = {x, y};
+    uint8_t open[2] = {0u}, n = 0u;
+    for (uint32_t i = 0u; i < 2u; i++) {
+        const Value *is = &p->values[values[i]];
+        if (is->type == PPN_TYPE_BOOL || (is->type == PPN_TYPE_TERM && !(is->kinds & PPN_KIND_INT)))
+            return give_up(w, p);
+        if (is->type == PPN_TYPE_TERM && is->kinds != PPN_KIND_INT)
+            open[n++] = values[i];
+    }
+    if (n < 2u || open[0] == open[1])
+        return true; /* as_type looks at the one */
+    const uint16_t locked = p->locked;
+    uint8_t rx, ry;
+    in_registers(w, p, x, y, &rx, &ry);
+    p->locked = locked;
+    put(w, p, bin(b, TISA_BIN_OR, TISA_TYPE_U64, PPN_FLAG, rx, ry));
+    put(w, p, bin_imm(b, TISA_BIN_AND, TISA_TYPE_U64, PPN_FLAG, PPN_FLAG, 1u));
+    put(w, p, cmp_imm(b, TISA_CMP_NE, PPN_FLAG, PPN_FLAG, 0u));
+    put(w, p, when(b, PPN_FLAG, refused(w, p), NULL));
+    p->values[x].kinds = p->values[y].kinds = PPN_KIND_INT;
+    return true;
+}
+
 /* a op b, or 0 if the path has declined.  `after` is what is read behind it. */
 static uint8_t binary(Walk *w, Path *p, uint8_t op, PpnOperand a, PpnOperand b2,
                       const uint64_t *after) {
     uint8_t x = value_of(w, p, a), y = value_of(w, p, b2);
     p->live = after;
     switch (op) {
-    case PPN_SAME:
     case PPN_SAME_TYPED:
+        /* Of two terms the code compares integers, and the host the rest. */
+        if (w->hosted != PPN_NO_TARGET && x && y &&
+            (p->values[x].type != p->values[y].type || p->values[x].type == PPN_TYPE_TERM)) {
+            op = PPN_EQ;
+            break;
+        }
+        /* fall through */
+    case PPN_SAME:
         return same(w, p, x, y);
     case PPN_KIND_IN:
         if (!b2.literal || b2.literal_type != PPN_TYPE_INT)
@@ -2398,10 +2656,25 @@ static uint8_t binary(Walk *w, Path *p, uint8_t op, PpnOperand a, PpnOperand b2,
     default:
         break;
     }
+    if (op_is_boolean(op)) {
+        if (!(x = as_type(w, p, x, PPN_TYPE_BOOL)) ||
+            !(y = op == PPN_NOT ? literal(w, p, PPN_TYPE_BOOL, 1u) : as_type(w, p, y, PPN_TYPE_BOOL)))
+            return 0u;
+        return due(w, p, op == PPN_AND ? DUE_AND : op == PPN_OR ? DUE_OR : DUE_XOR, x, y,
+                   PPN_TYPE_BOOL, 0u);
+    }
+    if (w->hosted != PPN_NO_TARGET && !both_integers(w, p, x, y))
+        return 0u;
     if (!(x = as_type(w, p, x, PPN_TYPE_INT)) || !(y = as_type(w, p, y, PPN_TYPE_INT)))
         return 0u;
     if (op == PPN_REM || op == PPN_FMOD)
         return remainder_of(w, p, op, x, y);
+    if (op == PPN_QUOT || op == PPN_DIV)
+        return quotient_of(w, p, op, x, y);
+    if (op == PPN_MIN || op == PPN_MAX)
+        return either_of(w, p, op, x, y);
+    if (op == PPN_ABS)
+        return absolute(w, p, x);
     if (op <= PPN_MUL)
         return due(w, p, op, x, y, PPN_TYPE_INT, 0u);
     /* two term words are in the order of their integers */
@@ -2463,9 +2736,17 @@ static bool of_class(Walk *w, Path *p, uint8_t v, uint8_t cls) {
         give_up(w, p);
         return false;
     }
+    const uint16_t locked = p->locked;
+    if (may == numbers && w->g->v->floats && (x->kinds & PPN_KIND_EXPRESSION)) {
+        uint8_t r = in_register(w, p, v), at = take(w, p);
+        put(w, p, tag_bits(b, r, numbers));
+        put(w, p, cmp_imm(b, TISA_CMP_NE, PPN_FLAG, PPN_FLAG, 0u));
+        put(w, p, when(b, PPN_FLAG, floating_or_decline(w->g, r, at, PPN_FLAG), NULL));
+        p->locked = locked;
+        return true;
+    }
     if (may != (numbers | truths))
         return of_kind(w, p, v, may);
-    const uint16_t locked = p->locked;
     uint8_t r = in_register(w, p, v);
     p->locked = locked;
     const TcIsaStmt *truth = seq(b, tag_bits(b, r, truths),
@@ -2663,13 +2944,6 @@ static void matched(Walk *w, Path *p, const Pattern *m) {
 
 /* ---- a run of questions --------------------------------------------------- */
 
-/* Where a path goes on after a miss: at a code; or, for the call of a head, at
- * the choice of an equation from the at-th on. */
-typedef struct {
-    uint32_t head;  /* PPN_NO_HEAD: a code, or PPN_NO_TARGET where there is no answer */
-    uint32_t at;
-} Place;
-
 /* What an arm does first, as far as the path knows. */
 typedef enum {
     ASKS_NOTHING,   /* something else, or it takes everything */
@@ -2699,15 +2973,16 @@ static Asks asks_constant(const Path *p, uint8_t v, PpnOperand literal, uint64_t
 }
 
 /* What the pattern asks first, when `first` are the values that it begins with:
- * value *v against the constant *word.  An element counts only where it is known
- * already. */
+ * value *v against the constant *word, as its question number *number.  An
+ * element counts only where it is known already. */
 static Asks pattern_asks(const Path *p, const PpnMatchOp *ops, uint32_t count,
-                         const uint8_t *first, uint32_t first_len, uint8_t *v, uint64_t *word) {
+                         const uint8_t *first, uint32_t first_len, uint8_t *v, uint64_t *word,
+                         uint32_t *number) {
     uint8_t values[PPN_MATCH_REGISTERS] = {0};
     memcpy(values, first, first_len);
     for (uint32_t i = 0u; i < count; i++) {
         const PpnMatchOp *op = &ops[i];
-        const uint8_t x = values[op->source];
+        const uint8_t x = seen(p, values[op->source]);
         if (op->kind == PPN_MATCH_BIND)
             continue;
         if (!x)
@@ -2719,6 +2994,7 @@ static Asks pattern_asks(const Path *p, const PpnMatchOp *ops, uint32_t count,
                 !(is->kinds & PPN_KIND_LOAN))
                 continue; /* it is that constant */
             *v = x;
+            *number = i + 1u;
             return asks;
         }
         if (op->kind != PPN_MATCH_EXPR || is->type != PPN_TYPE_TERM)
@@ -2741,8 +3017,9 @@ static Asks pattern_asks(const Path *p, const PpnMatchOp *ops, uint32_t count,
 
 /* What the arm at the place asks first; *miss is where it goes on otherwise. */
 static Asks place_asks(const Walk *w, const Path *p, Place place, uint8_t *v, uint64_t *word,
-                       Place *miss) {
+                       uint32_t *number, Place *miss) {
     const PpnView *view = w->g->v;
+    *number = 1u;
     if (place.head != PPN_NO_HEAD) {
         const PpnHead *head = &view->heads[place.head];
         if (place.at == head->equation_count)
@@ -2750,7 +3027,7 @@ static Asks place_asks(const Walk *w, const Path *p, Place place, uint8_t *v, ui
         const PpnEquation *eq = &view->equations[head->first_equation + place.at];
         *miss = (Place){place.head, place.at + 1u};
         return pattern_asks(p, &view->match_ops[eq->first_op], eq->op_count, p->args,
-                            head->arity, v, word);
+                            head->arity, v, word, number);
     }
     if (place.at == PPN_NO_TARGET)
         return ASKS_NOTHING;
@@ -2760,7 +3037,8 @@ static Asks place_asks(const Walk *w, const Path *p, Place place, uint8_t *v, ui
     if (code->kind == PPN_MATCH && x) {
         if (code->target == PPN_NO_TARGET && w->g->absent)
             miss->at = w->g->absent[place.at];
-        return pattern_asks(p, &view->match_ops[code->first_op], code->op_count, &x, 1u, v, word);
+        return pattern_asks(p, &view->match_ops[code->first_op], code->op_count, &x, 1u, v, word,
+                            number);
     }
     if (code->kind != PPN_BRANCH_BINARY ||
         (code->op != PPN_EQ && code->op != PPN_SAME && code->op != PPN_SAME_TYPED))
@@ -2768,8 +3046,8 @@ static Asks place_asks(const Walk *w, const Path *p, Place place, uint8_t *v, ui
     const PpnOperand against = code->a.literal ? code->a : code->b;
     *v = code->a.literal && !code->b.literal ? held_value(p, code->b.reg) : x;
     if (!against.literal || !*v ||
-        (code->op == PPN_EQ && p->values[*v].type == PPN_TYPE_TERM &&
-         p->values[*v].kinds != PPN_KIND_INT))
+        ((code->op == PPN_EQ || (code->op == PPN_SAME_TYPED && code->hosted)) &&
+         p->values[*v].type == PPN_TYPE_TERM && p->values[*v].kinds != PPN_KIND_INT))
         return ASKS_NOTHING;
     return asks_constant(p, *v, against, word);
 }
@@ -2810,7 +3088,8 @@ static void go_on_at(Walk *w, Path *p, Place place, bool known) {
 
 typedef struct {
     uint64_t word;
-    Place place;                 /* the first arm that waits for it */
+    Place place;                 /* the first arm that waits for it, */
+    uint32_t number;             /* with this question */
     const TcIsaStmt *code;
 } Leaf;
 
@@ -2842,7 +3121,8 @@ static const TcIsaStmt *leaf_tree(Builder *b, uint8_t r, const Leaf *leaves, uin
  * other, each on the miss of the one before: such a run is one question that
  * each constant's first arm answers.  An arm that takes everything, or asks
  * something else, ends the run, and is where all other values go.  False if
- * the run is short: then nothing has been lowered. */
+ * the run is short, or begins with a question that has been answered on this
+ * path and been forgotten: then nothing has been lowered. */
 static bool ask_at_once(Walk *w, Path *p, Place place) {
     enum { LEAST = 4 };
     Builder *b = w->g->b;
@@ -2853,11 +3133,14 @@ static bool ask_at_once(Walk *w, Path *p, Place place) {
     Place end = place, miss = {PPN_NO_HEAD, PPN_NO_TARGET};
     for (;; end = next_place(w, p, miss)) {
         uint8_t x = 0u;
-        Asks asks = place_asks(w, p, end, &x, &word, &miss);
+        uint32_t number;
+        Asks asks = place_asks(w, p, end, &x, &word, &number, &miss);
         if (asks == ASKS_FAILS)
             continue;
         if (asks != ASKS_CONSTANT || (v && x != v))
             break;
+        if (!v && end.head == p->asked.head && end.at == p->asked.at && number <= p->asked_op)
+            return false;
         v = x;
         if (n == cap) {
             Leaf *more = realloc(leaves, (cap = cap ? 2u * cap : 32u) * sizeof(*leaves));
@@ -2865,7 +3148,7 @@ static bool ask_at_once(Walk *w, Path *p, Place place) {
                 break;
             leaves = more;
         }
-        leaves[n++] = (Leaf){.word = word, .place = end};
+        leaves[n++] = (Leaf){.word = word, .place = end, .number = number};
     }
     if (n >= LEAST) {
         qsort(leaves, n, sizeof(*leaves), by_word);
@@ -2893,6 +3176,8 @@ static bool ask_at_once(Walk *w, Path *p, Place place) {
         x->word = leaves[i].word;
         x->kinds = x->type == PPN_TYPE_TERM ? kind_of_word(x->word) : 0u;
         x->at = -1;
+        hit->asked = leaves[i].place;
+        hit->asked_op = leaves[i].number;
         go_on_at(w, hit, leaves[i].place, true);
         leaves[i].code = hit->code;
         free(hit);
@@ -2971,7 +3256,7 @@ static void match_from(Walk *w, Path *p, const Pattern *m, uint32_t i) {
             uint64_t word = (uint64_t)lit.value;
             bool possible = type == PPN_TYPE_TERM || lit.literal_type == type;
             if (type == PPN_TYPE_TERM) {
-                reveal(w, p, x);
+                x = shown(w, p, x);
                 if (lit.literal_type == PPN_TYPE_INT)
                     possible = ppn_word_from_int(lit.value, &word);
                 else if (lit.literal_type == PPN_TYPE_BOOL)
@@ -3001,7 +3286,7 @@ static void match_from(Walk *w, Path *p, const Pattern *m, uint32_t i) {
                 missed(w, p, m);
                 return;
             }
-            reveal(w, p, x);
+            x = shown(w, p, x);
             Fork tag = split_kind(w, p, x, PPN_KIND_EXPRESSION);
             if (!tag.other && !tag.holds) {
                 missed(w, p, m);
@@ -3268,9 +3553,9 @@ static void call(Walk *w, Path *p, uint32_t c) {
             saved[n++] = (Target){.region = PPN_REGION_FRAMES, .base = to, .at = reg_disp(reg),
                                   .value = p->held[i].value};
     }
-    clear_unwritten(w, p, after, to, code->dst);
+    clear_unwritten(w, p, after, to, code);
     if (lacking)
-        clear_unwritten(w, p, lacking, to, UINT32_MAX);
+        clear_unwritten(w, p, lacking, to, NULL);
     settle(w, p, saved, n, waiting(args, arg_len, arg_len));
     put(w, p, store_imm(b, PPN_REGION_FRAMES, to, PPN_FRAME_WAITS, to_arm(g, waiting_arm(g->v, c))));
     if (g->owes) {
@@ -3290,6 +3575,48 @@ static void call(Walk *w, Path *p, uint32_t c) {
     put(w, p, imm(b, R_PC, to_arm(g, call_arm(g->v, code->callee))));
     if (w->loop != PPN_NO_HEAD)
         put(w, p, leave_loop(b));
+}
+
+/* The host answers a question, or computes an operation.  Its operands are in the
+ * state, and in the frame is what is read behind it, with an answer or without one.
+ * The host puts the answer there, too, and the run goes on with the arm behind it. */
+static void ask(Walk *w, Path *p, uint32_t c) {
+    Gen *g = w->g;
+    Builder *b = g->b;
+    const PpnCode *code = &g->v->code[c];
+    const bool jumps = can_jump(code), question = code->kind == PPN_ASK;
+    const uint64_t *found = live_at(g, c + 1u), *none = jumps ? live_at(g, code->target) : NULL;
+    const PpnOperand *operands = question ? &g->v->args[code->first_arg]
+                                          : (const PpnOperand[2]){code->a, code->b};
+    const uint32_t count = question ? code->argc : 2u;
+    Target t[PPN_VALUES + PPN_MAX_ARITY];
+    uint32_t n = 0u;
+    close_heap(w, p);
+    for (uint32_t i = 0u; i < count; i++) {
+        uint8_t v = as_type(w, p, value_of(w, p, operands[i]), PPN_TYPE_TERM);
+        if (!v)
+            return;
+        t[n++] = arg_target(i, v, true);
+    }
+    uint8_t to = frame(w, p);
+    for (uint32_t i = 0u; i < p->held_len; i++) {
+        uint32_t reg = p->held[i].reg;
+        if ((is_live(found, g->width, reg) && !answers_in(g->v, code, reg)) ||
+            is_live(none, g->width, reg))
+            t[n++] = (Target){.region = PPN_REGION_FRAMES, .base = to, .at = reg_disp(reg),
+                              .value = p->held[i].value};
+    }
+    clear_unwritten(w, p, found, to, code);
+    if (none)
+        clear_unwritten(w, p, none, to, NULL);
+    settle(w, p, t, n, 0);
+    if (w->loop == PPN_NO_HEAD)
+        put(w, p, store(b, PPN_REGION_STATE, R_STATE, PPN_STATE_FRAME, R_FRAME));
+    put(w, p, store_imm(b, PPN_REGION_STATE, R_STATE, PPN_STATE_SCRATCH, c));
+    (void)to_arm(g, c + 1u);
+    if (jumps)
+        (void)to_arm(g, code->target);
+    put(w, p, leave(b, PPN_CODE_ASK));
 }
 
 /* From the PROTECT at c on, none goes on at its target.  The frame and the
@@ -3447,7 +3774,13 @@ static void walk(Walk *w, Path *p, uint32_t c) {
             p->live = after;
             break;
         case PPN_BINARY:
+            w->hosted = code->hosted ? c : PPN_NO_TARGET;
             x = binary(w, p, code->op, code->a, code->b, after);
+            w->hosted = PPN_NO_TARGET;
+            /* An operation waits until its value is asked for, and its operands
+             * with it.  In a long sum the places for them would run out. */
+            if (x && p->used > PPN_VALUES / 2u && p->values[x].kind == VALUE_DUE)
+                (void)in_register(w, p, x);
             break;
         case PPN_BUILD:
             x = build(w, p, code, c, after);
@@ -3460,8 +3793,10 @@ static void walk(Walk *w, Path *p, uint32_t c) {
         }
         case PPN_BRANCH:
         case PPN_BRANCH_BINARY: {
+            w->hosted = code->hosted ? c : PPN_NO_TARGET;
             x = code->kind == PPN_BRANCH ? value_of(w, p, code->a)
                 : binary(w, p, code->op, code->a, code->b, p->live);
+            w->hosted = PPN_NO_TARGET;
             if (!(x = as_type(w, p, x, PPN_TYPE_BOOL)))
                 return;
             if (code->target <= c) {
@@ -3494,6 +3829,9 @@ static void walk(Walk *w, Path *p, uint32_t c) {
             return;
         case PPN_TAIL_CALL:
             tail_call(w, p, code);
+            return;
+        case PPN_ASK:
+            ask(w, p, c);
             return;
         case PPN_EXTEND:
             extend(w, p, c);
@@ -3741,7 +4079,7 @@ static const TcIsaStmt *lower_arm(Gen *g, uint64_t arm) {
         b->failed = true;
         return NULL;
     }
-    Walk w = {.g = g, .loop = PPN_NO_HEAD, .start = arm,
+    Walk w = {.g = g, .loop = PPN_NO_HEAD, .start = arm, .hosted = PPN_NO_TARGET,
               .pool = 1u << R2 | 1u << R3 | 1u << R_PC | 1u << R6 | 1u << R7 | 1u << R8};
     p->chosen = PPN_NO_EQUATION;
     const TcIsaStmt *s;
@@ -3803,10 +4141,12 @@ static const TcIsaStmt *lower_arm(Gen *g, uint64_t arm) {
     return s;
 }
 
-/* The codes that a way from code c goes on at; how many. */
+/* The codes that a way from code c goes on at in its arm; how many. */
 static uint32_t ways_from(const Gen *g, size_t c, uint32_t *ways) {
     const PpnCode *code = &g->v->code[c];
     uint32_t n = 0u;
+    if (code->kind == PPN_ASK)
+        return 0u;
     if (falls_through(code) && code->kind != PPN_CALL)
         ways[n++] = (uint32_t)c + 1u;
     if (can_jump(code) && code->kind != PPN_PROTECT)
@@ -3878,8 +4218,13 @@ static bool survey(Gen *g) {
         }
         if (code->kind == PPN_BUILD || code->kind == PPN_EXTEND)
             own = 8u * ((uint64_t)code->argc + 1u);
-        if (code->kind == PPN_CALL)
+        if (code->kind == PPN_CALL || can_ask(code))
             g->ahead[c + 1u].ways++;
+        if (can_ask(code) && can_jump(code)) {
+            if (code->target <= c || code->target >= v->code_len)
+                return false;
+            g->ahead[code->target].ways++;
+        }
         a->size = size < many ? (uint32_t)size : many;
         if (bytes + own > INT32_MAX / 4)
             return false;
@@ -3967,7 +4312,7 @@ static uint32_t least_heap(const PpnImage *im) {
 
 static bool generate(PpnImage *im, const PpnView *v, const Types *t,
                      const bool *calls, uint32_t width, char *why, size_t why_size) {
-    Builder b = {.image = im};
+    Builder b = {0};
     const size_t arms = arm_count(v);
     Gen g = {.b = &b, .v = v, .t = t, .im = im, .absent = im->absent, .calls = calls,
              .frame_bytes = 8u * (PPN_FRAME_HEADER + width + (im->absent ? 2u : 0u)),
@@ -3986,7 +4331,9 @@ static bool generate(PpnImage *im, const PpnView *v, const Types *t,
     if (g.ahead && g.choices && g.loops && g.restarts && g.wanted && g.arms &&
         arms < UINT32_MAX && survey(&g) && find_loops(&g)) {
         find_restarts(&g);
-        im->slack_words = g.longest + 1u;
+        for (size_t o = 0u; o < v->match_op_len; o++)
+            if (v->match_ops[o].kind == PPN_MATCH_EXPR)
+                im->slack_words = g.longest + 1u;
         im->waiting_arms = waiting_arm(v, 0u);
         for (size_t c = 0u; c < v->code_len; c++)
             im->awaited[c] = v->code[c].dst;
@@ -4011,11 +4358,7 @@ static bool generate(PpnImage *im, const PpnView *v, const Types *t,
         seq(&b, between_arms(&b, false),
                funded(&b, 1u, dispatch, seq(&b, between_arms(&b, true),
                                             leave(&b, PPN_CODE_YIELD))))));
-    if (b.failed || !root) {
-        snprintf(why, why_size, "the program could not be lowered");
-        return false;
-    }
-    TcIsaProgram *p = &im->program;
+    TcIsaProgram *p = &im->entry;
     memset(p, 0, sizeof *p);
     p->name = "prepared_pure_native";
     p->nregions = 3u;
@@ -4028,13 +4371,16 @@ static bool generate(PpnImage *im, const PpnView *v, const Types *t,
     p->regions[2] = (TcIsaRegionDecl){.region_id = PPN_REGION_HEAP, .mode = TISA_CAP_RW,
                                       .min_byte_len = 8u * least_heap(im), .align_bytes = 8u,
                                       .name = "heap"};
-    p->root = root;
-    TcIsaAdmission admission;
-    if (!tisa_admit(p, &admission, why, why_size))
-        return false;
-    if (!tisa_x86_emit(p, &im->code, why, why_size))
-        return false;
-    return tisa_x86_load(&im->code, why, why_size);
+    bool ok = false;
+    if (b.failed || !root) {
+        snprintf(why, why_size, "the program could not be lowered");
+    } else {
+        p->root = root;
+        ok = tisa_x86_compile(p, &im->code, why, why_size);
+        p->root = NULL;
+    }
+    tisa_arena_free(&b);
+    return ok;
 }
 
 #ifdef CETTA_PREPARED_TERM_LOANS
@@ -4067,7 +4413,8 @@ static bool transports_expressions(const PpnView *v) {
         switch ((PpnKind)code->kind) {
         case PPN_BINARY:
         case PPN_BRANCH_BINARY:
-            if (code->op > PPN_GE || code->op == PPN_SAME || code->op == PPN_SAME_TYPED)
+            if (code->op > PPN_GE || code->op == PPN_SAME || code->op == PPN_SAME_TYPED ||
+                code->hosted)
                 return false;
             break;
         case PPN_MOVE:
@@ -4090,6 +4437,62 @@ static bool transports_expressions(const PpnView *v) {
     return true;
 }
 #endif
+
+/* What only a collection reads. */
+static void collector_free(PpnImage *im) {
+    free(im->body_types);
+    free(im->body_of);
+    free(im->live);
+    free(im->absent);
+    free(im->reads);
+    free(im->terms);
+    free(im->awaited);
+    free(im->head_of);
+    im->body_types = NULL;
+    im->live = NULL;
+    im->body_of = im->absent = im->reads = im->terms = im->awaited = im->head_of = NULL;
+}
+
+/* What the code asks the host and where the answers go. */
+static bool note_questions(PpnImage *im, const PpnView *v, const Types *t) {
+    size_t places = v->match_op_len;
+    bool some = false;
+    for (size_t c = 0u; c < v->code_len; c++)
+        some |= can_ask(&v->code[c]);
+    if (!some)
+        return true;
+    im->ask = v->ask;
+    im->asker = v->asker;
+    im->questions = calloc(v->code_len, sizeof(*im->questions));
+    im->places = calloc(places + v->code_len, sizeof(*im->places));
+    if (!im->ask || !im->questions || !im->places || places + v->code_len > UINT32_MAX)
+        return false;
+    for (size_t c = 0u; c < v->code_len; c++) {
+        const PpnCode *code = &v->code[c];
+        const uint32_t body = t->body_of[c];
+        if (!can_ask(code) || body == UINT32_MAX)
+            continue;
+        im->questions[c] = (Question){.number = code->callee,
+                                      .target = can_jump(code) ? code->target : PPN_NO_TARGET};
+        if (code->kind == PPN_BINARY) {
+            im->questions[c].first = (uint32_t)places;
+            im->questions[c].count = 1u;
+            im->places[places++] = (AnswerPlace){
+                .reg = code->dst, .type = operand_type(t, body, (PpnOperand){.reg = code->dst})};
+        } else if (code->kind == PPN_ASK) {
+            im->questions[c].first = code->first_op;
+            im->questions[c].count = code->op_count;
+            for (uint32_t k = code->first_op; k < code->first_op + code->op_count; k++) {
+                const PpnMatchOp *op = &v->match_ops[k];
+                if (op->kind != PPN_MATCH_BIND || op->source >= PPN_MATCH_REGISTERS)
+                    return false;
+                im->places[k] = (AnswerPlace){op->source, op->operand,
+                    operand_type(t, body, (PpnOperand){.reg = op->operand})};
+            }
+        }
+    }
+    return true;
+}
 
 PpnImage *ppn_compile(const PpnView *v, char *why, size_t why_size) {
     if (!v || v->code_len == 0u || v->root_code >= v->code_len ||
@@ -4182,11 +4585,16 @@ PpnImage *ppn_compile(const PpnView *v, char *why, size_t why_size) {
                 t.regs[(size_t)v->equation_len * width + v->root_argument_base + i];
         im->width = width;
         im->code_len = v->code_len;
-        ok = heap_reserve(&im->heap, v->constants.len + 512u);
-        if (ok && v->constants.len > 0u)
+        if (v->constants.len && !heap_reserve(&im->heap, v->constants.len)) {
+            snprintf(why, why_size, "out of memory");
+            ok = false;
+        }
+        if (ok && v->constants.len)
             memcpy(im->heap.words, v->constants.words, 8u * v->constants.len);
         im->heap.len = im->constant_words = v->constants.len;
         im->open = v->open;
+        if (ok && !(ok = note_questions(im, v, &t)))
+            snprintf(why, why_size, "questions that nobody answers, or out of memory");
         if (v->piece_results == 1u && !v->piece_bytes)
             im->capture_prefix = v->capture_prefix;
         im->most_bytes = v->most_bytes;
@@ -4207,13 +4615,17 @@ PpnImage *ppn_compile(const PpnView *v, char *why, size_t why_size) {
 #ifdef CETTA_PREPARED_TERM_LOANS
             im->transports_expressions = transports_expressions(v);
 #endif
-            /* the collector reads the types the code was lowered by */
-            im->body_types = t.regs;
-            im->body_of = t.body_of;
-            im->head_of = t.head_of;
-            t.regs = NULL;
-            t.body_of = NULL;
-            t.head_of = NULL;
+            if (may_grow_heap(im)) {
+                /* the collector reads the types the code was lowered by */
+                im->body_types = t.regs;
+                im->body_of = t.body_of;
+                im->head_of = t.head_of;
+                t.regs = NULL;
+                t.body_of = NULL;
+                t.head_of = NULL;
+            } else {
+                collector_free(im);
+            }
         }
     }
     free(t.params);
@@ -4235,20 +4647,12 @@ void ppn_free(PpnImage *im) {
     if (!im)
         return;
     tisa_x86_free(&im->code);
-    for (size_t i = 0u; i < im->chunk_len; i++)
-        free(im->chunks[i]);
-    free(im->chunks);
     free(im->frames);
     free(im->state);
+    free(im->questions);
+    free(im->places);
     ppn_heap_free(&im->heap);
-    free(im->body_types);
-    free(im->body_of);
-    free(im->live);
-    free(im->absent);
-    free(im->reads);
-    free(im->terms);
-    free(im->awaited);
-    free(im->head_of);
+    collector_free(im);
 #ifdef CETTA_PREPARED_SCALAR_SLOTS
     free(im->tail_arities);
     free(im->tail_parameters);
@@ -4282,6 +4686,10 @@ uint64_t ppn_turns(const PpnImage *im) {
 bool ppn_marked(const PpnImage *im, unsigned position) {
     return im && im->state && position < PPN_MARK_SLOTS &&
            ((const uint64_t *)im->state)[PPN_STATE_MARK / 8u + position];
+}
+
+bool ppn_overflowed(const PpnImage *im) {
+    return im && im->overflowed;
 }
 
 const char *ppn_declined(const PpnImage *im) {
@@ -4359,6 +4767,26 @@ bool ppn_heap_read(const PpnHeap *heap, uint64_t word, uint32_t *len_out,
     return true;
 }
 
+bool ppn_heap_float(PpnHeap *heap, double value, uint64_t *word_out) {
+    if (!heap || !heap_reserve(heap, heap->len + 2u))
+        return false;
+    uint64_t *record = heap->words + heap->len;
+    record[0] = PPN_RECORD_FLOAT;
+    memcpy(record + 1, &value, sizeof(value));
+    *word_out = (uint64_t)(8u * heap->len) | PPN_WORD_EXPRESSION;
+    heap->len += 2u;
+    return true;
+}
+
+bool ppn_heap_floating(const PpnHeap *heap, uint64_t word, double *value_out) {
+    const size_t at = (size_t)(word / 8u);
+    if (!heap || !ppn_word_is_expression(word) || at + 2u > heap->len ||
+        heap->words[at] != PPN_RECORD_FLOAT)
+        return false;
+    memcpy(value_out, &heap->words[at + 1u], sizeof(*value_out));
+    return true;
+}
+
 bool ppn_heap_loan(PpnHeap *heap, uint64_t number, uint64_t *word_out) {
     const uint64_t record[2] = {0u, number << 1u};
     if (!ppn_heap_expression(heap, 2u, record, word_out))
@@ -4399,6 +4827,14 @@ PpnHeap *ppn_begin(PpnImage *im) {
 
 #define PPN_FORWARDED (UINT64_C(1) << 63)
 
+/* The words behind a record's header, and how many of them are terms. */
+static size_t record_words(uint64_t header) {
+    return header == PPN_RECORD_FLOAT ? 1u : (size_t)header;
+}
+static size_t record_terms(uint64_t header) {
+    return header == PPN_RECORD_FLOAT ? 0u : (size_t)header;
+}
+
 /* *slot's record, moved from `from` to `to` once (its old header then
  * names where); constants stay. */
 static void forward(uint64_t *slot, PpnHeap *from, PpnHeap *to, size_t constants, bool lends) {
@@ -4414,8 +4850,8 @@ static void forward(uint64_t *slot, PpnHeap *from, PpnHeap *to, size_t constants
         return;
     }
     size_t moved = to->len;
-    memcpy(to->words + moved, from->words + at, 8u * (size_t)(header + 1u));
-    to->len += (size_t)header + 1u;
+    memcpy(to->words + moved, from->words + at, 8u * (record_words(header) + 1u));
+    to->len += record_words(header) + 1u;
     from->words[at] = PPN_FORWARDED | moved;
     *slot = 8u * moved | tag;
 }
@@ -4459,7 +4895,7 @@ static bool collect(PpnImage *im, void *context, uint64_t next) {
         }
     }
     PpnHeap to = {0};
-    if (!heap_reserve(&to, im->heap.len))
+    if (!im->live || !heap_reserve(&to, im->heap.len))
         return false;
     memcpy(to.words, im->heap.words, 8u * im->constant_words);
     to.len = im->constant_words;
@@ -4525,8 +4961,8 @@ static bool collect(PpnImage *im, void *context, uint64_t next) {
         free(to.words);
         return false;
     }
-    for (size_t at = im->constant_words; at < to.len; at += (size_t)to.words[at] + 1u)
-        for (uint64_t k = 0u; k < to.words[at]; k++)
+    for (size_t at = im->constant_words; at < to.len; at += record_words(to.words[at]) + 1u)
+        for (uint64_t k = 0u; k < record_terms(to.words[at]); k++)
             forward(&to.words[at + 1u + k], &im->heap, &to, im->constant_words, im->open != NULL);
     const size_t most = allowed(im, SIZE_MAX, im->most_heap), kept = 8u * to.len;
     size_t room = 2u * to.len + im->block_words + im->slack_words + 512u +
@@ -4591,6 +5027,56 @@ static bool finish_answer(PpnImage *im, PpnType type, uint64_t *value) {
     return true;
 }
 
+/* The host answers the question that the code has stopped at; the run goes on at
+ * the arm behind it, or where it goes on without an answer. */
+static PpnAsked answer_question(PpnImage *im) {
+    uint64_t *state = (uint64_t *)im->state;
+    const size_t c = (size_t)state[PPN_STATE_SCRATCH / 8u];
+    const Question *question = &im->questions[c];
+    uint64_t results[PPN_MATCH_REGISTERS];
+    const PpnAsked answer = im->ask(im->asker, &im->heap, question->number,
+                                    state + PPN_STATE_ARGS / 8u, results);
+    if (answer == PPN_ASKED_FOUND) {
+        uint64_t *words = (uint64_t *)(im->frames + state[PPN_STATE_FRAME / 8u]);
+        for (uint32_t k = 0u; k < question->count; k++) {
+            const AnswerPlace *place = &im->places[question->first + k];
+            uint64_t word = results[place->word];
+            if (place->type != PPN_TYPE_TERM) {
+                if (!(place->type == PPN_TYPE_INT ? ppn_word_is_int(word) : ppn_word_is_bool(word)))
+                    return PPN_ASKED_DECLINED;
+                word = place->type == PPN_TYPE_INT ? (uint64_t)ppn_word_int(word)
+                                                   : ppn_word_bool(word);
+            }
+            words[PPN_FRAME_HEADER + place->reg] = word;
+        }
+        state[PPN_STATE_PC / 8u] = c + 1u;
+    } else if (question->target == PPN_NO_TARGET) {
+        return PPN_ASKED_DECLINED;
+    } else {
+        state[PPN_STATE_PC / 8u] = question->target;
+    }
+    return answer;
+}
+
+/* Whether the run can go on in the regions that it had: what the host has put into the
+ * heap stands there, too, with room for what an arm builds, and no collection is due. */
+static bool stays_in_regions(const PpnImage *im, const TcIsaRuntimeFrame *f) {
+    return f->s2_ptr == (uint64_t)(uintptr_t)im->heap.words &&
+        8u * (im->heap.len + im->slack_words) <= f->s2_len &&
+        im->heap.len <= im->heap.cap - im->heap.cap / 8u;
+}
+
+/* The slice of turns pays for a question, too.  False when it is used up. */
+static bool fund_question(PpnImage *im, TcIsaRuntimeFrame *f) {
+    enum { TURNS = 1024u };
+    if (f->fuel_budget <= f->fuel_used + TURNS)
+        return false;
+    im->turns += f->fuel_used;
+    f->fuel_budget -= f->fuel_used + TURNS;
+    f->fuel_used = 0u;
+    return true;
+}
+
 #ifdef CETTA_PREPARED_SCALAR_SLOTS
 static PpnRunResult ppn_run_entry(PpnImage *im, uint32_t head, const uint64_t *arguments,
 #else
@@ -4613,6 +5099,7 @@ PpnRunResult ppn_run(PpnImage *im, const uint64_t *arguments,
     uint32_t root_registers = im->root_registers;
 #endif
     im->declined = NULL;
+    im->overflowed = false;
     im->turns = 0u;
     im->tight = 0u;
     size_t root_bytes = (size_t)8u * (PPN_FRAME_HEADER + root_registers);
@@ -4660,8 +5147,12 @@ PpnRunResult ppn_run(PpnImage *im, const uint64_t *arguments,
      * first step. */
     if (poll && poll(poll_context))
         return PPN_RUN_INTERRUPTED;
-    if (!heap_reserve(&im->heap, im->heap.len + 512u))
+    if (may_grow_heap(im) && !heap_reserve(&im->heap, im->heap.len + 512u))
         return PPN_RUN_DECLINED;
+    TcIsaLayout known = {0};
+    TcIsaRuntimeFrame f;
+    memset(&f, 0, sizeof f);
+    const uint64_t slice = ppn_slice() + UINT64_C(1); /* one turn that goes on, and a slice */
     for (bool asked = false;;) {
         /* Behind the last record there is room for the longest pattern. */
         const size_t slack = 8u * im->slack_words;
@@ -4672,22 +5163,32 @@ PpnRunResult ppn_run(PpnImage *im, const uint64_t *arguments,
         }
         if (!heap_reserve(&im->heap, im->heap.len + im->slack_words))
             return PPN_RUN_DECLINED;
-        TcIsaRuntimeFrame f;
         uint64_t regs[TISA_NUM_VREGS] = {0};
-        memset(&f, 0, sizeof f);
         f.s0_ptr = (uint64_t)(uintptr_t)im->frames;
         f.s0_len = allowed(im, im->frames_len, im->most_frames);
         f.s1_ptr = (uint64_t)(uintptr_t)im->state;
         f.s1_len = im->state_len;
         f.s2_ptr = (uint64_t)(uintptr_t)im->heap.words;
         f.s2_len = allowed(im, 8u * im->heap.cap, im->most_heap);
-        f.fuel_budget = ppn_slice() + UINT64_C(1); /* one that goes on, and a slice of turns */
+        f.fuel_budget = slice;
+        f.fuel_used = 0u;
         regs[0] = (uint64_t)(uintptr_t)&f;
-        TcIsaOutcome outcome = tisa_x86_run(&im->program, &im->code, &f, regs);
+        TcIsaOutcome outcome = tisa_x86_run_again(&im->entry, &im->code, &f, regs, &known);
         im->heap.len = (size_t)(state[PPN_STATE_HEAP_TOP / 8u] / 8u);
+        PpnAsked answered = PPN_ASKED_NONE;
+        /* After a question the run goes on in the same regions, unless these have to
+         * change or the slice is used up. */
+        while (outcome == TISA_OUTCOME_FIRED && f.ret_val == PPN_CODE_ASK &&
+               (answered = answer_question(im)) != PPN_ASKED_DECLINED &&
+               stays_in_regions(im, &f) && fund_question(im, &f)) {
+            state[PPN_STATE_HEAP_TOP / 8u] = 8u * im->heap.len;
+            outcome = tisa_x86_run_on(&im->code, &f, regs);
+            im->heap.len = (size_t)(state[PPN_STATE_HEAP_TOP / 8u] / 8u);
+        }
         im->turns += f.fuel_used;
         if (outcome == TISA_OUTCOME_OVERFLOW) {
             im->declined = "signed arithmetic overflowed 64-bit word";
+            im->overflowed = true;
             return PPN_RUN_DECLINED;
         }
         if (outcome != TISA_OUTCOME_FIRED) {
@@ -4731,6 +5232,21 @@ PpnRunResult ppn_run(PpnImage *im, const uint64_t *arguments,
             }
             break;
         case PPN_CODE_YIELD:
+            if (poll && poll(poll_context))
+                return PPN_RUN_INTERRUPTED;
+            break;
+        case PPN_CODE_ASK:
+            if (answered == PPN_ASKED_DECLINED) {
+                im->declined = "the host answers a question in its own way";
+                return PPN_RUN_DECLINED;
+            }
+            /* The records of the answer stand behind the others. */
+            state[PPN_STATE_HEAP_TOP / 8u] = 8u * im->heap.len;
+            if (im->heap.len > im->heap.cap - im->heap.cap / 8u &&
+                !collect(im, poll_context, 8u * im->slack_words)) {
+                im->declined = "the heap could not be collected";
+                return PPN_RUN_DECLINED;
+            }
             if (poll && poll(poll_context))
                 return PPN_RUN_INTERRUPTED;
             break;

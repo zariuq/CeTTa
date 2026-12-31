@@ -16,13 +16,20 @@ def check_indexed_carriers(binary, work, opening):
     source = Path(__file__).with_name("indexed_carriers.module").resolve(strict=True)
     base, extended = (work / f"carriers-{name}.tcalc" for name in ("Syntax", "Extended"))
     reuse = work / "carriers-reuse.tcalc"
+    # An element of another sort fits none of the constructors.
+    foreign = work / "carriers-foreign.module"
+    text = source.read_text()
+    assert text.count("in {givenItem([x])}") == 1
+    foreign.write_text(text.replace("in {givenItem([x])}", 'in {givenItem(["Here"])}'))
     driver = work / "carriers.metta"
     driver.write_text("\n".join([opening, compile_theory(source, "", base),
                                  compile_theory(source, "Extended", extended),
-                                 compile_theory(source, "Reuse", reuse), ""]))
+                                 compile_theory(source, "Reuse", reuse),
+                                 compile_theory(foreign, "Syntax", work / "carriers-foreign.tcalc"), ""]))
     compiled = run(binary, driver).splitlines()
-    assert compiled[-3:] == ['(compiled "" 15 0)', '(compiled "Extended" 17 0)',
-                             '(compiled "Reuse" 18 0)'], compiled
+    assert compiled[-4:-1] == ['(compiled "" 15 0)', '(compiled "Extended" 17 0)',
+                               '(compiled "Reuse" 18 0)'], compiled
+    assert compiled[-1].startswith('(gslt:invalid "a judgment argument has the wrong sort" '), compiled
 
     def readings(file, colors):
         program = file.read_text()

@@ -1,19 +1,20 @@
 /* Revision-pinned pure execution for Relay closed calls and sequence loops.
  * Admits only deterministic, effect-free, closed data regions whose Relay
  * semantics coincide with the shared prepared-pure machine. Any unsupported
- * form, override, registry redirect, shadowed binder, pending choice, or
+ * form, override, registry redirect, observable step, or
  * runtime decline leaves the calling branch untouched for the general VM. */
 #include "prepared_pure_machine.h"
+#include "prepared_pure_retry.h"
 #include "generated/cetta_execution_contracts.generated.h"
 
 enum {
     RELAY_PURE_CALL_SLOTS = 64u,
     RELAY_PURE_ITER_SLOTS = 32u,
-    RELAY_PURE_MAX_DEPTH = 128u,
+    /* The depth from which on a walk asks what is left of the stack. */
+    RELAY_PURE_ASKS_STACK = 64u,
     RELAY_PURE_MAX_PARAMS = 32u,
     RELAY_PURE_MAX_HEAD_SUBS = 8u,
     RELAY_PURE_PLAIN_ARITY = 8u,
-    RELAY_PURE_MAX_LOCALS = 128u,
     RELAY_PURE_CLOSED_NURSERY_BYTES = 512u * 1024u,
     RELAY_PURE_ITER_COMPACT_FLOOR = 4u * 1024u * 1024u,
 };
@@ -23,20 +24,18 @@ typedef enum {
     RELAY_PURE_READY = 1,
     /* Whatever the operands hold. */
     RELAY_PURE_REFUSED = 2,
-    /* Not compiled: the compiler refused the operands of the last try. */
-    RELAY_PURE_UNREADY = 3,
+    /* The compiler refused the operands of the last try: others may do. */
+    RELAY_PURE_RETRY = 3,
 } RelayPureSlotState;
 
 typedef struct {
     RelayPureSlotState state;
     SymbolId head;
     uint32_t arity;
+    CettaPreparedRetry retry;
     CettaPreparedPureProgram *program;
     SymbolId *symbols;
     size_t symbol_len;
-    /* UNREADY: the compilations in a row that were refused, and how many
-     * calls more go without one (relay_pure_call_refused). */
-    uint32_t refusals, skip;
 } RelayPureCallSlot;
 
 typedef struct {
@@ -53,7 +52,17 @@ typedef struct {
     size_t symbol_len;
 } RelayPureIterSlot;
 
+/* The spaces that a run has asked, each once. */
+typedef struct {
+    Space **items;
+    uint32_t len, cap;
+    bool lost;
+} RelayPureAsked;
+
 struct RelayPureCache {
+    /* The machine whose call is prepared or runs, for the questions in it. */
+    TmMachine *machine;
+    RelayPureAsked asked;
     RelayPureCallSlot calls[RELAY_PURE_CALL_SLOTS];
     uint32_t next_call_evict;
     RelayPureIterSlot iters[RELAY_PURE_ITER_SLOTS];
@@ -65,15 +74,6 @@ static void relay_pure_call_slot_clear(RelayPureCallSlot *slot) {
     if (slot->program) cetta_prepared_pure_program_free(slot->program);
     free(slot->symbols);
     *slot = (RelayPureCallSlot){0};
-}
-
-/* The compiler refused these operands. Others may do, but the gap to the next
- * compilation doubles, the first being none: a function that is refused every
- * time costs few of them, however often it is called. */
-static void relay_pure_call_refused(RelayPureCallSlot *slot) {
-    slot->state = RELAY_PURE_UNREADY;
-    if (slot->refusals < 32u) ++slot->refusals;
-    slot->skip = (UINT32_C(1) << (slot->refusals - 1u)) - 1u;
 }
 
 static void relay_pure_iter_slot_clear(RelayPureIterSlot *slot) {
@@ -90,6 +90,7 @@ void tm_relay_pure_drop(struct RelayPureCache *cache) {
         relay_pure_call_slot_clear(&cache->calls[i]);
     for (uint32_t i = 0u; i < RELAY_PURE_ITER_SLOTS; ++i)
         relay_pure_iter_slot_clear(&cache->iters[i]);
+    free(cache->asked.items);
     free(cache);
 }
 
@@ -217,6 +218,17 @@ static bool relay_pure_value_ok(const TmProgram *program, const Atom *atom) {
                                    (void *)program, SIZE_MAX, &complete) && complete;
 }
 
+/* A call can also hand on a space, which its body asks, compares and hands on. */
+static bool relay_pure_operands_ok(const TmProgram *program, const Atom *call) {
+    if (!(call->flags & ATOM_FLAG_HAS_IDENTITY_GROUNDED)) return relay_pure_value_ok(program, call);
+    for (CettaExprIndex i = 0u; i < call->expr.len; ++i) {
+        const Atom *operand = call->expr.elems[i];
+        if (!(operand->kind == ATOM_GROUNDED && operand->ground.gkind == GV_SPACE) &&
+            !relay_pure_value_ok(program, operand)) return false;
+    }
+    return true;
+}
+
 static bool relay_pure_pattern_ok(const TmProgram *program, const Atom *pattern) {
     if (!pattern || atom_has_registry_refs(pattern)) return false;
     if (pattern->structural_facts & (ATOM_STRUCTURAL_HAS_NATIVE_HANDLE_ID |
@@ -281,7 +293,10 @@ static bool relay_pure_whitelisted_op(SymbolId head, CettaExprLen arity) {
                head == g_builtin_syms.op_eq ||
                head == g_builtin_syms.cons_atom ||
                head == g_builtin_syms.index_atom ||
-               head == g_builtin_syms.pow_math;
+               head == g_builtin_syms.op_and ||
+               head == g_builtin_syms.op_or ||
+               head == g_builtin_syms.pow_math ||
+               head == g_builtin_syms.log_math;
     }
     if (arity == 1u) {
         return head == g_builtin_syms.decons_atom ||
@@ -297,6 +312,10 @@ static bool relay_pure_whitelisted_op(SymbolId head, CettaExprLen arity) {
                head == g_builtin_syms.sin_math ||
                head == g_builtin_syms.cos_math ||
                head == g_builtin_syms.tan_math ||
+               head == g_builtin_syms.asin_math ||
+               head == g_builtin_syms.acos_math ||
+               head == g_builtin_syms.atan_math ||
+               head == g_builtin_syms.op_not ||
                head == g_builtin_syms.isnan_math ||
                head == g_builtin_syms.isinf_math;
     }
@@ -334,6 +353,17 @@ static bool relay_pure_special_symbol(const Atom *sym) {
            tm_named(sym, "preview") || tm_named(sym, "commit") || tm_named(sym, "propose");
 }
 
+/* A match, its first answer, or whether it has none. */
+static bool relay_pure_question(const Atom *expression, CettaPreparedPureExpressionView *view) {
+    return expression && expression->kind == ATOM_EXPR &&
+           cetta_prepared_pure_question(
+               expression,
+               (CettaPreparedPureAskWords){
+                   .once = atom_symbol_literal_id("work:once"),
+                   .none = {atom_symbol_literal_id("is-empty"), atom_symbol_literal_id("empty?")}},
+               view);
+}
+
 /* (empty) as Relay has it. A program can define the word again. */
 static bool relay_pure_answers_nothing(const Atom *expression) {
     return expression && expression->kind == ATOM_EXPR && expression->expr.len == 1u &&
@@ -363,9 +393,10 @@ static CettaPreparedPureExpressionViewState relay_pure_expression_view(
     CettaPreparedPureExpressionView *view) {
     (void)space;
     (void)computation;
-    (void)view;
     if (!expression) return CETTA_PREPARED_PURE_EXPRESSION_CANONICAL_ONLY;
+    if (relay_pure_question(expression, view)) return CETTA_PREPARED_PURE_EXPRESSION_ASK;
     if (expression->kind == ATOM_SYMBOL) {
+        if (tm_named(expression, "&self")) return CETTA_PREPARED_PURE_EXPRESSION_SELF;
         if (relay_pure_symbol_reserved_syntax(expression) ||
             relay_pure_syntax_tag_id(NULL, atom_symbol_current_id(expression)))
             return CETTA_PREPARED_PURE_EXPRESSION_CANONICAL_ONLY;
@@ -409,21 +440,43 @@ static CettaPreparedPureExpressionViewState relay_pure_expression_view(
     return CETTA_PREPARED_PURE_EXPRESSION_DEFAULT;
 }
 
+/* Bodies are read on the native stack, as deep as they are.  A walk stops where
+ * the thread's stack ends, and the general machine evaluates the body. */
+static bool relay_pure_walk_stops(uint32_t depth) {
+    return depth > RELAY_PURE_ASKS_STACK &&
+           (!eval_native_stack_low || eval_native_stack_low());
+}
+
+/* The names that are bound at a place, each one once. */
 typedef struct {
-    VarId vars[RELAY_PURE_MAX_LOCALS];
-    uint32_t len;
+    VarId *vars;
+    uint32_t len, cap;
+    CettaVarIndex index;
 } RelayPureScope;
 
 static bool relay_pure_scope_contains(const RelayPureScope *scope, VarId id) {
-    for (uint32_t i = 0u; i < scope->len; ++i)
-        if (var_id_eq(scope->vars[i], id)) return true;
-    return false;
+    return cetta_var_index_find_records(&scope->index, scope->vars, sizeof(*scope->vars),
+                                        scope->len, id) != SIZE_MAX;
 }
 
 static bool relay_pure_scope_push(RelayPureScope *scope, VarId id) {
-    if (scope->len >= RELAY_PURE_MAX_LOCALS) return false;
+    if (relay_pure_scope_contains(scope, id)) return true;
+    if (scope->len == scope->cap) {
+        if (scope->cap > UINT32_MAX / 2u) return false;
+        uint32_t cap = scope->cap ? scope->cap * 2u : 32u;
+        VarId *grown = realloc(scope->vars, cap * sizeof(*grown));
+        if (!grown) return false;
+        scope->vars = grown;
+        scope->cap = cap;
+    }
     scope->vars[scope->len++] = id;
-    return true;
+    return cetta_var_index_note_records(&scope->index, scope->vars, sizeof(*scope->vars),
+                                        scope->len);
+}
+
+static void relay_pure_scope_free(RelayPureScope *scope) {
+    free(scope->vars);
+    cetta_var_index_free(&scope->index);
 }
 
 /* A let, or a chain, which is a let with its value first. The names it binds
@@ -469,8 +522,51 @@ static bool relay_pure_empty_is_plain(const TmProgram *program) {
 /* Walk compiled Relay TmCode to enforce lexical shadowing isolation, module
  * shared-word isolation, and strict pure-fragment admission. */
 static bool relay_pure_code_ok(const TmProgram *program, const TmCode *code,
-                               RelayPureScope *scope, uint32_t depth) {
-    if (!code || depth > RELAY_PURE_MAX_DEPTH) return false;
+                               RelayPureScope *scope, uint32_t depth);
+
+/* The names that a match takes from the atom that fits, and those that it
+ * compares, are both known behind it. */
+static bool relay_pure_scope_push_names(RelayPureScope *scope, const Atom *pattern) {
+    if (pattern->kind == ATOM_VAR)
+        return cetta_frame_identity_is_none(pattern->var_id.epoch) &&
+               relay_pure_scope_push(scope, pattern->var_id);
+    if (pattern->kind == ATOM_EXPR && atom_has_vars(pattern))
+        for (CettaExprIndex i = 0u; i < pattern->expr.len; ++i)
+            if (!relay_pure_scope_push_names(scope, pattern->expr.elems[i])) return false;
+    return true;
+}
+
+static bool notation_head(const Atom *head);
+
+/* A match that a question can stand for: one pattern with a word at its head, of
+ * a space that a name or an operand gives.  The word means what the language
+ * means by it, and no equation is about it. */
+static bool relay_pure_match_ok(const TmProgram *program, const TmCode *code,
+                                RelayPureScope *scope) {
+    size_t begin, end;
+    tm_equation_range(program, g_builtin_syms.match, &begin, &end);
+    if (code->op != TM_MATCH || code->arity != 3u || begin != end || !code->head ||
+        !tm_named(code->head->source, "match") || code->contextual || code->names_module ||
+        relay_overridden(program, code, code->head->source))
+        return false;
+    const Atom *space = code->children[0]->source, *pattern = code->children[1]->source;
+    const Atom *head = pattern && pattern->kind == ATOM_EXPR && pattern->expr.len > 0u
+        ? pattern->expr.elems[0] : NULL;
+    return space && (space->kind == ATOM_SYMBOL ||
+                     (space->kind == ATOM_VAR && relay_pure_scope_contains(scope, space->var_id))) &&
+           head && head->kind == ATOM_SYMBOL && !notation_head(head) &&
+           !relay_pure_symbol_reserved_syntax(head) &&
+           !relay_pure_syntax_tag_id(program, atom_symbol_current_id(head)) &&
+           !tm_named(head, ",") && !tm_named(head, "|") &&
+           relay_pure_pattern_ok(program, pattern) && relay_pure_scope_push_names(scope, pattern);
+}
+
+/* The body of a let, the last branch and the last arm go on in the same call,
+ * and with the names bound so far: a long chain is not deep. */
+static bool relay_pure_spine_ok(const TmProgram *program, const TmCode *code,
+                                RelayPureScope *scope, uint32_t depth) {
+again:
+    if (!code) return false;
     if (code->contextual || code->names_module || code->authored) return false;
     switch (code->op) {
     case TM_DATA: {
@@ -484,44 +580,64 @@ static bool relay_pure_code_ok(const TmProgram *program, const TmCode *code,
             return !atom_has_vars(src) && relay_pure_value_ok(program, src);
         }
         if (src->kind == ATOM_SYMBOL) {
-            return !relay_pure_symbol_reserved_syntax(src) &&
-                   !relay_pure_syntax_tag_id(program, atom_symbol_current_id(src));
+            return tm_named(src, "&self") || (!relay_pure_symbol_reserved_syntax(src) &&
+                   !relay_pure_syntax_tag_id(program, atom_symbol_current_id(src)));
         }
         return !atom_has_vars(src) && relay_pure_value_ok(program, src);
     }
     case TM_IF:
-        return code->arity == 3u && code->head && tm_named(code->head->source, "if") &&
+        if (code->arity == 3u && code->head && tm_named(code->head->source, "if") &&
                relay_pure_code_ok(program, code->children[0], scope, depth + 1u) &&
-               relay_pure_code_ok(program, code->children[1], scope, depth + 1u) &&
-               relay_pure_code_ok(program, code->children[2], scope, depth + 1u);
+               relay_pure_code_ok(program, code->children[1], scope, depth + 1u)) {
+            code = code->children[2];
+            goto again;
+        }
+        return false;
     case TM_EQUAL:
         return code->arity == 2u && code->head && tm_named(code->head->source, "==") &&
                relay_pure_code_ok(program, code->children[0], scope, depth + 1u) &&
                relay_pure_code_ok(program, code->children[1], scope, depth + 1u);
+    case TM_EMPTY: {
+        /* Whether a match has no answer. */
+        const TmCode *all = code->arity == 1u ? code->children[0] : NULL;
+        size_t begin, end;
+        tm_equation_range(program, g_builtin_syms.collapse, &begin, &end);
+        if (begin != end || !code->head || !all || all->op != TM_COLLECT || all->arity != 1u ||
+            !all->head || all->contextual || all->names_module || all->authored ||
+            all->children[0]->op != TM_MATCH ||
+            relay_overridden(program, code, code->head->source) ||
+            relay_overridden(program, all, all->head->source)) return false;
+        code = all->children[0];
+        goto again;
+    }
+    case TM_FIRST:
+        if (code->arity != 1u || !code->head || code->children[0]->op != TM_MATCH ||
+            relay_overridden(program, code, code->head->source)) return false;
+        code = code->children[0];
+        goto again;
+    case TM_MATCH:
+        if (!relay_pure_match_ok(program, code, scope)) return false;
+        code = code->children[2];
+        goto again;
     case TM_LET: {
         if (!relay_pure_let(program, code) ||
             !relay_pure_code_ok(program, code->children[2u - code->binding], scope, depth + 1u))
             return false;
-        uint32_t saved = scope->len;
         uint32_t count = bindings_frame_schema_len(code->schema);
         for (uint32_t i = 0u; i < count; ++i) {
             VarId name = code->bound_names[i];
             if (!cetta_frame_identity_is_none(name.epoch) ||
-                !relay_pure_scope_push(scope, name)) {
-                scope->len = saved;
+                !relay_pure_scope_push(scope, name))
                 return false;
-            }
         }
-        bool ok = relay_pure_code_ok(program, code->children[2], scope, depth + 1u);
-        scope->len = saved;
-        return ok;
+        code = code->children[2];
+        goto again;
     }
     case TM_LET_STAR:
         if (code->arity != 2u || !code->head || !tm_named(code->head->source, "let*"))
             return false;
-        return code->clause_count
-            ? relay_pure_code_ok(program, code->clauses[0], scope, depth + 1u)
-            : relay_pure_code_ok(program, code->children[1], scope, depth + 1u);
+        code = code->clause_count ? code->clauses[0] : code->children[1];
+        goto again;
     case TM_CASE: {
         /* Each arm is a let of its pattern over the key. The word Empty stands
          * for a key without an answer, and an arm can ask for it. */
@@ -544,6 +660,10 @@ static bool relay_pure_code_ok(const TmProgram *program, const TmCode *code,
                 ok = cetta_frame_identity_is_none(arm->bound_names[j].epoch) &&
                      !relay_pure_scope_contains(scope, arm->bound_names[j]) &&
                      relay_pure_scope_push(scope, arm->bound_names[j]);
+            if (ok && i + 1u == code->clause_count) {
+                code = arm->children[2];
+                goto again;
+            }
             ok = ok && relay_pure_code_ok(program, arm->children[2], scope, depth + 1u);
             scope->len = saved;
             if (!ok) return false;
@@ -558,6 +678,7 @@ static bool relay_pure_code_ok(const TmProgram *program, const TmCode *code,
         if (!code->head) {
             const Atom *src = code->source;
             if (!src || src->kind != ATOM_SYMBOL) return false;
+            if (tm_named(src, "&self")) return true;
             if (relay_pure_symbol_reserved_syntax(src) ||
                 relay_pure_syntax_tag_id(program, atom_symbol_current_id(src)))
                 return false;
@@ -586,6 +707,15 @@ static bool relay_pure_code_ok(const TmProgram *program, const TmCode *code,
     default:
         return false;
     }
+}
+
+static bool relay_pure_code_ok(const TmProgram *program, const TmCode *code,
+                               RelayPureScope *scope, uint32_t depth) {
+    if (relay_pure_walk_stops(depth)) return false;
+    const uint32_t saved = scope->len;
+    bool ok = relay_pure_spine_ok(program, code, scope, depth);
+    scope->len = saved;
+    return ok;
 }
 
 static bool relay_pure_head_admitted(void *ctx, Space *space, SymbolId head) {
@@ -629,16 +759,13 @@ static bool relay_pure_head_admitted(void *ctx, Space *space, SymbolId head) {
         /* An equation without an answer computes nothing. */
         if (relay_pure_empty_is_plain(program) && relay_pure_answers_nothing(eq->body->source))
             continue;
+        /* What the right side takes from elsewhere has a value only where a match
+         * in it gives one. */
         RelayPureScope scope = {0};
-        uint32_t nvars = bindings_frame_schema_len(eq->schema);
-        const VarId *ids = bindings_frame_schema_source_ids(eq->schema);
-        for (uint32_t j = 0u; j < nvars; ++j) {
-            if (!cetta_frame_identity_is_none(ids[j].epoch) ||
-                !relay_pure_scope_push(&scope, ids[j]))
-                return false;
-        }
-        if (!relay_pure_code_ok(program, eq->body, &scope, 0u))
-            return false;
+        bool ok = relay_pure_scope_push_names(&scope, eq->left) &&
+                  relay_pure_code_ok(program, eq->body, &scope, 0u);
+        relay_pure_scope_free(&scope);
+        if (!ok) return false;
     }
     return true;
 }
@@ -666,17 +793,25 @@ static void relay_pure_symbol_set_add(RelayPureSymbolSet *set, SymbolId id) {
 
 static bool relay_pure_collect_atom_symbols(RelayPureSymbolSet *set, const Atom *atom,
                                             uint32_t depth) {
-    if (!atom || set->oom || depth > RELAY_PURE_MAX_DEPTH) return false;
-    if (atom->kind == ATOM_SYMBOL) {
-        relay_pure_symbol_set_add(set, atom_symbol_current_id(atom));
-        return !set->oom;
-    }
-    if (atom->kind == ATOM_EXPR) {
-        for (CettaExprIndex i = 0u; i < atom->expr.len; ++i)
-            if (!relay_pure_collect_atom_symbols(set, atom->expr.elems[i], depth + 1u))
+    if (relay_pure_walk_stops(depth)) return false;
+    /* The last element goes on here: a list of pairs is not deep.  The name of
+     * the program's own space means that space whatever is registered. */
+    while (atom && !set->oom) {
+        if (atom->kind == ATOM_SYMBOL && !tm_named(atom, "&self"))
+            relay_pure_symbol_set_add(set, atom_symbol_current_id(atom));
+        if (atom->kind != ATOM_EXPR || atom->expr.len == 0u)
+            return !set->oom;
+        CettaExprIndex last = atom->expr.len - 1u;
+        /* What the space of a match is, the match asks each time. */
+        const bool match = last == 3u && atom->expr.elems[1]->kind == ATOM_SYMBOL &&
+                           atom_is_symbol_id(atom->expr.elems[0], g_builtin_syms.match);
+        for (CettaExprIndex i = 0u; i < last; ++i)
+            if (!(match && i == 1u) &&
+                !relay_pure_collect_atom_symbols(set, atom->expr.elems[i], depth + 1u))
                 return false;
+        atom = atom->expr.elems[last];
     }
-    return !set->oom;
+    return false;
 }
 
 static bool relay_pure_collect_program_symbols(const TmProgram *program,
@@ -736,27 +871,22 @@ static bool relay_pure_registry_clear(Registry *registry, const SymbolId *symbol
     return true;
 }
 
-/* A closed call of such functions reads the equations of the program and
- * nothing else, and stays one alternative with one value. A collection keeps
- * the version of all equations, so its answers are as current as after single
- * steps. A case counts its alternatives when they end or give a value, and a
- * first answer cuts the others when it is there. Other branches wait only
- * where they take turns: depth first, this one runs to its end in either way.
- * Where a visit may end after a number of steps or dispatches, each is made. */
+/* A pure call with one answer is run to its end at once, where nobody gets a
+ * turn before it is done. Depth first that is what happens anyway, inside a
+ * collection or a choice, too: a branch runs to its end, and then the next one
+ * starts. A suspended one gets its turn after all of them. When branches take
+ * turns, it holds only if there is no other one.
+ * Such a call reads the equations of the program and nothing else. A collection
+ * keeps the version of all equations, so its answers are as current as after
+ * single steps. A case counts its alternatives when they end or give a value,
+ * and a first answer cuts the others when it is there. Where a visit may end
+ * after a number of steps or dispatches, each is made. */
 /* Live work that waits for a declaration goes on after an edit if the edit does
  * not concern the calls it has made, see observations_current. The machine here
  * knows only the names it has called, so it leaves such work to the other one. */
 static bool relay_pure_machine_ok(TmMachine *m, TmBranch *b) {
     return cetta_relay_pure_enabled() && m && b && m->query.relay &&
-           !(m->live && m->program && m->program->checks_values) &&
-           m->answer_use == TM_VALUES_ONLY && !m->read_only && !m->transaction &&
-           !m->retain_reads && (m->live || !m->checkpoint.instance_id) &&
-           !b->provider && !b->pull && !b->census && !b->delay &&
-           !b->residual && !b->retry_constraints &&
-           !b->world && !m->committed_choice &&
-           (!m->fifo || (!m->pending && !m->suspended)) &&
-           !m->rationed && !m->episode.budget_limited &&
-           m->episode.completion == CETTA_EVAL_COMPLETE && !m->error;
+           tm_can_run_closed_value(m, b, true);
 }
 
 /* The fast machine asks whether to stop after this many of its calls, or before.
@@ -767,13 +897,17 @@ static bool relay_pure_poll(void *episode) {
     return eval_native_interrupted();
 }
 
-/* Live work knows the names whose equations it has used. */
+/* Live work knows the names whose equations it has used, and what each name that
+ * it has read stood for: a call that has run here met no name with another
+ * meaning (relay_pure_registry_clear). */
 static void relay_pure_note_reads(TmMachine *m, TmBranch *b, const SymbolId *symbols, size_t len) {
     if (!m->live) return;
     for (size_t i = 0u; i < len; ++i) {
         size_t first, end;
         tm_equation_range(m->program, symbols[i], &first, &end);
         if (first != end) space_theory_reads_note(&b->seen->rules.fixed, symbols[i]);
+        if (!remember_name(m, &b->seen->names, symbols[i], 0u))
+            cetta_eval_completion_record(&m->episode.completion, CETTA_EVAL_INCOMPLETE_CAPACITY);
     }
 }
 
@@ -783,11 +917,66 @@ static struct RelayPureCache *relay_pure_cache(TmProgram *program) {
     return program->pure_cache;
 }
 
+/* Whether every atom of SPACE that a pattern of this head can meet is plain
+ * data without a variable. */
+static bool relay_space_plain_rows(Space *space, SymbolId head);
+
+/* A question reads a space whose atoms with this head are plain data, by their
+ * ids.  Work that keeps what it has read, to go on after an edit, reads with the
+ * general machine, which notes the pattern of each read. */
+static Space *relay_question_space(void *context, Space *space, Atom *named, SymbolId head) {
+    (void)space;
+    const TmProgram *program = context;
+    struct RelayPureCache *cache = program->pure_cache;
+    TmMachine *m = cache ? cache->machine : NULL;
+    if (!m || m->program != program || m->transaction || m->retain_reads || m->live ||
+        program->mixed.in_term_binders) return NULL;
+    Space *found = knowledge_space(m, named);
+    if (!found || !relay_space_plain_rows(found, head)) return NULL;
+    RelayPureAsked *asked = &cache->asked;
+    for (uint32_t i = asked->len; i > 0u; --i)
+        if (asked->items[i - 1u] == found) return found;
+    if (asked->len == asked->cap) {
+        uint32_t cap = asked->cap ? asked->cap * 2u : 4u;
+        Space **grown = cap > asked->cap ? realloc(asked->items, cap * sizeof *grown) : NULL;
+        if (!grown) return NULL;
+        asked->items = grown;
+        asked->cap = cap;
+    }
+    asked->items[asked->len++] = found;
+    return found;
+}
+
+static bool relay_question_value(void *context, Space *space, Atom *value) {
+    (void)space;
+    return relay_pure_value_ok(context, value);
+}
+
+static const CettaPreparedPureQuestions relay_questions = {
+    .space = relay_question_space,
+    .order = SPACE_MATCH_SCAN_NEWEST_FIRST,
+    .value = relay_question_value,
+};
+
+/* A collection around the call depends on the spaces that the call has asked, as
+ * on those that a match in it reads. */
+static bool relay_pure_note_questions(TmMachine *m, TmBranch *b) {
+    RelayPureAsked *asked = &m->program->pure_cache->asked;
+    const TmCaptureSet none = {0};
+    TmRead *reads = NULL;
+    for (uint32_t i = 0u; i < asked->len; ++i)
+        if (!prepare_read(m, b->collector, asked->items[i], space_read_token(asked->items[i]),
+                          &none, NULL, &reads)) return false;
+    publish_read(reads);
+    return true;
+}
+
 static CettaPreparedPureSourceView relay_pure_source_view(const TmProgram *program) {
     CettaPreparedPureSourceView view = {0};
     view.context = (void *)program;
     view.result_policy = CETTA_CALL_RESULT_BY_VALUE;
     view.head_admitted = relay_pure_head_admitted;
+    view.questions = &relay_questions;
     view.scoped_lets = true;
     return view;
 }
@@ -834,6 +1023,8 @@ static bool relay_pure_apply(TmMachine *machine, TmBranch *branch, Atom *call, b
     uint32_t arity = (uint32_t)(call->expr.len - 1u);
     struct RelayPureCache *cache = relay_pure_cache(program);
     if (!cache) return !tm_capacity_failed();
+    cache->machine = machine;
+    cache->asked.len = 0u;
 
     RelayPureCallSlot *slot = NULL;
     for (uint32_t i = 0u; i < RELAY_PURE_CALL_SLOTS; ++i) {
@@ -843,20 +1034,14 @@ static bool relay_pure_apply(TmMachine *machine, TmBranch *branch, Atom *call, b
             break;
         }
     }
-    /* A refused function is refused whatever its operands hold, and looking
-     * through them costs their size at every step of a recursion. */
-    if (slot && slot->state == RELAY_PURE_REFUSED) return true;
-    if (slot && slot->state == RELAY_PURE_UNREADY && slot->skip) {
-        --slot->skip;
-        return true;
-    }
-    if (slot && slot->state == RELAY_PURE_READY &&
-        cetta_prepared_pure_program_rests(slot->program))
-        return true;
-    if (!relay_pure_value_ok(program, call)) return true;
+    /* Before the operands are looked at: that costs their size, at every step
+     * of a recursion. */
+    if (slot && (slot->state == RELAY_PURE_REFUSED ||
+                 cetta_prepared_retry_skip(&slot->retry, 1u))) return true;
+    if (!relay_pure_operands_ok(program, call)) return true;
 
     bool freshly_compiled = false;
-    if (!slot || slot->state == RELAY_PURE_UNREADY) {
+    if (!slot || slot->state == RELAY_PURE_RETRY) {
         bool admitted = slot != NULL;
         for (uint32_t i = 0u; !slot && i < RELAY_PURE_CALL_SLOTS; ++i)
             if (cache->calls[i].state == RELAY_PURE_EMPTY) slot = &cache->calls[i];
@@ -901,10 +1086,12 @@ static bool relay_pure_apply(TmMachine *machine, TmBranch *branch, Atom *call, b
         }
         if (!compiled) {
             if (tm_capacity_failed()) return false;
-            if (report.status == CETTA_PREPARED_PURE_COMPILE_STABLE_REFUSED)
+            if (report.status == CETTA_PREPARED_PURE_COMPILE_STABLE_REFUSED) {
                 slot->state = RELAY_PURE_REFUSED;
-            else
-                relay_pure_call_refused(slot);
+            } else if (space_theory_token_matches_live_space(report.source, machine->space)) {
+                slot->state = RELAY_PURE_RETRY;
+                cetta_prepared_retry_refused(&slot->retry, CETTA_PREPARED_RETRY_COMPILE, 0u);
+            }
             return true;
         }
         slot->state = RELAY_PURE_READY;
@@ -951,8 +1138,11 @@ static bool relay_pure_apply(TmMachine *machine, TmBranch *branch, Atom *call, b
     arena_free(&scratch);
 
     if (oom) return false;
+    if ((result || (ok && outcome.kind == CETTA_CALL_FAILURE)) &&
+        !relay_pure_note_questions(machine, branch)) return false;
     if (result) {
         relay_pure_note_reads(machine, branch, slot->symbols, slot->symbol_len);
+        slot->retry = (CettaPreparedRetry){0};
         branch->value = result;
         branch->code = NULL;
         *handled = true;
@@ -974,8 +1164,12 @@ static bool relay_pure_apply(TmMachine *machine, TmBranch *branch, Atom *call, b
         *handled = true;
         return true;
     }
-    cetta_prepared_pure_program_given_back(slot->program);
-    return !tm_capacity_failed();
+    if (tm_capacity_failed()) return false;
+    /* The run declined, or its outcome is an error, which is the evaluator's
+     * to give. */
+    cetta_prepared_retry_refused(&slot->retry, CETTA_PREPARED_RETRY_EXECUTE,
+                                 cetta_prepared_pure_program_run_worth(slot->program));
+    return true;
 }
 
 /* ---- Sequence iteration (foldl-atom / map-atom / filter-atom) ----------- */
@@ -1028,8 +1222,14 @@ static Atom *relay_pure_resolve_outer_var(RelayPureIterPrep *prep, Atom *var_ato
  *   call head (covering higher-order sum/map/filter wrappers cleanly). */
 static bool relay_pure_scan_iterate_body(RelayPureIterPrep *prep, const TmCode *code,
                                          RelayPureScope *inner_lets, RelayPureScope *all_lets,
-                                         uint32_t depth) {
-    if (!code || depth > RELAY_PURE_MAX_DEPTH) return false;
+                                         uint32_t depth);
+
+/* As relay_pure_spine_ok: the body of a let and the last branch go on here. */
+static bool relay_pure_scan_iterate_spine(RelayPureIterPrep *prep, const TmCode *code,
+                                          RelayPureScope *inner_lets, RelayPureScope *all_lets,
+                                          uint32_t depth) {
+again:
+    if (!code) return false;
     if (code->contextual || code->names_module || code->authored) return false;
     const TmProgram *program = prep->machine->program;
     switch (code->op) {
@@ -1058,10 +1258,13 @@ static bool relay_pure_scan_iterate_body(RelayPureIterPrep *prep, const TmCode *
         return !atom_has_vars(src) && relay_pure_value_ok(program, src);
     }
     case TM_IF:
-        return code->arity == 3u && code->head && tm_named(code->head->source, "if") &&
-               relay_pure_scan_iterate_body(prep, code->children[0], inner_lets, all_lets, depth + 1u) &&
-               relay_pure_scan_iterate_body(prep, code->children[1], inner_lets, all_lets, depth + 1u) &&
-               relay_pure_scan_iterate_body(prep, code->children[2], inner_lets, all_lets, depth + 1u);
+        if (code->arity == 3u && code->head && tm_named(code->head->source, "if") &&
+            relay_pure_scan_iterate_body(prep, code->children[0], inner_lets, all_lets, depth + 1u) &&
+            relay_pure_scan_iterate_body(prep, code->children[1], inner_lets, all_lets, depth + 1u)) {
+            code = code->children[2];
+            goto again;
+        }
+        return false;
     case TM_EQUAL:
         return code->arity == 2u && code->head && tm_named(code->head->source, "==") &&
                relay_pure_scan_iterate_body(prep, code->children[0], inner_lets, all_lets, depth + 1u) &&
@@ -1071,33 +1274,24 @@ static bool relay_pure_scan_iterate_body(RelayPureIterPrep *prep, const TmCode *
             !relay_pure_scan_iterate_body(prep, code->children[2u - code->binding],
                                           inner_lets, all_lets, depth + 1u))
             return false;
-        uint32_t saved = inner_lets->len;
         uint32_t count = bindings_frame_schema_len(code->schema);
         for (uint32_t i = 0u; i < count; ++i) {
             VarId name = code->bound_names[i];
             /* A name that stands for a function is replaced in the text. */
             if (!cetta_frame_identity_is_none(name.epoch) ||
                 relay_pure_iter_has_head_var(prep, name, NULL) ||
-                !relay_pure_scope_push(inner_lets, name)) {
-                inner_lets->len = saved;
+                !relay_pure_scope_push(inner_lets, name) ||
+                !relay_pure_scope_push(all_lets, name))
                 return false;
-            }
-            if (!relay_pure_scope_contains(all_lets, name) &&
-                !relay_pure_scope_push(all_lets, name)) {
-                inner_lets->len = saved;
-                return false;
-            }
         }
-        bool ok = relay_pure_scan_iterate_body(prep, code->children[2], inner_lets, all_lets, depth + 1u);
-        inner_lets->len = saved;
-        return ok;
+        code = code->children[2];
+        goto again;
     }
     case TM_LET_STAR:
         if (code->arity != 2u || !code->head || !tm_named(code->head->source, "let*"))
             return false;
-        return code->clause_count
-            ? relay_pure_scan_iterate_body(prep, code->clauses[0], inner_lets, all_lets, depth + 1u)
-            : relay_pure_scan_iterate_body(prep, code->children[1], inner_lets, all_lets, depth + 1u);
+        code = code->clause_count ? code->clauses[0] : code->children[1];
+        goto again;
     case TM_CALL: {
         if (!code->head) {
             Atom *src = code->source;
@@ -1167,6 +1361,16 @@ static bool relay_pure_scan_iterate_body(RelayPureIterPrep *prep, const TmCode *
     }
 }
 
+static bool relay_pure_scan_iterate_body(RelayPureIterPrep *prep, const TmCode *code,
+                                         RelayPureScope *inner_lets, RelayPureScope *all_lets,
+                                         uint32_t depth) {
+    if (relay_pure_walk_stops(depth)) return false;
+    const uint32_t saved = inner_lets->len;
+    bool ok = relay_pure_scan_iterate_spine(prep, code, inner_lets, all_lets, depth);
+    inner_lets->len = saved;
+    return ok;
+}
+
 static Atom *relay_pure_rewrite_head_var(Arena *arena, Atom *var_atom, void *ctx) {
     const RelayPureIterPrep *prep = (const RelayPureIterPrep *)ctx;
     SymbolId sym_id;
@@ -1215,9 +1419,10 @@ static bool relay_pure_body(TmMachine *machine, TmProgram *program, RelayPureIte
     *out = NULL;
     RelayPureScope inner_lets = {0};
     RelayPureScope all_lets = {0};
-    if (!relay_pure_scan_iterate_body(prep, body_code, &inner_lets, &all_lets, 0u)) {
-        return !tm_capacity_failed();
-    }
+    bool scanned = relay_pure_scan_iterate_body(prep, body_code, &inner_lets, &all_lets, 0u);
+    relay_pure_scope_free(&inner_lets);
+    relay_pure_scope_free(&all_lets);
+    if (!scanned) return !tm_capacity_failed();
 
     Atom *body_expr = body_code->source;
     if (prep->head_sub_count > 0u) {
@@ -1233,6 +1438,8 @@ static bool relay_pure_body(TmMachine *machine, TmProgram *program, RelayPureIte
     if (!cache) {
         return !tm_capacity_failed();
     }
+    cache->machine = machine;
+    cache->asked.len = 0u;
 
     RelayPureIterSlot *slot = NULL;
     for (uint32_t i = 0u; i < RELAY_PURE_ITER_SLOTS; ++i) {
@@ -1547,6 +1754,7 @@ static bool relay_pure_iterate(TmMachine *machine, TmBranch *branch, TmContinuat
     if (*handled) {
         (void)cetta_eval_episode_step(&machine->episode, length);
         relay_pure_note_reads(machine, branch, slot->symbols, slot->symbol_len);
+        oom = oom || !relay_pure_note_questions(machine, branch);
     }
     if (oom) return false;
     if (interrupted) {

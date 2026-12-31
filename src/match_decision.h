@@ -24,6 +24,9 @@ typedef enum {
      * finite equation families whose discrimination is distributed across
      * several positions; the exact matcher still verifies every survivor. */
     CETTA_MATCH_DECISION_CONJUNCTIVE = 2,
+    /* Choose at compilation. Keep one path where it already singles
+     * out an occurrence. Otherwise combine independent discriminators. */
+    CETTA_MATCH_DECISION_AUTO = 3,
 } CettaMatchDecisionMode;
 
 typedef enum {

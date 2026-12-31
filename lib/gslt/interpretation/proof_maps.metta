@@ -157,6 +157,8 @@
 
 (= (mapping:apply $depth (Parameter $base $width $order) $rule $terms $children $profile)
    (premise:invoke $depth (Parameter $base $width $order) $terms $children))
+(= (mapping:apply $depth (Renamed $label $fn) (dinference $_ $ctx $ps $goal) $terms $children $profile)
+   (mapping:apply $depth $fn (dinference $label $ctx $ps $goal) $terms $children $profile))
 (= (mapping:apply $depth (Conditional $test $fn) $rule $terms $children $profile)
    (let (dinference $site $_ $_1 $_2) $rule
      (case (mapping:test $test $site (gslt:list-to-tuple $terms) $profile)

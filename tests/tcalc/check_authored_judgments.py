@@ -8,10 +8,11 @@ from pathlib import Path
 from check_contextual_gslt import run
 
 
-def compile_theory(source, theory, output):
-    """Compile declarations for the query, derive and prove commands."""
+def compile_theory(source, theory, output, *, firings=False):
+    """Write clauses for goal requests or declarations for indexed queries."""
     path, entry, destination = map(json.dumps, map(str, (source, theory, output)))
-    return f'''!(case (gslt:compile-inferences {path} {entry} LNil)
+    compiler = "gslt:compile-transform" if firings else "gslt:compile-inferences"
+    return f'''!(case ({compiler} {path} {entry} LNil)
       (((Compiled $rules $frames $text)
         (let $written (fs:write {destination} $text) (compiled {entry} $rules $frames)))
        ($error $error)))'''

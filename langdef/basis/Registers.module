@@ -1,0 +1,612 @@
+-- A function of whole numbers as a program of the processor.
+--
+-- What the function computes with stays as it is written: a number, a parameter,
+-- a sum, a comparison. What changes is a call of the function itself in last
+-- place. Its operands become the new values of the parameters, and the program
+-- takes another turn.
+--
+-- Each turn is paid for before it begins. When nothing is left the program pauses:
+-- it keeps its parameters in the frame, and a later run goes on from there.
+--
+-- What the processor does not know is not refused. A turn has no effect before it
+-- ends, so where something else comes, the program stops, and the language takes this
+-- one turn itself. The same holds for a result that is no signed 64-bit word.
+--
+-- The commands are those of langdef/tcalc/RegionWords.module. From them the way
+-- goes on to t-ISA and the processor.
+Module Registers {
+  Theory Words() {
+    Types { Literal; Operation; Order; Word; Words; Truth; }
+    Terms {
+      Zero . |- "zero" : Literal;
+      Number . n:Literal |- "number" n : Word;
+      Compute . f:Operation, a:Word, b:Word |- "compute" f a b : Word;
+      Compare . r:Order, a:Word, b:Word |- "compare" r a b : Truth;
+      Both . t:Truth, u:Truth |- "both" t u : Truth;
+      Either . t:Truth, u:Truth |- "either" t u : Truth;
+      Not . t:Truth |- "not" t : Truth;
+      None . |- "none" : Words;
+      Some . a:Word, more:Words |- "some" a more : Words;
+    }
+  }
+
+  -- The operations of the processor, each under the word that a program writes for
+  -- it. Another operation is another line here.
+  Theory ArithmeticOf(w: Words) {
+    w
+    Terms {
+      Plus . |- "+" : Operation;
+      Minus . |- "-" : Operation;
+      Times . |- "*" : Operation;
+      Eq . |- "==" : Order;
+      Less . |- "<" : Order;
+      AtMost . |- "<=" : Order;
+    }
+  }
+
+  -- A function: its parameters, and what it does with them. `Other` stands for all
+  -- that has no words here.
+  Theory FunctionsOf(w: Words) {
+    w
+    Types { Body; Function; Callee; Program; }
+    Terms {
+      Answer . a:Word |- "answer" a : Body;
+      Choose . t:Truth, yes:Body, no:Body |- "choose" t yes no : Body;
+      Let . a:Body, ^x.b:[Word -> Body] |- "let" a x b : Body;
+      Again . as:Words |- "again" as : Body;
+      Call . f:Callee, as:Words |- "call" f as : Body;
+      New . ^f.p:[Callee -> Program] |- "new" f p : Program;
+      Is . f:Callee, d:Function, p:Program |- "is" f d p : Program;
+      Main . f:Callee |- "main" f : Program;
+      Other . |- "other" : Body;
+      Takes . ^x.f:[Word -> Function] |- "takes" x f : Function;
+      Does . b:Body |- "does" b : Function;
+    }
+  }
+
+  -- A program: places in the frame, places in registers, and turns.
+  Theory CommandsOf(w: Words) {
+    w
+    Types { Place; Command; }
+    Terms {
+      First . |- "first" : Place;
+      Next . i:Place |- "next" i : Place;
+      Kept . i:Place |- "kept" i : Word;
+      Keep . i:Place, a:Word |- "keep" i a : Command;
+      Local . a:Word, ^x.c:[Word -> Command] |- "local" a x c : Command;
+      Set . x:Word, a:Word |- "set" x a : Command;
+      Skip . |- "skip" : Command;
+      Seq . c:Command, d:Command |- "seq" c d : Command;
+      If . t:Truth, yes:Command, no:Command |- "if" t yes no : Command;
+      Turns . c:Command, pause:Command |- "turns" c pause : Command;
+      Answered . |- "answered" : Command;
+      Paused . |- "paused" : Command;
+      Elsewhere . |- "elsewhere" : Command;
+    }
+  }
+
+  Theory TurnsOf(f: FunctionsOf, c: CommandsOf) {
+    { f \/ c }
+    Types { Moves; }
+    Terms {
+      Still . |- "still" : Moves;
+      Move . x:Word, a:Word, more:Moves |- "move" x a more : Moves;
+    }
+    Judgments {
+      program(Function) -> (Command);
+      opened(Function, Words, Place) -> (Command);
+      turn(Words, Body) -> (Command);
+      put(Word, Body) -> (Command);
+      inner(Body);
+      calls(Body);
+      readOnce(Word -> Body);
+      unread(Word -> Body);
+      readIn(Word -> Word);
+      readAmong(Word -> Words);
+      moves(Words, Words) -> (Moves);
+      moved(Moves) -> (Command);
+      ready(Moves) -> (Word, Word, Moves);
+      taken(Moves) -> (Word, Word, Moves);
+      read(Moves, Word);
+      reads(Word, Word);
+      kept(Words, Place) -> (Command);
+      last(Words, Word) -> (Words);
+    }
+    Inferences {
+      Program . f:Function, c:Command | opened(f, (None), (First), c) |- program(f, c);
+      OpenedMore . f:Word -> Function, ps:Words, qs:Word -> Words, i:Place, c:Word -> Command |
+        fresh x:Word in { last(ps, x, ?qs[x]), opened(?f[x], ?qs[x], (Next i), ?c[x]) }
+        |- opened((Takes ^x.?f[x]), ps, i, (Local (Kept i) ^x.?c[x]));
+      Opened . b:Body, ps:Words, i:Place, c:Command, d:Command |
+        turn(ps, b, c), kept(ps, (First), d)
+        |- opened((Does b), ps, i, (Turns c (Seq d (Paused))));
+
+      TurnAnswers . ps:Words, a:Word |-
+        turn(ps, (Answer a), (Seq (Keep (First) a) (Answered)));
+      TurnChooses . ps:Words, t:Truth, a:Body, b:Body, c:Command, d:Command |
+        turn(ps, a, c), turn(ps, b, d) |- turn(ps, (Choose t a b), (If t c d));
+      TurnOther . ps:Words |- turn(ps, (Other), (Elsewhere));
+      -- A name that is read once needs no register. Its value stands where it is read.
+      TurnLetsOnce . ps:Words, a:Word, b:Word -> Body, c:Command |
+        readOnce(^x.?b[x]), turn(ps, ?b[a], c) |- turn(ps, (Let (Answer a) ^x.?b[x]), c);
+      TurnLets . ps:Words, a:Word, b:Word -> Body, c:Word -> Command |
+        not readOnce(^x.?b[x]), fresh x:Word in { turn(ps, ?b[x], ?c[x]) }
+        |- turn(ps, (Let (Answer a) ^x.?b[x]), (Local a ^x.?c[x]));
+      TurnPuts . ps:Words, a:Body, b:Word -> Body, p:Word -> Command, c:Word -> Command |
+        inner(a), fresh x:Word in { put(x, a, ?p[x]), turn(ps, ?b[x], ?c[x]) }
+        |- turn(ps, (Let a ^x.?b[x]), (Local (Number (Zero)) ^x.(Seq ?p[x] ?c[x])));
+      TurnLetsOther . ps:Words, b:Word -> Body |- turn(ps, (Let (Other) ^x.?b[x]), (Elsewhere));
+      TurnAgain . ps:Words, as:Words, m:Moves, c:Command |
+        moves(ps, as, m), moved(m, c) |- turn(ps, (Again as), c);
+
+      -- A value that comes from a choice, or has names of its own, is put into a register.
+      -- What it needs on the way is needed no longer then.
+      InnerChoice . t:Truth, a:Body, b:Body |- inner((Choose t a b));
+      InnerLet . a:Body, b:Word -> Body |- inner((Let a ^x.?b[x]));
+      PutAnswer . x:Word, a:Word |- put(x, (Answer a), (Set x a));
+      PutChoice . x:Word, t:Truth, a:Body, b:Body, c:Command, d:Command |
+        put(x, a, c), put(x, b, d) |- put(x, (Choose t a b), (If t c d));
+      PutOther . x:Word |- put(x, (Other), (Elsewhere));
+      PutLetsOnce . x:Word, a:Word, b:Word -> Body, c:Command |
+        readOnce(^y.?b[y]), put(x, ?b[a], c) |- put(x, (Let (Answer a) ^y.?b[y]), c);
+      PutLets . x:Word, a:Word, b:Word -> Body, c:Word -> Command |
+        not readOnce(^y.?b[y]), fresh y:Word in { put(x, ?b[y], ?c[y]) }
+        |- put(x, (Let (Answer a) ^y.?b[y]), (Local a ^y.?c[y]));
+      PutPuts . x:Word, a:Body, b:Word -> Body, p:Word -> Command, c:Word -> Command |
+        inner(a), fresh y:Word in { put(y, a, ?p[y]), put(x, ?b[y], ?c[y]) }
+        |- put(x, (Let a ^y.?b[y]), (Local (Number (Zero)) ^y.(Seq ?p[y] ?c[y])));
+      PutLetsOther . x:Word, b:Word -> Body |- put(x, (Let (Other) ^y.?b[y]), (Elsewhere));
+
+      CallsAgain . as:Words |- calls((Again as));
+      CallsBefore . u:Truth, a:Body, b:Body | calls(a) |- calls((Choose u a b));
+      CallsBehind . u:Truth, a:Body, b:Body | calls(b) |- calls((Choose u a b));
+      CallsValue . a:Body, b:Word -> Body | calls(a) |- calls((Let a ^x.?b[x]));
+      CallsRest . a:Body, b:Word -> Body | fresh x:Word in { calls(?b[x]) } |- calls((Let a ^x.?b[x]));
+
+      -- A name that is read in one place, and there on every way, with no call of the function
+      -- before it. A sum that is no word has to end the turn here and not behind the call,
+      -- which may go on for long or for ever.
+      OnceAnswer . a:Word -> Word | readIn(^x.?a[x]) |- readOnce(^x.(Answer ?a[x]));
+      OnceAgain . as:Word -> Words | readAmong(^x.?as[x]) |- readOnce(^x.(Again ?as[x]));
+      OnceValue . a:Word -> Word, b:Word -> Word -> Body |
+        readIn(^x.?a[x]), fresh y:Word in { unread(^x.?b[x, y]) }
+        |- readOnce(^x.(Let (Answer ?a[x]) ^y.?b[x, y]));
+      OnceRest . a:Body, b:Word -> Word -> Body |
+        not calls(a), fresh y:Word in { readOnce(^x.?b[x, y]) } |- readOnce(^x.(Let a ^y.?b[x, y]));
+      Unread . b:Body |- unread(^x.b);
+      InItself . |- readIn(^x.x);
+      InLeft . f:Operation, a:Word -> Word, b:Word | readIn(^x.?a[x]) |- readIn(^x.(Compute f ?a[x] b));
+      InRight . f:Operation, a:Word, b:Word -> Word | readIn(^x.?b[x]) |- readIn(^x.(Compute f a ?b[x]));
+      AmongFirst . a:Word -> Word, as:Words | readIn(^x.?a[x]) |- readAmong(^x.(Some ?a[x] as));
+      AmongMore . a:Word, as:Word -> Words | readAmong(^x.?as[x]) |- readAmong(^x.(Some a ?as[x]));
+
+      -- The parameters that change, each with its new value.
+      MovesNone . |- moves((None), (None), (Still));
+      MovesStays . x:Word, ps:Words, as:Words, m:Moves |
+        moves(ps, as, m) |- moves((Some x ps), (Some x as), m);
+      MovesMore . x:Word, a:Word, ps:Words, as:Words, m:Moves |
+        [Word] x /= a, moves(ps, as, m) |- moves((Some x ps), (Some a as), (Move x a m));
+
+      -- They change all at once. A parameter that no other new value reads can
+      -- go first. Where each of them is read by another one, as in an exchange, one
+      -- new value waits in a register of its own.
+      MovedNone . |- moved((Still), (Skip));
+      MovedFirst . m:Moves, x:Word, a:Word, n:Moves, c:Command |
+        once ready(m, x, a, n), moved(n, c) |- moved(m, (Seq (Set x a) c));
+      MovedRound . x:Word, a:Word, m:Moves, c:Command |
+        not ready((Move x a m)), moved(m, c)
+        |- moved((Move x a m), (Local a ^t.(Seq c (Set x t))));
+      Ready . m:Moves, x:Word, a:Word, n:Moves |
+        taken(m, x, a, n), not read(n, x) |- ready(m, x, a, n);
+      TakenHere . x:Word, a:Word, m:Moves |- taken((Move x a m), x, a, m);
+      TakenLater . y:Word, b:Word, m:Moves, x:Word, a:Word, n:Moves |
+        taken(m, x, a, n) |- taken((Move y b m), x, a, (Move y b n));
+      ReadHere . y:Word, a:Word, m:Moves, x:Word | once reads(a, x) |- read((Move y a m), x);
+      ReadLater . y:Word, a:Word, m:Moves, x:Word | read(m, x) |- read((Move y a m), x);
+      Reads . x:Word |- reads(x, x);
+      ReadsLeft . f:Operation, a:Word, b:Word, x:Word | reads(a, x) |- reads((Compute f a b), x);
+      ReadsRight . f:Operation, a:Word, b:Word, x:Word | reads(b, x) |- reads((Compute f a b), x);
+
+      KeptNone . i:Place |- kept((None), i, (Skip));
+      KeptMore . x:Word, ps:Words, i:Place, c:Command |
+        kept(ps, (Next i), c) |- kept((Some x ps), i, (Seq (Keep i x) c));
+      LastNone . x:Word |- last((None), x, (Some x (None)));
+      LastMore . y:Word, ps:Words, x:Word, qs:Words |
+        last(ps, x, qs) |- last((Some y ps), x, (Some y qs));
+    }
+  }
+
+  -- A call of the function itself whose value is needed, as in (+ (f x) (f y)). What
+  -- is read behind it waits on a stack: an entry has a word for each name, and at its
+  -- end the place where to go on. Every entry of a function has the same size.
+  --
+  -- Three more registers go through the turns: `to` is the place of this turn, zero for a
+  -- call, `v` a value that comes back, and `s` the end of the stack.
+  Theory FramesOf(t: TurnsOf, a: ArithmeticOf) {
+    { t \/ a }
+    Types { Path; Places; Names; Stack; }
+    Terms {
+      Here . |- "here" : Path;
+      Before . k:Path |- "before" k : Path;
+      Behind . k:Path |- "behind" k : Path;
+      Named . k:Path |- "named" k : Literal;
+      Index . i:Place |- "index" i : Literal;
+      Entry . |- "entry" : Literal;
+      Top . |- "top" : Literal;
+      One . |- "one" : Literal;
+      Up . |- "up" : Operation;
+      Down . |- "down" : Operation;
+      Pushed . at:Word |- "pushed" at : Word;
+      Push . at:Word, a:Word |- "push" at a : Command;
+      NoPlace . |- "noplace" : Places;
+      At . k:Path, c:Command |- "at" k c : Places;
+      And . q:Places, r:Places |- "and" q r : Places;
+      Nobody . |- "nobody" : Names;
+      Also . y:Word, i:Place, more:Names |- "also" y i more : Names;
+      On . to:Word, v:Word, s:Word |- "on" to v s : Stack;
+    }
+    Judgments {
+      stacked(Function) -> (Command);
+      begins(Function, Function, Words, Place) -> (Command);
+      scoped(Function, Words, Stack, Names, Place, Path) -> (Places);
+      steps(Body, Words, Stack, Names, Names, Place, Path) -> (Command);
+      places(Body, Words, Stack, Names, Place, Path) -> (Places);
+      spread(Word -> Places, Word, Place) -> (Places);
+      idle(Word -> Command);
+      placedOnce(Body, Word -> Body);
+      named(Words, Place) -> (Names);
+      pushes(Names, Word) -> (Command);
+      blocks(Places, Word, Command) -> (Command);
+    }
+    Inferences {
+      Stacked . f:Function, c:Command | begins(f, f, (None), (First), c) |- stacked(f, c);
+      BeginsMore . f:Word -> Function, g:Function, ps:Words, qs:Word -> Words, i:Place, c:Word -> Command |
+        fresh x:Word in { last(ps, x, ?qs[x]), begins(?f[x], g, ?qs[x], (Next i), ?c[x]) }
+        |- begins((Takes ^x.?f[x]), g, ps, i, (Local (Kept i) ^x.?c[x]));
+      Begins . b:Body, g:Function, ps:Words, i:Place, ns:Names, e:Command,
+        q:Word -> Word -> Word -> Places, c:Word -> Word -> Word -> Command, d:Word -> Word -> Word -> Command |
+        named(ps, (First), ns), kept(ps, (First), e),
+        fresh t:Word in { fresh v:Word in { fresh s:Word in {
+          steps(b, ps, (On t v s), ns, ns, i, (Here), ?c[t, v, s]),
+          scoped(g, ps, (On t v s), (Nobody), (First), (Here), ?q[t, v, s]),
+          blocks(?q[t, v, s], t, (Elsewhere), ?d[t, v, s])
+        } } }
+        |- begins((Does b), g, ps, i,
+          (Local (Kept i) ^t.(Local (Kept (Next i)) ^v.(Local (Kept (Next (Next i))) ^s.(Turns
+            (If (Compare (Eq) t (Number (Zero))) ?c[t, v, s] (Seq (Set s (Compute (Down) s (Number (Entry)))) ?d[t, v, s]))
+            (Seq e (Seq (Keep i t) (Seq (Keep (Next i) v) (Seq (Keep (Next (Next i)) s) (Paused))))))))));
+
+      -- The code of a turn. An answer goes to the place that waits for it, or it is the
+      -- answer of the whole.
+      StepsAnswer . a:Word, ps:Words, t:Word, v:Word, s:Word, all:Names, new:Names, i:Place, k:Path |-
+        steps((Answer a), ps, (On t v s), all, new, i, k,
+          (Seq (Set v a) (If (Compare (Eq) s (Number (Zero))) (Seq (Keep (First) v) (Answered))
+            (Set t (Pushed (Compute (Down) s (Number (One))))))));
+      StepsOther . ps:Words, st:Stack, all:Names, new:Names, i:Place, k:Path |-
+        steps((Other), ps, st, all, new, i, k, (Elsewhere));
+      StepsChoose . u:Truth, a:Body, b:Body, ps:Words, st:Stack, all:Names, new:Names, i:Place, k:Path, c:Command, d:Command |
+        steps(a, ps, st, all, new, i, (Before k), c), steps(b, ps, st, all, new, i, (Behind k), d)
+        |- steps((Choose u a b), ps, st, all, new, i, k, (If u c d));
+      StepsAgain . as:Words, ps:Words, t:Word, v:Word, s:Word, all:Names, new:Names, i:Place, k:Path, m:Moves, c:Command |
+        moves(ps, as, m), moved(m, c)
+        |- steps((Again as), ps, (On t v s), all, new, i, k, (Seq c (Set t (Number (Zero)))));
+      StepsLetsOnce . a:Word, b:Word -> Body, ps:Words, st:Stack, all:Names, new:Names, i:Place, k:Path, c:Command |
+        readOnce(^x.?b[x]), steps(?b[a], ps, st, all, new, i, (Behind k), c)
+        |- steps((Let (Answer a) ^x.?b[x]), ps, st, all, new, i, k, c);
+      StepsLets . a:Word, b:Word -> Body, ps:Words, st:Stack, all:Names, new:Names, i:Place, k:Path, c:Word -> Command |
+        not readOnce(^x.?b[x]), fresh x:Word in { steps(?b[x], ps, st, (Also x i all), (Also x i new), (Next i), (Behind k), ?c[x]) }
+        |- steps((Let (Answer a) ^x.?b[x]), ps, st, all, new, i, k, (Local a ^x.?c[x]));
+      StepsLetsOther . b:Word -> Body, ps:Words, st:Stack, all:Names, new:Names, i:Place, k:Path |-
+        steps((Let (Other) ^x.?b[x]), ps, st, all, new, i, k, (Elsewhere));
+      StepsPuts . a:Body, b:Word -> Body, ps:Words, st:Stack, all:Names, new:Names, i:Place, k:Path, p:Word -> Command, c:Word -> Command |
+        inner(a), not calls(a), fresh x:Word in { put(x, a, ?p[x]), steps(?b[x], ps, st, (Also x i all), (Also x i new), (Next i), (Behind k), ?c[x]) }
+        |- steps((Let a ^x.?b[x]), ps, st, all, new, i, k, (Local (Number (Zero)) ^x.(Seq ?p[x] ?c[x])));
+      -- What the entry does not have yet goes into it, and the call begins a new one.
+      StepsCalls . a:Body, b:Word -> Body, ps:Words, t:Word, v:Word, s:Word, all:Names, new:Names, i:Place, k:Path, c:Command, d:Command |
+        once calls(a), pushes(new, s, d), steps(a, ps, (On t v s), all, all, i, (Before k), c)
+        |- steps((Let a ^x.?b[x]), ps, (On t v s), all, new, i, k,
+          (Seq d (Seq (Push (Compute (Up) s (Number (Top))) (Number (Named k))) (Seq (Set s (Compute (Up) s (Number (Entry)))) c))));
+
+      -- The places of a body where a value comes back, each with its code. A name is read
+      -- from the entry in front of the code that uses it.
+      ScopedMore . f:Word -> Function, ps:Words, t:Word, v:Word, s:Word, all:Names, i:Place, k:Path, q:Word -> Places, r:Places |
+        fresh x:Word in { scoped(?f[x], ps, (On t v s), (Also x i all), (Next i), k, ?q[x]) }, spread(^x.?q[x], s, i, r)
+        |- scoped((Takes ^x.?f[x]), ps, (On t v s), all, i, k, r);
+      Scoped . b:Body, ps:Words, st:Stack, all:Names, i:Place, k:Path, q:Places |
+        places(b, ps, st, all, i, k, q) |- scoped((Does b), ps, st, all, i, k, q);
+      PlacesAnswer . a:Word, ps:Words, st:Stack, all:Names, i:Place, k:Path |- places((Answer a), ps, st, all, i, k, (NoPlace));
+      PlacesAgain . as:Words, ps:Words, st:Stack, all:Names, i:Place, k:Path |- places((Again as), ps, st, all, i, k, (NoPlace));
+      PlacesOther . ps:Words, st:Stack, all:Names, i:Place, k:Path |- places((Other), ps, st, all, i, k, (NoPlace));
+      PlacesChoose . u:Truth, a:Body, b:Body, ps:Words, st:Stack, all:Names, i:Place, k:Path, q:Places, r:Places |
+        places(a, ps, st, all, i, (Before k), q), places(b, ps, st, all, i, (Behind k), r)
+        |- places((Choose u a b), ps, st, all, i, k, (And q r));
+      PlacesLetsOnce . a:Word, b:Word -> Body, ps:Words, st:Stack, all:Names, i:Place, k:Path, q:Places |
+        readOnce(^x.?b[x]), places(?b[a], ps, st, all, i, (Behind k), q)
+        |- places((Let (Answer a) ^x.?b[x]), ps, st, all, i, k, q);
+      PlacesLets . a:Body, b:Word -> Body, ps:Words, t:Word, v:Word, s:Word, all:Names, i:Place, k:Path, q:Word -> Places, r:Places |
+        not calls(a), not placedOnce(a, ^x.?b[x]), fresh x:Word in { places(?b[x], ps, (On t v s), (Also x i all), (Next i), (Behind k), ?q[x]) }, spread(^x.?q[x], s, i, r)
+        |- places((Let a ^x.?b[x]), ps, (On t v s), all, i, k, r);
+      PlacesCalls . a:Body, b:Word -> Body, ps:Words, t:Word, v:Word, s:Word, all:Names, i:Place, k:Path,
+        c:Command, o:Places, q:Word -> Places, r:Places |
+        once calls(a), steps(?b[v], ps, (On t v s), (Also v i all), (Also v i (Nobody)), (Next i), (Behind k), c),
+        places(a, ps, (On t v s), all, i, (Before k), o),
+        fresh x:Word in { places(?b[x], ps, (On t v s), (Also x i all), (Next i), (Behind k), ?q[x]) }, spread(^x.?q[x], s, i, r)
+        |- places((Let a ^x.?b[x]), ps, (On t v s), all, i, k, (And (At k c) (And o r)));
+      PlacedOnce . a:Word, b:Word -> Body | readOnce(^x.?b[x]) |- placedOnce((Answer a), ^x.?b[x]);
+      SpreadNone . s:Word, i:Place |- spread(^x.(NoPlace), s, i, (NoPlace));
+      SpreadAnd . q:Word -> Places, r:Word -> Places, s:Word, i:Place, o:Places, p:Places |
+        spread(^x.?q[x], s, i, o), spread(^x.?r[x], s, i, p) |- spread(^x.(And ?q[x] ?r[x]), s, i, (And o p));
+      SpreadIdle . k:Path, c:Command, s:Word, i:Place |- spread(^x.(At k c), s, i, (At k c));
+      SpreadUsed . k:Path, c:Word -> Command, s:Word, i:Place |
+        not idle(^x.?c[x])
+        |- spread(^x.(At k ?c[x]), s, i, (At k (Local (Pushed (Compute (Up) s (Number (Index i)))) ^x.?c[x])));
+      Idle . c:Command |- idle(^x.c);
+
+      NamedNone . i:Place |- named((None), i, (Nobody));
+      NamedMore . y:Word, ys:Words, i:Place, ns:Names | named(ys, (Next i), ns) |- named((Some y ys), i, (Also y i ns));
+      PushesNone . s:Word |- pushes((Nobody), s, (Skip));
+      PushesMore . y:Word, i:Place, ns:Names, s:Word, c:Command |
+        pushes(ns, s, c) |- pushes((Also y i ns), s, (Seq (Push (Compute (Up) s (Number (Index i))) y) c));
+      BlocksNone . t:Word, r:Command |- blocks((NoPlace), t, r, r);
+      BlocksAt . k:Path, c:Command, t:Word, r:Command |-
+        blocks((At k c), t, r, (If (Compare (Eq) t (Number (Named k))) c r));
+      BlocksAnd . q:Places, o:Places, t:Word, r:Command, c:Command, d:Command |
+        blocks(o, t, r, c), blocks(q, t, c, d) |- blocks((And q o), t, r, d);
+    }
+  }
+
+  -- Function names are lexical. All names must be defined exactly once.
+  -- Open the whole group before linking any body, including a forward call.
+  Theory CallsOf(t: TurnsOf, a: ArithmeticOf) {
+    FramesOf(t, a)
+    Types { Missing; Functions; Kernel; }
+    Terms {
+      AllDefined . |- "allDefined" : Missing;
+      Needs . f:Callee, more:Missing |- "needs" f more : Missing;
+      EmptyBook . |- "emptyBook" : Functions;
+      Defined . f:Callee, site:Place, n:Place, d:Function, more:Functions |- "defined" f site n d more : Functions;
+      Solo . n:Place, c:Command |- "solo" n c : Kernel;
+      TailGroup . n:Place, c:Command |- "tailGroup" n c : Kernel;
+      StackGroup . n:Place, c:Command |- "stackGroup" n c : Kernel;
+      -- A function entry and the root of its return paths have distinct roles.
+      Start . i:Place |- "start" i : Path;
+      AtFunction . i:Place |- "atFunction" i : Path;
+      MainBlock . c:Command |- "mainBlock" c : Places;
+      Flat . to:Word |- "flat" to : Stack;
+      Jump . l:Literal, as:Words |- "jump" l as : Body;
+    }
+    Judgments {
+      group(Program) -> (Kernel);
+      declare(Program, Missing, Functions, Place, Place) -> (Kernel);
+      defineName(Callee, Missing) -> (Missing);
+      arity(Function) -> (Place);
+      bigger(Place, Place) -> (Place);
+      address(Callee, Functions) -> (Place, Place);
+      accepts(Place, Words);
+      several(Functions);
+      link(Functions, Functions, Callee) -> (Functions);
+      linkedFunction(Function, Functions, Callee, Callee) -> (Function);
+      linkedBody(Body, Functions, Callee, Callee) -> (Body);
+      target(Callee, Words, Functions, Callee) -> (Body);
+      entryLabel(Callee, Place, Callee) -> (Literal);
+      waiting(Body);
+      needsStack(Function);
+      stackIn(Functions);
+      startGroup(Functions, Callee, Place) -> (Kernel);
+      bank(Place, Place, Words, Callee, Functions) -> (Command);
+      assemble(Words, Place, Callee, Functions) -> (Command);
+      entries(Functions, Callee, Words, Stack) -> (Places, Places);
+      landing(Callee, Place, Callee, Command) -> (Places);
+      functionCode(Function, Words, Words, Stack, Names, Place, Path) -> (Command);
+      returns(Function, Words, Stack, Path) -> (Places);
+      destination(Stack) -> (Word);
+      parameters(Words, Words) -> (Words);
+    }
+    Inferences {
+      Group . p:Program, result:Kernel |
+        declare(p, (AllDefined), (EmptyBook), (First), (First), result) |- group(p, result);
+      DeclareName . p:Callee -> Program, todo:Missing, ds:Functions, i:Place, n:Place, result:Kernel |
+        fresh f:Callee in { declare(?p[f], (Needs f todo), ds, i, n, result) }
+        |- declare((New ^f.?p[f]), todo, ds, i, n, result);
+      DeclareBody . f:Callee, d:Function, p:Program, todo:Missing, rest:Missing, ds:Functions,
+        i:Place, n:Place, m:Place, w:Place, result:Kernel |
+        defineName(f, todo, rest), arity(d, m), bigger(n, m, w),
+        declare(p, rest, (Defined f i m d ds), (Next i), w, result)
+        |- declare((Is f d p), todo, ds, i, n, result);
+      Declared . f:Callee, ds:Functions, i:Place, n:Place, j:Place, m:Place, ready:Functions, result:Kernel |
+        address(f, ds, j, m), link(ds, ds, f, ready), startGroup(ready, f, n, result)
+        |- declare((Main f), (AllDefined), ds, i, n, result);
+      DefineHere . f:Callee, rest:Missing |- defineName(f, (Needs f rest), rest);
+      DefineThere . f:Callee, g:Callee, rest:Missing, less:Missing |
+        [Callee] f /= g, defineName(f, rest, less) |- defineName(f, (Needs g rest), (Needs g less));
+      ArityZero . b:Body |- arity((Does b), (First));
+      ArityMore . d:Word -> Function, i:Place |
+        fresh x:Word in { arity(?d[x], i) } |- arity((Takes ^x.?d[x]), (Next i));
+      BiggerRight . i:Place |- bigger((First), i, i);
+      BiggerLeft . i:Place |- bigger((Next i), (First), (Next i));
+      BiggerBoth . i:Place, j:Place, k:Place | bigger(i, j, k) |- bigger((Next i), (Next j), (Next k));
+      AddressHere . f:Callee, i:Place, n:Place, d:Function, rest:Functions |-
+        address(f, (Defined f i n d rest), i, n);
+      AddressThere . f:Callee, g:Callee, i:Place, n:Place, d:Function, rest:Functions, j:Place, m:Place |
+        [Callee] f /= g, address(f, rest, j, m) |- address(f, (Defined g i n d rest), j, m);
+      AcceptsNone . |- accepts((First), (None));
+      AcceptsSome . i:Place, a:Word, as:Words | accepts(i, as) |- accepts((Next i), (Some a as));
+      Several . f:Callee, i:Place, n:Place, d:Function, g:Callee, j:Place, m:Place, e:Function, rest:Functions |-
+        several((Defined f i n d (Defined g j m e rest)));
+
+      -- The table translates bound names to symbolic destinations. One function
+      -- retains Again and takes exactly the same route through the old judgments.
+      LinkEmpty . ds:Functions, main:Callee |- link((EmptyBook), ds, main, (EmptyBook));
+      LinkMore . f:Callee, i:Place, n:Place, d:Function, rest:Functions, ds:Functions, main:Callee,
+          e:Function, ready:Functions |
+        linkedFunction(d, ds, main, f, e), link(rest, ds, main, ready)
+        |- link((Defined f i n d rest), ds, main, (Defined f i n e ready));
+      LinkTakes . d:Word -> Function, e:Word -> Function, ds:Functions, main:Callee, self:Callee |
+        fresh x:Word in { linkedFunction(?d[x], ds, main, self, ?e[x]) }
+        |- linkedFunction((Takes ^x.?d[x]), ds, main, self, (Takes ^x.?e[x]));
+      LinkDoes . b:Body, c:Body, ds:Functions, main:Callee, self:Callee |
+        linkedBody(b, ds, main, self, c) |- linkedFunction((Does b), ds, main, self, (Does c));
+      LinkAnswer . a:Word, ds:Functions, main:Callee, self:Callee |-
+        linkedBody((Answer a), ds, main, self, (Answer a));
+      LinkOther . ds:Functions, main:Callee, self:Callee |- linkedBody((Other), ds, main, self, (Other));
+      LinkChoose . u:Truth, a:Body, b:Body, ds:Functions, main:Callee, self:Callee, x:Body, y:Body |
+        linkedBody(a, ds, main, self, x), linkedBody(b, ds, main, self, y)
+        |- linkedBody((Choose u a b), ds, main, self, (Choose u x y));
+      LinkLet . a:Body, b:Word -> Body, ds:Functions, main:Callee, self:Callee, u:Body, c:Word -> Body |
+        linkedBody(a, ds, main, self, u), fresh x:Word in { linkedBody(?b[x], ds, main, self, ?c[x]) }
+        |- linkedBody((Let a ^x.?b[x]), ds, main, self, (Let u ^x.?c[x]));
+      LinkCall . f:Callee, as:Words, ds:Functions, main:Callee, self:Callee, out:Body |
+        target(f, as, ds, main, out) |- linkedBody((Call f as), ds, main, self, out);
+      LinkAgain . as:Words, ds:Functions, main:Callee, self:Callee, out:Body |
+        target(self, as, ds, main, out) |- linkedBody((Again as), ds, main, self, out);
+      TargetOne . f:Callee, as:Words, ds:Functions, main:Callee, i:Place, n:Place |
+        not several(ds), address(f, ds, i, n), accepts(n, as) |- target(f, as, ds, main, (Again as));
+      TargetGroup . f:Callee, as:Words, ds:Functions, main:Callee, i:Place, n:Place, l:Literal |
+        several(ds), address(f, ds, i, n), accepts(n, as), entryLabel(f, i, main, l)
+        |- target(f, as, ds, main, (Jump l as));
+      TargetMain . f:Callee, i:Place |- entryLabel(f, i, f, (Zero));
+      TargetOther . f:Callee, i:Place, main:Callee |
+        [Callee] f /= main |- entryLabel(f, i, main, (Named (Start i)));
+
+      -- A tail transfer by itself requires no pending frame.
+      CallsJump . l:Literal, as:Words |- calls((Jump l as));
+      OnceJump . l:Literal, as:Word -> Words | readAmong(^x.?as[x]) |- readOnce(^x.(Jump l ?as[x]));
+      WaitingValue . a:Body, b:Word -> Body | once calls(a) |- waiting((Let a ^x.?b[x]));
+      WaitingBody . a:Body, b:Word -> Body | fresh x:Word in { waiting(?b[x]) } |- waiting((Let a ^x.?b[x]));
+      WaitingYes . t:Truth, a:Body, b:Body | waiting(a) |- waiting((Choose t a b));
+      WaitingNo . t:Truth, a:Body, b:Body | waiting(b) |- waiting((Choose t a b));
+      StackTakes . d:Word -> Function | fresh x:Word in { needsStack(?d[x]) } |- needsStack((Takes ^x.?d[x]));
+      StackDoes . b:Body | waiting(b) |- needsStack((Does b));
+      StackHead . f:Callee, i:Place, n:Place, d:Function, rest:Functions |
+        needsStack(d) |- stackIn((Defined f i n d rest));
+      StackTail . f:Callee, i:Place, n:Place, d:Function, rest:Functions |
+        stackIn(rest) |- stackIn((Defined f i n d rest));
+
+      SoloTail . f:Callee, i:Place, n:Place, d:Function, c:Command |
+        program(d, c) |- startGroup((Defined f i n d (EmptyBook)), f, n, (Solo n c));
+      SoloStack . f:Callee, i:Place, n:Place, d:Function, c:Command |
+        not program(d), stacked(d, c)
+        |- startGroup((Defined f i n d (EmptyBook)), f, n, (StackGroup n c));
+      GroupTail . ds:Functions, main:Callee, n:Place, c:Command |
+        several(ds), not stackIn(ds), bank(n, (First), (None), main, ds, c)
+        |- startGroup(ds, main, n, (TailGroup n c));
+      GroupStack . ds:Functions, main:Callee, n:Place, c:Command |
+        several(ds), once stackIn(ds), bank(n, (First), (None), main, ds, c)
+        |- startGroup(ds, main, n, (StackGroup n c));
+
+      -- The parameter bank is shared, with only the active prefix in scope.
+      BankMore . n:Place, i:Place, ps:Words, main:Callee, ds:Functions, qs:Word -> Words, c:Word -> Command |
+        fresh x:Word in { last(ps, x, ?qs[x]), bank(n, (Next i), ?qs[x], main, ds, ?c[x]) }
+        |- bank((Next n), i, ps, main, ds, (Local (Kept i) ^x.?c[x]));
+      BankReady . i:Place, ps:Words, main:Callee, ds:Functions, c:Command |
+        assemble(ps, i, main, ds, c) |- bank((First), i, ps, main, ds, c);
+      OnlyEntries . ps:Words, i:Place, main:Callee, ds:Functions, e:Command, q:Word -> Places, r:Word -> Places, c:Word -> Command |
+        not stackIn(ds), kept(ps, (First), e),
+        fresh t:Word in {
+          entries(ds, main, ps, (Flat t), ?q[t], ?r[t]),
+          blocks(?q[t], t, (Elsewhere), ?c[t])
+        }
+        |- assemble(ps, i, main, ds,
+          (Local (Kept i) ^t.(Turns ?c[t] (Seq e (Seq (Keep i t) (Paused))))));
+      WithReturns . ps:Words, i:Place, main:Callee, ds:Functions, e:Command,
+        q:Word -> Word -> Word -> Places, r:Word -> Word -> Word -> Places,
+        c:Word -> Word -> Word -> Command, d:Word -> Word -> Word -> Command |
+        once stackIn(ds), kept(ps, (First), e),
+        fresh t:Word in { fresh v:Word in { fresh s:Word in {
+          entries(ds, main, ps, (On t v s), ?q[t, v, s], ?r[t, v, s]),
+          blocks(?r[t, v, s], t, (Elsewhere), ?d[t, v, s]),
+          blocks(?q[t, v, s], t, (Seq (Set s (Compute (Down) s (Number (Entry)))) ?d[t, v, s]), ?c[t, v, s])
+        } } }
+        |- assemble(ps, i, main, ds,
+          (Local (Kept i) ^t.(Local (Kept (Next i)) ^v.(Local (Kept (Next (Next i))) ^s.(Turns ?c[t, v, s]
+            (Seq e (Seq (Keep i t) (Seq (Keep (Next i) v) (Seq (Keep (Next (Next i)) s) (Paused))))))))));
+
+      EntriesNone . main:Callee, ps:Words, st:Stack |- entries((EmptyBook), main, ps, st, (NoPlace), (NoPlace));
+      EntriesMore . f:Callee, i:Place, n:Place, d:Function, rest:Functions, main:Callee, ps:Words, st:Stack,
+        first:Command, there:Places, back:Places, more:Places, later:Places |
+        functionCode(d, ps, ps, st, (Nobody), (First), (AtFunction i), first),
+        landing(f, i, main, first, there), returns(d, ps, st, (AtFunction i), back),
+        entries(rest, main, ps, st, more, later)
+        |- entries((Defined f i n d rest), main, ps, st, (And there more), (And back later));
+      LandingMain . f:Callee, i:Place, c:Command |- landing(f, i, f, c, (MainBlock c));
+      LandingOther . f:Callee, i:Place, main:Callee, c:Command |
+        [Callee] f /= main |- landing(f, i, main, c, (At (Start i) c));
+      BlocksMain . c:Command, t:Word, r:Command |-
+        blocks((MainBlock c), t, r, (If (Compare (Eq) t (Number (Zero))) c r));
+      CodeTakes . d:Word -> Function, x:Word, xs:Words, ps:Words, st:Stack, all:Names, i:Place, k:Path, c:Command |
+        functionCode(?d[x], xs, ps, st, (Also x i all), (Next i), k, c)
+        |- functionCode((Takes ^y.?d[y]), (Some x xs), ps, st, all, i, k, c);
+      CodeDoes . b:Body, xs:Words, ps:Words, st:Stack, all:Names, i:Place, k:Path, c:Command |
+        steps(b, ps, st, all, all, i, k, c)
+        |- functionCode((Does b), xs, ps, st, all, i, k, c);
+      ReturnsNone . d:Function, ps:Words, t:Word, k:Path |- returns(d, ps, (Flat t), k, (NoPlace));
+      ReturnsSome . d:Function, ps:Words, t:Word, v:Word, s:Word, k:Path, r:Places |
+        scoped(d, ps, (On t v s), (Nobody), (First), k, r)
+        |- returns(d, ps, (On t v s), k, r);
+
+      StepsFlatAnswer . a:Word, ps:Words, t:Word, all:Names, new:Names, i:Place, k:Path |-
+        steps((Answer a), ps, (Flat t), all, new, i, k, (Seq (Keep (First) a) (Answered)));
+      StepsJump . l:Literal, as:Words, ps:Words, st:Stack, all:Names, new:Names, i:Place, k:Path,
+          qs:Words, m:Moves, c:Command, t:Word |
+        destination(st, t), parameters(ps, as, qs), moves(qs, as, m), moved(m, c)
+        |- steps((Jump l as), ps, st, all, new, i, k, (Seq c (Set t (Number l))));
+      PlacesJump . l:Literal, as:Words, ps:Words, st:Stack, all:Names, i:Place, k:Path |-
+        places((Jump l as), ps, st, all, i, k, (NoPlace));
+      ToFlat . t:Word |- destination((Flat t), t);
+      ToStack . t:Word, v:Word, s:Word |- destination((On t v s), t);
+      ParametersNone . ps:Words |- parameters(ps, (None), (None));
+      ParametersMore . x:Word, ps:Words, a:Word, as:Words, qs:Words |
+        parameters(ps, as, qs) |- parameters((Some x ps), (Some a as), (Some x qs));
+    }
+  }
+
+  -- The processor has few registers, and a program can have any number of names. When
+  -- none is free a name stands for a word of the frame, behind the parameters.
+  Theory RoomOf(c: CallsOf) {
+    c
+    Types { Room; }
+    Terms {
+      Full . |- "full" : Room;
+      Free . more:Room |- "free" more : Room;
+    }
+    Judgments {
+      placed(Command, Room, Place) -> (Command);
+      inFrame(Word) -> (Place);
+      simple(Command);
+    }
+    Inferences {
+      PlacedFree . a:Word, c:Word -> Command, d:Word -> Command, r:Room, i:Place |
+        fresh x:Word in { placed(?c[x], r, i, ?d[x]) }
+        |- placed((Local a ^x.?c[x]), (Free r), i, (Local a ^x.?d[x]));
+      PlacedFull . a:Word, c:Word -> Command, d:Command, i:Place |
+        placed(?c[(Kept i)], (Full), (Next i), d)
+        |- placed((Local a ^x.?c[x]), (Full), i, (Seq (Keep i a) d));
+      PlacedSet . x:Word, a:Word, r:Room, i:Place |
+        not inFrame(x) |- placed((Set x a), r, i, (Set x a));
+      PlacedKeep . x:Word, a:Word, r:Room, i:Place, j:Place |
+        inFrame(x, j) |- placed((Set x a), r, i, (Keep j a));
+      PlacedSeq . c:Command, d:Command, e:Command, f:Command, r:Room, i:Place |
+        placed(c, r, i, e), placed(d, r, i, f) |- placed((Seq c d), r, i, (Seq e f));
+      PlacedIf . t:Truth, c:Command, d:Command, e:Command, f:Command, r:Room, i:Place |
+        placed(c, r, i, e), placed(d, r, i, f) |- placed((If t c d), r, i, (If t e f));
+      PlacedTurns . c:Command, d:Command, e:Command, f:Command, r:Room, i:Place |
+        placed(c, r, i, e), placed(d, r, i, f) |- placed((Turns c d), r, i, (Turns e f));
+      PlacedSimple . c:Command, r:Room, i:Place | simple(c) |- placed(c, r, i, c);
+      InFrame . i:Place |- inFrame((Kept i), i);
+      SimpleKeep . i:Place, a:Word |- simple((Keep i a));
+      SimplePush . at:Word, a:Word |- simple((Push at a));
+      SimpleSkip . |- simple((Skip));
+      SimpleAnswered . |- simple((Answered));
+      SimplePaused . |- simple((Paused));
+      SimpleElsewhere . |- simple((Elsewhere));
+    }
+  }
+
+  Theory Registers() {
+    let w = Words() in (
+      RoomOf(CallsOf(TurnsOf(FunctionsOf(w), CommandsOf(w)), ArithmeticOf(w)))
+    )
+  }
+
+  theory Registers()
+}

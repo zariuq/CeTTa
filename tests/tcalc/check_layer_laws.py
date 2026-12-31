@@ -534,20 +534,20 @@ def run_law_a_by_hand(binary: Path, work: Path, full: bool) -> SectionResult:
 !(RES "l9:f2m" (gslt:check-transform-map-in steps ({mf} "L9_Flat") ({mf} "L9_Mod") LNil (id:m) ""))
 !(RES "l9:mod_m" (gslt:observe-transform-modal declared (at (stage {mf} "L9_Mod") "T" ("View" ("B") ("A"))) (dia (is (point "T" ("A")))) LNil 15000))
 !(RES "l9:mod_f" (gslt:observe-transform-modal declared (at (stage {mf} "L9_Flat") "T" ("View" ("B") ("A"))) (dia (is (point "T" ("A")))) LNil 15000))
-!(let (Compiled $r $f $t) (gslt:compile-transform {mf} "L3_NatBag" LNil) (let $_ (fs:write {json.dumps(str(tcalc_files["l3n"]))} $t) (RES "c:l3n" (ok $r $f))))
-!(let (Compiled $r $f $t) (gslt:compile-transform {mf} "L3_HandAC" LNil) (let $_ (fs:write {json.dumps(str(tcalc_files["l3h"]))} $t) (RES "c:l3h" (ok $r $f))))
-!(let (Compiled $r $f $t) (gslt:compile-transform {mf} "L3_ModFlat" LNil) (let $_ (fs:write {json.dumps(str(tcalc_files["l3mf"]))} $t) (RES "c:l3mf" (ok $r $f))))
-!(let (Compiled $r $f $t) (gslt:compile-transform {mf} "L3_HandFlat" LNil) (let $_ (fs:write {json.dumps(str(tcalc_files["l3hf"]))} $t) (RES "c:l3hf" (ok $r $f))))
-!(let (Compiled $r $f $t) (gslt:compile-transform {mf} "L5_Judg" LNil) (let $_ (fs:write {json.dumps(str(tcalc_files["l5j"]))} $t) (RES "c:l5j" (ok $r $f))))
-!(let (Compiled $r $f $t) (gslt:compile-transform {mf} "L5_CondRw" LNil) (let $_ (fs:write {json.dumps(str(tcalc_files["l5r"]))} $t) (RES "c:l5r" (ok $r $f))))
-!(let (Compiled $r $f $t) (gslt:compile-transform {mf} "L6_ForAll" LNil) (let $_ (fs:write {json.dumps(str(tcalc_files["l6f"]))} $t) (RES "c:l6f" (ok $r $f))))
-!(let (Compiled $r $f $t) (gslt:compile-transform {mf} "L6_RecRw" LNil) (let $_ (fs:write {json.dumps(str(tcalc_files["l6r"]))} $t) (RES "c:l6r" (ok $r $f))))
-!(let (Compiled $r $f $t) (gslt:compile-transform {mf} "STLC_HOAS" LNil) (let $_ (fs:write {json.dumps(str(tcalc_files["stlc_h"]))} $t) (RES "c:sh" (ok $r $f))))
-!(let (Compiled $r $f $t) (gslt:compile-transform {mf} "STLC_Ctx" LNil) (let $_ (fs:write {json.dumps(str(tcalc_files["stlc_c"]))} $t) (RES "c:sc" (ok $r $f))))
-!(let (Compiled $r $f $t) (gslt:compile-transform {mf} "L7_Ind" LNil) (let $_ (fs:write {json.dumps(str(tcalc_files["l7i"]))} $t) (RES "c:l7i" (ok $r $f))))
-!(let (Compiled $r $f $t) (gslt:compile-transform {mf} "L7_Ext" LNil) (let $_ (fs:write {json.dumps(str(tcalc_files["l7e"]))} $t) (RES "c:l7e" (ok $r $f))))
-!(let (Compiled $r $f $t) (gslt:compile-transform {mf} "L8_Poly" LNil) (let $_ (fs:write {json.dumps(str(tcalc_files["l8p"]))} $t) (RES "c:l8p" (ok $r $f))))
-!(let (Compiled $r $f $t) (gslt:compile-transform {mf} "L8_Mono" LNil) (let $_ (fs:write {json.dumps(str(tcalc_files["l8m"]))} $t) (RES "c:l8m" (ok $r $f))))
+!(let (Compiled $r $f $t) (gslt:compile-inferences {mf} "L3_NatBag" LNil) (let $_ (fs:write {json.dumps(str(tcalc_files["l3n"]))} $t) (RES "c:l3n" (ok $r $f))))
+!(let (Compiled $r $f $t) (gslt:compile-inferences {mf} "L3_HandAC" LNil) (let $_ (fs:write {json.dumps(str(tcalc_files["l3h"]))} $t) (RES "c:l3h" (ok $r $f))))
+!(let (Compiled $r $f $t) (gslt:compile-inferences {mf} "L3_ModFlat" LNil) (let $_ (fs:write {json.dumps(str(tcalc_files["l3mf"]))} $t) (RES "c:l3mf" (ok $r $f))))
+!(let (Compiled $r $f $t) (gslt:compile-inferences {mf} "L3_HandFlat" LNil) (let $_ (fs:write {json.dumps(str(tcalc_files["l3hf"]))} $t) (RES "c:l3hf" (ok $r $f))))
+!(let (Compiled $r $f $t) (gslt:compile-inferences {mf} "L5_Judg" LNil) (let $_ (fs:write {json.dumps(str(tcalc_files["l5j"]))} $t) (RES "c:l5j" (ok $r $f))))
+!(let (Compiled $r $f $t) (gslt:compile-inferences {mf} "L5_CondRw" LNil) (let $_ (fs:write {json.dumps(str(tcalc_files["l5r"]))} $t) (RES "c:l5r" (ok $r $f))))
+!(let (Compiled $r $f $t) (gslt:compile-inferences {mf} "L6_ForAll" LNil) (let $_ (fs:write {json.dumps(str(tcalc_files["l6f"]))} $t) (RES "c:l6f" (ok $r $f))))
+!(let (Compiled $r $f $t) (gslt:compile-inferences {mf} "L6_RecRw" LNil) (let $_ (fs:write {json.dumps(str(tcalc_files["l6r"]))} $t) (RES "c:l6r" (ok $r $f))))
+!(let (Compiled $r $f $t) (gslt:compile-inferences {mf} "STLC_HOAS" LNil) (let $_ (fs:write {json.dumps(str(tcalc_files["stlc_h"]))} $t) (RES "c:sh" (ok $r $f))))
+!(let (Compiled $r $f $t) (gslt:compile-inferences {mf} "STLC_Ctx" LNil) (let $_ (fs:write {json.dumps(str(tcalc_files["stlc_c"]))} $t) (RES "c:sc" (ok $r $f))))
+!(let (Compiled $r $f $t) (gslt:compile-inferences {mf} "L7_Ind" LNil) (let $_ (fs:write {json.dumps(str(tcalc_files["l7i"]))} $t) (RES "c:l7i" (ok $r $f))))
+!(let (Compiled $r $f $t) (gslt:compile-inferences {mf} "L7_Ext" LNil) (let $_ (fs:write {json.dumps(str(tcalc_files["l7e"]))} $t) (RES "c:l7e" (ok $r $f))))
+!(let (Compiled $r $f $t) (gslt:compile-inferences {mf} "L8_Poly" LNil) (let $_ (fs:write {json.dumps(str(tcalc_files["l8p"]))} $t) (RES "c:l8p" (ok $r $f))))
+!(let (Compiled $r $f $t) (gslt:compile-inferences {mf} "L8_Mono" LNil) (let $_ (fs:write {json.dumps(str(tcalc_files["l8m"]))} $t) (RES "c:l8m" (ok $r $f))))
 ''')
     got = parse_tagged(run_cetta(binary, drv))
 
@@ -889,7 +889,7 @@ def run_law_c_composition(binary: Path, work: Path, full: bool) -> SectionResult
     cmds.extend([
         f'!(RES "j1:f" (gslt:check-transform-map-in steps ({jmf} "J1_Joint") ({jmf} "J1_Hand") LNil (id:m) ""))',
         f'!(RES "j1:r" (gslt:check-transform-map-in steps ({jmf} "J1_Hand") ({jmf} "J1_Joint") LNil (id:m) ""))',
-        f'!(let (Compiled $r $f $t) (gslt:compile-transform {jmf} "J2_Mod" LNil) (let $_ (fs:write {json.dumps(str(j2_tc))} $t) (RES "j2:c" (ok $r $f))))',
+        f'!(let (Compiled $r $f $t) (gslt:compile-inferences {jmf} "J2_Mod" LNil) (let $_ (fs:write {json.dumps(str(j2_tc))} $t) (RES "j2:c" (ok $r $f))))',
         f'!(RES "j3:f" (gslt:check-transform-map-in steps ({jmf} "J3_Mod") ({jmf} "J3_Flat") LNil (id:m) ""))',
         f'!(RES "j3:r" (gslt:check-transform-map-in steps ({jmf} "J3_Flat") ({jmf} "J3_Mod") LNil (id:m) ""))',
         f'!(let $m0 (gslt:observe-transform-modal declared (at (stage {jmf} "J3_Mod") "Sock" ("Plug" ("App" ("Lam" (lam ^0)) ("B")))) (dia (dia (is (point "Sock" ("FinP"))))) LNil 20000) '
@@ -1200,7 +1200,7 @@ def run_law_d_subject_reduction_and_oracles(binary: Path, work: Path, full: bool
         tc = work / f"ld_mod_{idx}.tcalc"
         tcalc_map[rel] = tc
         comp_cmds.append(
-            f'!(let $c (gslt:compile-transform {json.dumps(str(mf_p))} "" LNil) '
+            f'!(let $c (gslt:compile-inferences {json.dumps(str(mf_p))} "" LNil) '
             f'(case $c (((Compiled $r $f $t) (let $_ (fs:write {json.dumps(str(tc))} $t) (RES "c:{idx}" (ok $r $f)))) ($e (RES "c:{idx}" $e)))))'
         )
     cdrv = work / "run_lawd_compile.metta"
@@ -1490,16 +1490,16 @@ def run_shrunk_bug_probes(binary: Path, work: Path, strict_xfail: bool) -> Secti
 !(RES "b1:comp" (gslt:compile-transform {mf} "B1_MultiAnon" LNil))
 !(let $s (gslt:observe-transform-modal declared (at (stage {mf} "B2_Flat") "Item" ("Group" ("A"))) (dia (is (point "Item" ("B")))) LNil 20000)
   (RES "b2:tr" (gslt:transport-transform-modal (via (to (stage {mf} "B2_Wrap") (id:m))) declared (at (stage {mf} "B2_Flat") "Item" ("Group" ("A"))) (dia (is (point "Item" ("B")))) $s LNil 20000)))
-!(let (Compiled $r $f $t) (gslt:compile-transform {mf} "B3_BagSetJudg" LNil) (let $_ (fs:write {json.dumps(str(b3_tc))} $t) (RES "b3:c" (ok $r $f))))
+!(let (Compiled $r $f $t) (gslt:compile-inferences {mf} "B3_BagSetJudg" LNil) (let $_ (fs:write {json.dumps(str(b3_tc))} $t) (RES "b3:c" (ok $r $f))))
 !(RES "b3:mod" (gslt:observe-transform-modal declared (at (stage {mf} "B3_BagSetJudg") "Ans" ("Go" ("Bag" ("A") ("B")))) (dia (is (point "Ans" ("Done")))) LNil 20000))
-!(let (Compiled $r $f $t) (gslt:compile-transform {mf} "B4_IndPoly" LNil) (let $_ (fs:write {json.dumps(str(b4_tc))} $t) (RES "b4:c" (ok $r $f))))
+!(let (Compiled $r $f $t) (gslt:compile-inferences {mf} "B4_IndPoly" LNil) (let $_ (fs:write {json.dumps(str(b4_tc))} $t) (RES "b4:c" (ok $r $f))))
 !(RES "b4:mod" (gslt:observe-transform-modal declared (at (stage {mf} "B4_IndPoly") ("TagV_" ("Zero")) ("UnP" ("TagV_" ("Zero")) ("MkP" ("TagV_" ("Zero")) ("MkT" ("Zero"))))) (dia (is (point ("TagV_" ("Zero")) ("MkT" ("Zero"))))) LNil 20000))
 !(let $s5 (gslt:observe-transform-modal declared (at (stage {mf} "B5_Bare") "Item" ("Group" ("A") ("C"))) (dia (is (point "Item" ("Group" ("B") ("C"))))) LNil 20000)
   (RES "b5:tr_two" (gslt:transport-transform-modal (via (to (stage {mf} "B5_HandTwo") (id:m))) declared (at (stage {mf} "B5_Bare") "Item" ("Group" ("A") ("C"))) (dia (is (point "Item" ("Group" ("B") ("C"))))) $s5 LNil 20000)))
 !(RES "b5:map_onlyraw" (gslt:check-transform-map-in steps ({mf} "B5_Bare") ({mf} "B5_OnlyRaw") LNil (id:m) ""))
-!(let (Compiled $r $f $t) (gslt:compile-transform {mf} "B6_PolyBag" LNil) (let $_ (fs:write {json.dumps(str(b6_tc))} $t) (RES "b6:c" (ok $r $f))))
-!(let (Compiled $r $f $t) (gslt:compile-transform {mf} "B7_IllIndexedJudg" LNil) (let $_ (fs:write {json.dumps(str(b7_tc))} $t) (RES "b7:c" (ok $r $f))))
-!(let (Compiled $r $f $t) (gslt:compile-transform {mf} "B8_NoUndecided" LNil) (let $_ (fs:write {json.dumps(str(b8_tc))} $t) (RES "b8:c" (ok $r $f))))
+!(let (Compiled $r $f $t) (gslt:compile-inferences {mf} "B6_PolyBag" LNil) (let $_ (fs:write {json.dumps(str(b6_tc))} $t) (RES "b6:c" (ok $r $f))))
+!(let (Compiled $r $f $t) (gslt:compile-inferences {mf} "B7_IllIndexedJudg" LNil) (let $_ (fs:write {json.dumps(str(b7_tc))} $t) (RES "b7:c" (ok $r $f))))
+!(let (Compiled $r $f $t) (gslt:compile-inferences {mf} "B8_NoUndecided" LNil) (let $_ (fs:write {json.dumps(str(b8_tc))} $t) (RES "b8:c" (ok $r $f))))
 ''')
     got = parse_tagged(run_cetta(binary, drv))
 

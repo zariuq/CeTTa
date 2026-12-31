@@ -128,7 +128,7 @@ def main():
         ("(queries (a))", "expected a question"),
         ("(space set) (space multiset)", "twice"),
         ("(transforms (step (make)) (step (make)))", "already declared"),
-        ("(transforms (bad (maek (tea))))", "a clause"),
+        ("(transforms (bad (maek (tea))))", "2:20: expected take, read, ports, make"),
         ("(transforms ())", "an entry of transforms"),
         ("(space unknown)", "multiset or set"),
     ]:

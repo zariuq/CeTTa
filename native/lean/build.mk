@@ -16,7 +16,7 @@ SRC += native/lean/lean_cetta_module.c \
        native/lean/lean_expr.c native/lean/lean_level.c native/lean/lean_ndjson.c native/lean/lean_qdag.c \
        native/lean/lean_input.c native/lean/lean_parallel.c native/lean/lean_history.c \
        native/lean/lean_admit.c native/lean/lean_diagnose.c native/lean/lean_inductive.c native/lean/lean_literal.c \
-       native/lean/lean_eval.c native/lean/lean_place.c native/lean/lean_reduce.c native/lean/lean_evidence.c \
+       native/lean/lean_eval.c native/lean/lean_place.c native/lean/lean_value.c native/lean/lean_reduce.c native/lean/lean_evidence.c \
        native/lean/lean_observe.c native/lean/lean_search.c
 
 # The comparison implementation is available only to differential tests.
@@ -46,6 +46,7 @@ test-lean-kernel: $(BIN) | $(LEAN_BUILD_DIR)
 	python3 tests/lean/test_ndjson_reader.py "$(abspath $(BIN))"
 	python3 tests/lean/test_observe_cycle_leak.py "$(abspath $(BIN))"
 	python3 tests/lean/test_observe_soundness.py "$(abspath $(BIN))"
+	python3 tests/lean/test_no_limits.py "$(abspath $(BIN))"
 	"$(abspath $(BIN))" --no-results --lang petta tests/lean/check_compact.metta "$(abspath $(BIN))"
 
 LEAN_CHANGE_TEST = $(LEAN_BUILD_DIR)/changing-input.$(BUILD_OBJ_TAG)
@@ -63,7 +64,7 @@ test-lean-changing-input: $(BIN) tests/lean/test_ndjson_changing_input.c | $(LEA
 
 # Diagnostic only. Read export syntax and copy complete dependency closures.
 LEAN_CLOSURE = $(LEAN_BUILD_DIR)/lean-closure
-LEAN_CLOSURE_PROGRAM ?= $(or $(PROOF_CHECKER_DIR),runtime/checkers)/lean.tcalc
+LEAN_CLOSURE_PROGRAM ?= $(or $(PROOF_CHECKER_DIR),runtime/checkers)/lean.inferences.tcalc
 .PHONY: lean-closure test-lean-closure
 lean-closure: $(BIN) tools/lean_arena/closure.c | $(LEAN_BUILD_DIR)
 	$(CC) $(CPPFLAGS) $(CFLAGS) tools/lean_arena/closure.c \

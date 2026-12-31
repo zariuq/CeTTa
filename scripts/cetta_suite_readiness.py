@@ -19,7 +19,7 @@ import sys
 import time
 from pathlib import Path
 
-from cetta_suite_schedule import (CORPUS_WORKERS, Job, cpu_jobs, memory_budget,
+from cetta_suite_schedule import (Job, cpu_jobs, memory_budget,
                                  ordered_jobs, schedule)
 
 STAGES = ("asymptotic", "performance", "correctness", "examples", "comprehensive")
@@ -282,8 +282,9 @@ def launch_make(root, state, stage, job, goals=None, build_jobs=1):
     elif job.name == "test-prime-large-examples":
         env["CETTA_SUITE_FIXTURE_JOBS"] = str(min(job.slots, 3))
         env["CETTA_SUITE_BUILD_JOBS"] = str(build_jobs)
-    elif job.name in CORPUS_WORKERS or job.name in {
-            "test-prime-fast-fixtures", "test-prime-examples", "test-symbol-holder-census"}:
+    else:
+        # A fixture that runs its cases side by side takes no more than
+        # the slots of its gate.
         env["CETTA_SUITE_FIXTURE_JOBS"] = str(job.slots)
     parallel = job.build or goals or stage == "profiles" or job.name == "test-he-lazy-selection"
     argv = ["make", "-s", f"-j{job.slots if parallel else 1}"]
@@ -615,7 +616,8 @@ def build_configurations(root, state, stage, groups, jobs):
             for name in needed:
                 owners[name].add(objects)
     shared = {name for name, objects in owners.items() if len(objects) > 1}
-    cpus = os.cpu_count() or 2
+    # The caller already chose the stage's parallelism. Shared files
+    # get all its slots, concurrent configurations divide the same set.
     width = max(1, min(jobs, len(groups)))
 
     def make(index, configuration, files, parallel):
@@ -635,7 +637,7 @@ def build_configurations(root, state, stage, groups, jobs):
             files = [name for name in needed if name in shared]
             if files:
                 index += 1
-                status, seconds, log = make(index, configuration, files, cpus)
+                status, seconds, log = make(index, configuration, files, jobs)
                 shared -= set(files)
                 if status != 0:
                     failed.append(f"{stage}-build-{index}")
@@ -659,7 +661,7 @@ def build_configurations(root, state, stage, groups, jobs):
         outcome = []
         for step_index, configuration, files in steps:
             status, seconds, log = make(step_index, configuration, files,
-                                        max(1, cpus // width))
+                                        max(1, jobs // width))
             name = objects[0] + ("-runtime-stats" if objects[1] == "1" else "")
             print(f"BUILT {name} ({len(files)} files) in {seconds:.1f}s"
                   + (f" FAILED: see {log.relative_to(root)}" if status else ""), flush=True)
@@ -834,7 +836,7 @@ def run_suite(args, root):
         return run_stages(args, root, state, jobs)
 
 
-def select_gates(gates, targets, prerequisites, taken):
+def select_gates(gates, targets, prerequisites, taken, *, retry=False):
     """The gates of a stage that named targets select, and the targets that
     select them: a gate named or inside a named aggregate, and a target inside
     a gate, which runs as a gate of its own unless an earlier stage ran it."""
@@ -847,6 +849,14 @@ def select_gates(gates, targets, prerequisites, taken):
         else:
             inner = closure(prerequisites, target)
             found = [gate for gate in gates if gate in inner]
+            # A focused run of one aggregate can share its build checks
+            # inside one make. Keep separate roots for a larger selection,
+            # where another selected gate can already cover some children.
+            if (not retry and len(targets) == 1 and len(found) > 1
+                    and any(target in group for group in prerequisites.get(".SUITE", {}).values())
+                    and any(name.startswith("check-") for name in set.intersection(
+                        *(closure(prerequisites, gate) for gate in found)))):
+                found = [target]
             if not found and target not in taken:
                 if inside is None:
                     inside = set().union(*(closure(prerequisites, gate) for gate in gates))
@@ -884,7 +894,7 @@ def run_stages(args, root, state, jobs):
     for stage in chosen:
         gates = expand_aggregates(stages[stage], database)
         if args.target:
-            gates, found = select_gates(gates, args.target, database[0], taken)
+            gates, found = select_gates(gates, args.target, database[0], taken, retry=args.failed)
             matched |= found
             taken |= set(gates)
             if args.failed:
@@ -892,7 +902,7 @@ def run_stages(args, root, state, jobs):
         elif args.failed:
             # A focused run can fail on a nested check which normally runs
             # only inside its owner. Retry that check just like --target.
-            gates, _ = select_gates(gates, retry, database[0], taken)
+            gates, _ = select_gates(gates, retry, database[0], taken, retry=True)
             taken.update(gates)
         selected[stage] = gates
     unmatched = [target for target in args.target if target not in matched]

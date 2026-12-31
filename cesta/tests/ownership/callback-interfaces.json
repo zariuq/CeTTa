@@ -1,0 +1,168 @@
+{
+  "HEADER": [
+    "#include <stdint.h>",
+    "typedef struct Reader {",
+    "    const uint32_t *context;",
+    "    const uint32_t *(*read)(const uint32_t *context);",
+    "} Reader;",
+    "const uint32_t *current(const uint32_t *context);",
+    ""
+  ],
+  "CONTRACTS": [
+    "(callback ReadInterface (field Reader read) (returns-borrow 0 nullable))",
+    "(record Reader (field context (borrow read)) (field read (callback ReadInterface)))",
+    "(function current (returns-borrow 0))"
+  ],
+  "CONSUMER": [
+    "uint32_t run(Reader row) {",
+    "    const uint32_t *p = row.read(row.context);",
+    "    if (!p) return 0;",
+    "    return *p;",
+    "}",
+    "int main(void) { const uint32_t value = 7; Reader row = {&value,current}; return run(row) != 7; }",
+    ""
+  ],
+  "ForeignFactory": [
+    " (foreign produce",
+    "                (returns-record ((context) (borrow 0)) ((read) static))",
+    "                (obligation \"Returns a view with this callable contract.\"))"
+  ],
+  "InvokeReader": [
+    "",
+    "          uint32_t invoke_reader(Reader row) {",
+    "            const uint32_t *p=row.read(row.context); if(!p) return 0; return *p;",
+    "          }"
+  ],
+  "InvokeCaller": [
+    "",
+    "          int main(void) { const uint32_t x=7; Reader row={&x,current};",
+    "            return invoke_reader(row)!=7; }"
+  ],
+  "ClosedWhitelist": [
+    "",
+    "            (callback Closed (targets current)) (function accept (calls 0 Closed))"
+  ],
+  "ClosedProgram": [
+    "typedef const uint32_t *(*Closed)(const uint32_t *);",
+    "            uint32_t accept(Closed next, const uint32_t *p) { return *next(p); }",
+    "            uint32_t relay(Reader row) { return accept(row.read, row.context); }"
+  ],
+  "UncheckedRule": [
+    "",
+    "            (unchecked (unproved) (obligation \"This implementation is not checked.\"))"
+  ],
+  "UncheckedProgram": [
+    "const uint32_t *unproved(const uint32_t *p) { return p; }",
+    "            uint32_t use(const uint32_t *p) { Reader row={p,unproved}; return *row.read(row.context); }"
+  ],
+  "EscapeRule": [
+    "",
+    "            (function escape (returns-record ((context) static) ((read) static)))"
+  ],
+  "BorrowedMutation": [
+    "uint32_t wrong(void) { uint32_t x=7; Reader row={&x,current};",
+    "              x=9; const uint32_t *p=row.read(row.context); if(!p) return 0; return *p; }"
+  ],
+  "Saver": [
+    "",
+    "          typedef struct Saver { void (*save)(const uint32_t *, const uint32_t **); } Saver;",
+    "          void save(const uint32_t *p,const uint32_t **out) { *out=p; }",
+    "          void relay(Saver saver,const uint32_t *p,const uint32_t **out) { saver.save(p,out); }",
+    "          int main(void) { const uint32_t x=7; const uint32_t *out=0; Saver saver={save};",
+    "            relay(saver,&x,&out); return *out!=7; }"
+  ],
+  "SaveContract": [
+    "",
+    "          (callback Save (field Saver save) (stores 1 0))",
+    "          (record Saver (field save (callback Save)))",
+    "          (function save (stores 1 0)) (function relay (stores 2 1))"
+  ],
+  "NullableClient": [
+    "uint32_t optional(Reader row) {",
+    "          if (!row.read) return 0;",
+    "          const uint32_t *p=row.read(row.context); if (!p) return 0; return *p;",
+    "        }",
+    "        int main(void) { const uint32_t x=7; Reader a={&x,current}, b={&x,0};",
+    "          return optional(a)+optional(b)!=7; }",
+    "        "
+  ],
+  "ClosedLinkContract": [
+    "(callback Closed (targets current other))",
+    "          (foreign current (returns-borrow 0) (obligation \"Borrows its input.\"))",
+    "          (foreign other (returns-borrow 0) (obligation \"Borrows its input.\"))",
+    "          (record Reader (field context (borrow read)) (field read (callback Closed)))"
+  ],
+  "ClosedLinkProgram": [
+    "typedef const uint32_t *(*Closed)(const uint32_t *);",
+    "          const uint32_t *other(const uint32_t *p);",
+    "          uint32_t read_closed(Reader row) { return *row.read(row.context); }"
+  ],
+  "PROVIDER": [
+    "const uint32_t *current(const uint32_t *context) { return context; }",
+    ""
+  ],
+  "Read": [
+    "typedef const unsigned *(*Read)(const unsigned *);",
+    ""
+  ],
+  "CallableShape": [
+    "typedef struct CallableShape {Read read;} CallableShape;",
+    ""
+  ],
+  "ApplyPrototype": [
+    "unsigned apply(Read next,const unsigned *p);",
+    ""
+  ],
+  "FactoryPrototype": [
+    "typedef struct Reader {const unsigned *context; Read read;} Reader;",
+    "Reader produce(const unsigned *);",
+    ""
+  ],
+  "TargetPrototypes": [
+    "const unsigned *first(const unsigned *);",
+    "const unsigned *second(const unsigned *);",
+    ""
+  ],
+  "PrivateTarget": [
+    "static const unsigned *private_read(const unsigned*p){return p;}"
+  ],
+  "FirstTarget": [
+    "const unsigned *first(const unsigned*p){return p;}"
+  ],
+  "SecondTarget": [
+    "const unsigned *second(const unsigned*p){return p;}"
+  ],
+  "ProduceReader": [
+    "Reader produce(const unsigned*p){return (Reader){p,first};}"
+  ],
+  "Apply": [
+    "unsigned apply(Read next,const unsigned*p){return *next(p);}"
+  ],
+  "UseFactory": [
+    "int main(void){const unsigned n=7;Reader row=produce(&n);return *row.read(row.context)!=7;}"
+  ],
+  "InvokePrototype": [
+    "uint32_t invoke_reader(Reader row);",
+    ""
+  ],
+  "UseTarget": [
+    "int main(void){const unsigned n=7;return apply({selected},&n)!=7;}"
+  ],
+  "OtherOrigin": [
+    "static const uint32_t value = 7;",
+    "const uint32_t *current(const uint32_t *p) { if (p) return &value; return &value; }",
+    ""
+  ],
+  "NullableImplementation": [
+    "const uint32_t *current(const uint32_t *p) { if (!*p) return 0; return p; }",
+    ""
+  ],
+  "RawPointer": [
+    "typedef const uint32_t *(*Raw)(const uint32_t *);",
+    "void set(Reader *row, Raw callback) { row->read = callback; }",
+    ""
+  ],
+  "Escape": [
+    "Reader escape(void) { const uint32_t x=7; return (Reader){&x,current}; }"
+  ]
+}

@@ -1485,10 +1485,14 @@ static bool grounded_uses_python_division(void) {
            !grounded_uses_rust_numbers();
 }
 
-static bool grounded_mod_uses_floor_division(void) {
+bool grounded_remainder_floors(void) {
     return grounded_uses_python_division() ||
         (eval_current_language_id &&
          eval_current_language_id() == CETTA_LANGUAGE_PETTA);
+}
+
+bool grounded_quotient_rounds(void) {
+    return grounded_uses_rust_numbers();
 }
 
 /* Floor division of floats and its remainder, computed as CPython's divmod
@@ -1556,7 +1560,7 @@ static bool grounded_integer_operation(SymbolId head_id, bool rust_compat,
     else if (head_id == g_builtin_syms.op_floor_div)
         *out = CETTA_EXACT_INTEGER_V1_FQUOT;
     else if (head_id == g_builtin_syms.op_mod)
-        *out = grounded_mod_uses_floor_division()
+        *out = grounded_remainder_floors()
             ? CETTA_EXACT_INTEGER_V1_FREM : CETTA_EXACT_INTEGER_V1_TREM;
     else if (head_id == g_builtin_syms.op_div && rust_compat)
         *out = CETTA_EXACT_INTEGER_V1_TQUOT;
@@ -2475,6 +2479,224 @@ bool grounded_try_plain_scalar_operation(
             &arguments[0], &arguments[1], &ordering) &&
         grounded_order_truth(head_id, ordering);
     return true;
+}
+
+CettaPlainOperation grounded_plain_operation(SymbolId head, uint32_t nargs) {
+    const struct { SymbolId head; uint32_t nargs; CettaPlainOperation operation; } rows[] = {
+        {g_builtin_syms.op_plus, 2u, CETTA_PLAIN_ADD},
+        {g_builtin_syms.op_minus, 2u, CETTA_PLAIN_SUB},
+        {g_builtin_syms.op_mul, 2u, CETTA_PLAIN_MUL},
+        {g_builtin_syms.op_div, 2u, CETTA_PLAIN_DIV},
+        {g_builtin_syms.op_eq, 2u, CETTA_PLAIN_EQ},
+        {g_builtin_syms.op_lt, 2u, CETTA_PLAIN_LT},
+        {g_builtin_syms.op_gt, 2u, CETTA_PLAIN_GT},
+        {g_builtin_syms.op_le, 2u, CETTA_PLAIN_LE},
+        {g_builtin_syms.op_ge, 2u, CETTA_PLAIN_GE},
+        {g_builtin_syms.pow_math, 2u, CETTA_PLAIN_POW},
+        {g_builtin_syms.log_math, 2u, CETTA_PLAIN_LOG},
+        {g_builtin_syms.abs_math, 1u, CETTA_PLAIN_ABS},
+        {g_builtin_syms.trunc_math, 1u, CETTA_PLAIN_TRUNC},
+        {g_builtin_syms.ceil_math, 1u, CETTA_PLAIN_CEIL},
+        {g_builtin_syms.floor_math, 1u, CETTA_PLAIN_FLOOR},
+        {g_builtin_syms.round_math, 1u, CETTA_PLAIN_ROUND},
+        {g_builtin_syms.sqrt_math, 1u, CETTA_PLAIN_SQRT},
+        {g_builtin_syms.sin_math, 1u, CETTA_PLAIN_SIN},
+        {g_builtin_syms.cos_math, 1u, CETTA_PLAIN_COS},
+        {g_builtin_syms.tan_math, 1u, CETTA_PLAIN_TAN},
+        {g_builtin_syms.asin_math, 1u, CETTA_PLAIN_ASIN},
+        {g_builtin_syms.acos_math, 1u, CETTA_PLAIN_ACOS},
+        {g_builtin_syms.atan_math, 1u, CETTA_PLAIN_ATAN},
+        {g_builtin_syms.isnan_math, 1u, CETTA_PLAIN_ISNAN},
+        {g_builtin_syms.isinf_math, 1u, CETTA_PLAIN_ISINF},
+        {g_builtin_syms.lib_math_exp, 1u, CETTA_PLAIN_EXP},
+        {g_builtin_syms.lib_math_ln, 1u, CETTA_PLAIN_LN},
+        {g_builtin_syms.lib_math_min, 2u, CETTA_PLAIN_MIN},
+        {g_builtin_syms.lib_math_max, 2u, CETTA_PLAIN_MAX},
+        {g_builtin_syms.lib_math_clamp, 3u, CETTA_PLAIN_CLAMP},
+        {g_builtin_syms.lib_math_quot, 2u, CETTA_PLAIN_QUOT},
+        {g_builtin_syms.lib_math_rem, 2u, CETTA_PLAIN_REM},
+        {g_builtin_syms.lib_math_div, 2u, CETTA_PLAIN_EUCLID_DIV},
+        {g_builtin_syms.lib_math_mod, 2u, CETTA_PLAIN_EUCLID_MOD},
+        {g_builtin_syms.lib_math_floor_div, 2u, CETTA_PLAIN_FLOOR_DIV},
+        {g_builtin_syms.lib_math_floor_mod, 2u, CETTA_PLAIN_FLOOR_MOD},
+    };
+    if (head == SYMBOL_ID_NONE || grounded_spelling_has_guest_owner(head))
+        return CETTA_PLAIN_NONE;
+    if (nargs == 2u && grounded_current_language_is_petta() &&
+        (head == g_builtin_syms.petta_min || head == g_builtin_syms.petta_max))
+        return head == g_builtin_syms.petta_min ? CETTA_PLAIN_MIN : CETTA_PLAIN_MAX;
+    for (size_t i = 0u; i < sizeof(rows) / sizeof(rows[0]); i++)
+        if (rows[i].head == head)
+            return rows[i].nargs == nargs ? rows[i].operation : CETTA_PLAIN_NONE;
+    return CETTA_PLAIN_NONE;
+}
+
+static bool grounded_plain_int(int64_t integer, CettaPlainScalar *value) {
+    *value = (CettaPlainScalar){.kind = CETTA_PLAIN_SCALAR_INT, .as.integer = integer};
+    return true;
+}
+static bool grounded_plain_bool(bool boolean, CettaPlainScalar *value) {
+    *value = (CettaPlainScalar){.kind = CETTA_PLAIN_SCALAR_BOOL, .as.boolean = boolean};
+    return true;
+}
+/* A result that SWI's flags could have a say in is PeTTa's own arithmetic's. */
+static bool grounded_plain_float(double floating, CettaPlainScalar *value) {
+    *value = (CettaPlainScalar){.kind = CETTA_PLAIN_SCALAR_FLOAT, .as.floating = floating};
+    return !grounded_float_result_is_exceptional(floating) || !grounded_current_language_is_petta();
+}
+
+/* The pairs of grounded_math_division, of two integers. */
+static bool grounded_plain_division(CettaPlainOperation operation, int64_t x, int64_t y,
+                                    CettaPlainScalar *value) {
+    if (y == 0 || y == INT64_MIN || (x == INT64_MIN && y == -1))
+        return false;
+    int64_t q = x / y, r = x % y;
+    const bool euclid = operation == CETTA_PLAIN_EUCLID_DIV || operation == CETTA_PLAIN_EUCLID_MOD;
+    if (euclid ? r < 0 : operation >= CETTA_PLAIN_FLOOR_DIV && r != 0 && (r < 0) != (y < 0)) {
+        const bool down = !euclid || y > 0;
+        q += down ? -1 : 1;
+        r += down ? y : -y;
+    }
+    return grounded_plain_int(operation == CETTA_PLAIN_QUOT || operation == CETTA_PLAIN_EUCLID_DIV ||
+                              operation == CETTA_PLAIN_FLOOR_DIV ? q : r, value);
+}
+
+static bool grounded_plain_power(const CettaPlainScalar *operands, double x, double y,
+                                 CettaPlainScalar *value) {
+    const bool integers = operands[0].kind == CETTA_PLAIN_SCALAR_INT &&
+        operands[1].kind == CETTA_PLAIN_SCALAR_INT;
+    if (grounded_current_language_is_petta()) {
+        if (integers) {
+            int64_t power = operands[1].as.integer, base = operands[0].as.integer, result = 1;
+            if (power < 0)
+                return false;
+            for (; power > 0; power /= 2) {
+                if (power % 2 != 0 && __builtin_mul_overflow(result, base, &result))
+                    return false;
+                if (power > 1 && __builtin_mul_overflow(base, base, &base))
+                    return false;
+            }
+            return grounded_plain_int(result, value);
+        }
+        return !(x == 0.0 && y < 0.0) &&
+            grounded_plain_float(x == 1.0 ? 1.0 : pow(x, y), value);
+    }
+    const bool whole = operands[1].kind == CETTA_PLAIN_SCALAR_INT;
+    if (whole && (operands[1].as.integer > INT32_MAX || operands[1].as.integer < INT32_MIN))
+        return false;
+    if (!grounded_uses_rust_numbers() &&
+        ((x == 0.0 && y < 0.0) || (x < 0.0 && !whole)))
+        return false;
+    return grounded_plain_float(whole && grounded_language_is_he()
+        ? grounded_rust_powi(x, (int32_t)operands[1].as.integer) : pow(x, y), value);
+}
+
+/* An integer stays what it is; PeTTa gives one for a floating-point number, too. */
+static bool grounded_plain_rounded(const CettaPlainScalar *operand, double rounded,
+                                   CettaPlainScalar *value) {
+    *value = *operand;
+    if (operand->kind == CETTA_PLAIN_SCALAR_INT)
+        return true;
+    if (!grounded_current_language_is_petta() || !isfinite(rounded)) {
+        value->as.floating = rounded;
+        return true;
+    }
+    return rounded >= -0x1p63 && rounded < 0x1p63 && grounded_plain_int((int64_t)rounded, value);
+}
+
+bool grounded_plain_compute(CettaPlainOperation operation, const CettaPlainScalar *operands,
+                            CettaPlainScalar *value) {
+    if (operation == CETTA_PLAIN_NONE)
+        return false;
+    if (operation == CETTA_PLAIN_EQ)
+        return grounded_plain_bool(grounded_plain_scalar_equal(&operands[0], &operands[1]), value);
+    const bool two = operation < CETTA_PLAIN_ABS || operation > CETTA_PLAIN_ISINF;
+    if (!grounded_plain_scalar_is_number(&operands[0]) ||
+        (two && !grounded_plain_scalar_is_number(&operands[1])))
+        return false;
+    const double x = grounded_plain_scalar_as_double(&operands[0]);
+    const double y = two ? grounded_plain_scalar_as_double(&operands[1]) : 0.0;
+    const int64_t i = operands[0].as.integer, j = two ? operands[1].as.integer : 0;
+    const bool integers = operands[0].kind == CETTA_PLAIN_SCALAR_INT &&
+        (!two || operands[1].kind == CETTA_PLAIN_SCALAR_INT);
+    const bool rust = grounded_uses_rust_numbers();
+    int64_t result;
+    int ordering = 0;
+    switch (operation) {
+    case CETTA_PLAIN_ADD:
+        return integers ? !__builtin_add_overflow(i, j, &result) && grounded_plain_int(result, value)
+                        : grounded_plain_float(x + y, value);
+    case CETTA_PLAIN_SUB:
+        return integers ? !__builtin_sub_overflow(i, j, &result) && grounded_plain_int(result, value)
+                        : grounded_plain_float(x - y, value);
+    case CETTA_PLAIN_MUL:
+        return integers ? !__builtin_mul_overflow(i, j, &result) && grounded_plain_int(result, value)
+                        : grounded_plain_float(x * y, value);
+    case CETTA_PLAIN_DIV:
+        if (!integers)
+            return grounded_plain_float(x / y, value);
+        if (j == 0 || (i == INT64_MIN && j == -1))
+            return false;
+        return i % j == 0 || rust ? grounded_plain_int(i / j, value)
+            : grounded_inexact_quotient_is_float() && grounded_plain_float(x / y, value);
+    case CETTA_PLAIN_POW:
+        return grounded_plain_power(operands, x, y, value);
+    case CETTA_PLAIN_LOG:
+        return x > 0.0 && x != 1.0 && y > 0.0 && grounded_plain_float(log(y) / log(x), value);
+    case CETTA_PLAIN_MIN:
+    case CETTA_PLAIN_MAX:
+        /* of two equal numbers the first is the smaller one, and the second the larger */
+        if (!integers && (operands[0].kind != operands[1].kind || isnan(x) || isnan(y)))
+            return false;
+        *value = (operation == CETTA_PLAIN_MIN ? (integers ? i <= j : x <= y)
+                                               : (integers ? i > j : x > y))
+            ? operands[0] : operands[1];
+        return true;
+    case CETTA_PLAIN_CLAMP: {
+        if (!integers || operands[2].kind != CETTA_PLAIN_SCALAR_INT)
+            return false;
+        const int64_t lowered = operands[2].as.integer <= j ? operands[2].as.integer : j;
+        return grounded_plain_int(i > lowered ? i : lowered, value);
+    }
+    case CETTA_PLAIN_QUOT:
+    case CETTA_PLAIN_REM:
+    case CETTA_PLAIN_EUCLID_DIV:
+    case CETTA_PLAIN_EUCLID_MOD:
+    case CETTA_PLAIN_FLOOR_DIV:
+    case CETTA_PLAIN_FLOOR_MOD:
+        return integers && grounded_plain_division(operation, i, j, value);
+    case CETTA_PLAIN_ABS:
+        if (integers)
+            return i != INT64_MIN && grounded_plain_int(i < 0 ? -i : i, value);
+        *value = (CettaPlainScalar){.kind = CETTA_PLAIN_SCALAR_FLOAT, .as.floating = fabs(x)};
+        return true;
+    case CETTA_PLAIN_TRUNC: return grounded_plain_rounded(operands, trunc(x), value);
+    case CETTA_PLAIN_CEIL: return grounded_plain_rounded(operands, ceil(x), value);
+    case CETTA_PLAIN_FLOOR: return grounded_plain_rounded(operands, floor(x), value);
+    case CETTA_PLAIN_ROUND: return grounded_plain_rounded(operands, round(x), value);
+    case CETTA_PLAIN_SQRT: return x >= 0.0 && grounded_plain_float(sqrt(x), value);
+    case CETTA_PLAIN_EXP: return grounded_plain_float(exp(x), value);
+    case CETTA_PLAIN_LN: return x > 0.0 && grounded_plain_float(log(x), value);
+    case CETTA_PLAIN_SIN: return grounded_plain_float(sin(x), value);
+    case CETTA_PLAIN_COS: return grounded_plain_float(cos(x), value);
+    case CETTA_PLAIN_TAN: return grounded_plain_float(tan(x), value);
+    case CETTA_PLAIN_ASIN: return fabs(x) <= 1.0 && grounded_plain_float(asin(x), value);
+    case CETTA_PLAIN_ACOS: return fabs(x) <= 1.0 && grounded_plain_float(acos(x), value);
+    case CETTA_PLAIN_ATAN: return grounded_plain_float(atan(x), value);
+    case CETTA_PLAIN_ISNAN: return grounded_plain_bool(isnan(x), value);
+    case CETTA_PLAIN_ISINF: return grounded_plain_bool(isinf(x), value);
+    case CETTA_PLAIN_LT:
+    case CETTA_PLAIN_GT:
+    case CETTA_PLAIN_LE:
+    case CETTA_PLAIN_GE: {
+        const bool ordered = grounded_plain_scalar_order(&operands[0], &operands[1], &ordering);
+        return grounded_plain_bool(ordered && (operation == CETTA_PLAIN_LT ? ordering < 0
+            : operation == CETTA_PLAIN_GT ? ordering > 0
+            : operation == CETTA_PLAIN_LE ? ordering <= 0 : ordering >= 0), value);
+    }
+    default:
+        return false;
+    }
 }
 
 static Atom *grounded_bool_bad_arg(Arena *a, Atom *head, Atom **args, uint32_t nargs,
@@ -5241,7 +5463,7 @@ static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
             return sealed_language == CETTA_LANGUAGE_PETTA
                 ? grounded_call_expr(a, head, args, nargs)
                 : grounded_incorrect_arity(a, head, args, nargs);
-        /* Two dialect contracts share this name.  HE's operator standardizes
+        /* Two dialects use this name differently. HE's operator standardizes
            free metavariables apart: every variable NOT protected by the
            binder list is renamed.  PeTTa's translator form is the exact
            complement (SWI copy_term/4): ONLY the listed variables are

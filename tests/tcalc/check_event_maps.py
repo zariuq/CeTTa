@@ -226,7 +226,7 @@ def contribution(binary, work, library):
 (= (from) (stage {json.dumps(str(module))} "Source"))
 (= (to-stage) (stage {json.dumps(str(module))} "Target"))
 ''' + r'''(= (change) (interpret (sorts) (operators ("Outer" "\"Bag2\"(xs)") ("C" "\"E\"()")) (judgments)))
-!(case (ind:hop-action (from) (to-stage) (change) LNil "budget=200000")
+!(case (ind:receipt-action (from) (to-stage) (change) LNil "budget=200000")
   (((Action $act $l $r)
     (map-atom (''' + " ".join(claims) + ''') $c (collapse (ind:proof-image path $act $l $r $c "budget=200000"))))
    ($other $other)))
@@ -461,9 +461,12 @@ def main():
     step = '(observe declared step (at (ex:m 0) "T" ("Keep" ("A") ("B"))) (at (ex:m 0) "T" ("B")))'
     [first] = issue("first",
         f"(gslt:search-transform-family (fixed {piece}) {step} LNil (rounds 0 0 12000))")
-    assert first.startswith("(found ") and '(rewrite "Here"' in first, first
-    other = first.replace('(rewrite "Here"', '(rewrite "Again"', 1)
-    forged = other.replace('(rewrite "Again"', '(rewrite "Missing"', 1)
+    # Family search records the actual Transform firings. Move the
+    # second possible rule, with no change to the endpoints or probe.
+    here, again = '(0 "Here")', '(0 "Again")'
+    assert first.startswith("(found ") and first.count(here) == 1, first
+    other = first.replace(here, again, 1)
+    forged = other.replace(again, '(0 "Missing")', 1)
 
     def transfer(proof, via, tip):
         target = piece.replace("(ex:m 0)", tip)
@@ -477,8 +480,7 @@ def main():
     *moved, invalid = issue("identities", transfer(other, "(via)", a),
         transfer(other, identity(a), a), transfer(other, identity(b), b),
         transfer(forged, identity(a), a))
-    assert all(r.startswith("(found ") and '(rewrite "Again"' in r and
-               '(rewrite "Here"' not in r for r in moved), moved
+    assert all(r.startswith("(found ") and again in r and here not in r for r in moved), moved
     assert "(stage-at 1 " in moved[-1]
     assert invalid.startswith("(gslt:invalid "), invalid
 

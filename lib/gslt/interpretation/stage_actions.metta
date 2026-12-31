@@ -101,9 +101,17 @@
               ($other (StageError $other)))))
            (Exhausted 0)))
 
-; Formation is an inverse walk over the actual telescope, never
-; generation of one arbitrary inhabitant of a sort.
-(= (stage:formed $lang (gvalue $items $_ $_1 $_2 $_3) $sort $value $profile)
+; Check applications before reduction can erase an ill-formed argument.
+; A counted @bind carries its own arity and needs the telescope
+; checker too. Ordinary constructors use the inverse walk.
+(= (stage:formed $lang $page $sort $value $profile)
+   (if (or (gslt:redex-in $value) (gslt:mentions-name "@bind" $value))
+       (case (gslt:inference-program $lang $page LNil)
+         (((Compiled $_ $_1 $program)
+           (gslt:run-written-goal $program (canonical $sort $value) $profile))
+          ($bad $bad)))
+       (stage:constructor $lang $page $sort $value $profile)))
+(= (stage:constructor $lang (gvalue $items $_ $_1 $_2 $_3) $sort $value $profile)
    (let* (($carriers (formation:carriers $lang $sort))
           ((Compiled $_4 $_5 $forms) (formation:program $lang $items $carriers))
           ($fixed (and (== $carriers LNil)
@@ -200,7 +208,10 @@
 (= (stage:reading $profile)
    (case $profile
      (((ListedProfile $_ $list) (gslt:internal-reading (presented $list)))
-      ($text (if (str:ends-with $text "internal=equational") equational presentation)))))
+      ($text
+       (let $axes (str:split "," (str:join "," (str:split ";" $text)))
+         (if (gslt:member "internal=equational" (gslt:tuple-list $axes))
+             equational presentation))))))
 (= (stage:using $source $lang $page $profile)
    (case (stage:reading $profile)
      (((gslt:bad $why $bad) (gslt:invalid $why $bad))
@@ -220,7 +231,7 @@
           ($bad $bad)))
        (stage:observe-path $source $lang $page $rows $goal $profile)))
 (= (stage:judgment-command $goal)
-   (if (and (== (get-metatype $goal) Expression) (!= $goal ()))
+   (if (and (== (get-metatype $goal) Expression) (not (== $goal ())))
        (gslt:member (car-atom $goal)
          (gslt:tuple-list (query derive form-judgment derive-sequent form-sequent form-term read-judgment read-sequent)))
        False))
@@ -264,6 +275,7 @@
    (case (gslt:run-stage-goal $program (canonical $sort $value) (gslt:route-profile $profile))
      ((((canonical-value $term) (canonical checked (work $_))) (Ok $term))
       (((canonical invalid (work $_2))) (gslt:invalid "the endpoint is not formed at its stage" $value))
+      (((canonical refused (work $_4))) (gslt:invalid "the endpoint is not formed at its stage" $value))
       ($_3 (TransportPending stage-point ($sort $value))))))
 
 

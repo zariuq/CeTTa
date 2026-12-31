@@ -117,7 +117,10 @@
        (Vertices LNil (stage:completion $item))
        (let (Vertices $tail $status) (stage:vertices $more)
          (case $item
-           (((outcome (answer (at $s $y))) (Vertices (LCons (point $s $y) $tail) $status))
+           (((outcome (answer (at $s $y)))
+             (if (gslt:closed-data ($s $y))
+                 (Vertices (LCons (point $s $y) $tail) $status)
+                 (let ($_ $work) $status (Vertices $tail (unfinished $work)))))
             ($other (Vertices $tail $status)))))))
 
 ; A caller asking only for the successor set needs no proof records.

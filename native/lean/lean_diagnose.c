@@ -6,6 +6,7 @@
  * that every derivation of declarative equality is impossible. */
 #include "lean_operations.h"
 #include "lean_arithmetic.h"
+#include <string.h>
 
 /* A short comparison has already stalled on a closed natural recursion.
  * The verdict-only checker can yield this case to evidence search without
@@ -209,71 +210,143 @@ static bool quotient_element(LeanKernel *k, LeanTerm t) {
  * proof, unless this edition keeps that hidden. Where the edition computes
  * with no proof but a written constructor, any other one arrests it. Uses
  * only recorded WHNF memos. */
-static bool arrested_neutral(LeanKernel *k, LeanTerm g, LeanTerm t, unsigned depth) {
-    if (!t || depth > 32 || !lean_tick(k)) return false;
-    LeanTerm wh = exposed(k, g, t);
-    if (wh && wh != t) t = wh;
-    uint32_t argc = 0;
-    LeanTerm head = lean_spine(k, t, &argc);
-    LeanTag op = tag(k, head);
-    if (op == L_VAR) return variable(k, g, head);
-    if (op == L_PROJ) return arrested_neutral(k, g, third(k, head), depth + 1);
-    if (op != L_CONST) return false;
-    const LeanDecl *d = lean_find(k, first(k, head));
-    if (!d) return false;
-    if (rigid_constant(k, d)) return true;
-    if (d->kind == LD_THM && depth) {
-        if (!k->version->reveals_theorems) return true;
-        return (d->value || d->stored) && arrested_neutral(k, g, lean_theorem_body(k, t), depth + 1);
-    }
-    uint32_t arity = 0;
-    if (d->kind == LD_REC && d->singleton)
-        return (wh || !depth) && argc >= lean_eliminator_arity(d) && lean_recursor_computes(k, d);
-    if (d->kind == LD_REC) {
-        const LeanDecl *fam = lean_find(k, d->family);
-        if (!fam || !(fam->features & LEAN_ETA))
-            arity = d->num_params + d->motives + d->minors + d->indices + 1u;
-    } else if (d->kind == LD_QUOT && (d->ordinal == 2 || d->ordinal == 3)) {
-        arity = d->ordinal == 2 ? 6u : 5u;
-    }
-    if (arity && argc >= arity) {
-        LeanTerm sat = t;
-        for (uint32_t drop = argc - arity; drop; --drop) sat = first(k, sat);
-        if (d->kind == LD_REC && !k->version->evaluates_proof_major &&
-            lean_eliminates_proof(k, d, second(k, head))) {
-            const LeanDecl *made = lean_root_decl(k, second(k, sat));
-            return !made || made->kind != LD_CTOR;
+static bool arrested_neutral(LeanKernel *k, LeanTerm g, LeanTerm t) {
+    TcTermMemo visited = {0};
+    bool ans = false;
+    for (size_t step = 0; t && lean_tick(k); ++step) {
+        if (step >= 32u) {
+            if (tc_memo_get(&visited, t)) break;
+            if (!tc_memo_put(&visited, t, 1u)) {
+                lean_fail(k, LEAN_RESOURCE, "memory");
+                break;
+            }
         }
-        return arrested_neutral(k, g, second(k, sat), depth + 1);
+        LeanTerm wh = exposed(k, g, t);
+        if (wh && wh != t) t = wh;
+        uint32_t argc = 0;
+        LeanTerm head = lean_spine(k, t, &argc);
+        LeanTag op = tag(k, head);
+        if (op == L_VAR) { ans = variable(k, g, head); break; }
+        if (op == L_PROJ) { t = third(k, head); continue; }
+        if (op != L_CONST) break;
+        const LeanDecl *d = lean_find(k, first(k, head));
+        if (!d) break;
+        if (rigid_constant(k, d)) { ans = true; break; }
+        if (d->kind == LD_THM && step) {
+            if (!k->version->reveals_theorems) { ans = true; break; }
+            if (!d->value && !d->stored) break;
+            t = lean_theorem_body(k, t);
+            continue;
+        }
+        uint32_t arity = 0;
+        if (d->kind == LD_REC && d->singleton) {
+            ans = (wh || !step) && argc >= lean_eliminator_arity(d) && lean_recursor_computes(k, d);
+            break;
+        }
+        if (d->kind == LD_REC) {
+            const LeanDecl *fam = lean_find(k, d->family);
+            if (!fam || !(fam->features & LEAN_ETA))
+                arity = d->num_params + d->motives + d->minors + d->indices + 1u;
+        } else if (d->kind == LD_QUOT && (d->ordinal == 2 || d->ordinal == 3)) {
+            arity = d->ordinal == 2 ? 6u : 5u;
+        }
+        if (arity && argc >= arity) {
+            LeanTerm sat = t;
+            for (uint32_t drop = argc - arity; drop; --drop) sat = first(k, sat);
+            if (d->kind == LD_REC && !k->version->evaluates_proof_major &&
+                lean_eliminates_proof(k, d, second(k, head))) {
+                const LeanDecl *made = lean_root_decl(k, second(k, sat));
+                ans = !made || made->kind != LD_CTOR;
+                break;
+            }
+            t = second(k, sat);
+            continue;
+        }
+        break;
     }
-    return false;
+    free(visited.slots);
+    return ans;
 }
 
 /* Official Lean computes a stock operation by its name, also where the
  * document gives it no definition. A term that waits for one has no
  * verdict here: there it goes on. */
-static bool waits_for_stock(LeanKernel *k, LeanTerm g, LeanTerm t, unsigned depth) {
-    if (!t || depth > 32 || !lean_tick(k)) return true;
-    LeanTerm value = exposed(k, g, t);
-    if (value) t = value;
-    uint32_t n, arity;
-    LeanTerm head = lean_spine(k, t, &n);
-    if (tag(k, head) == L_PROJ) return waits_for_stock(k, g, third(k, head), depth + 1);
-    const LeanDecl *d = tag(k, head) == L_CONST ? lean_find(k, first(k, head)) : NULL;
-    if (!d) return false;
-    if (d->kind == LD_OPAQUE || d->kind == LD_AXIOM) return stock_literal_builtin(k, d);
-    if (d->arithmetic)
-        return (n && waits_for_stock(k, g, second(k, t), depth + 1)) ||
-               (n == 2 && waits_for_stock(k, g, second(k, first(k, t)), depth + 1));
-    if (d->kind == LD_REC) arity = d->num_params + d->motives + d->minors + d->indices + 1;
-    else if (d->kind == LD_QUOT && d->ordinal > 1) arity = d->ordinal == 2 ? 6 : 5;
-    else return false;
-    return n >= arity && waits_for_stock(k, g, lean_arg(k, t, n - arity), depth + 1);
+static bool waits_for_stock(LeanKernel *k, LeanTerm g, LeanTerm t) {
+    if (!t) return true;
+    LeanTerm local[32], *todo = local;
+    size_t sp = 0, cap = 32, steps = 0;
+    TcTermMemo visited = {0};
+    bool waits = false;
+    todo[sp++] = t;
+    while (sp) {
+        LeanTerm cur = todo[--sp];
+        if (!cur || !lean_tick(k)) { waits = true; break; }
+        if (steps >= 32u) {
+            if (tc_memo_get(&visited, cur)) continue;
+            if (!tc_memo_put(&visited, cur, 1u)) {
+                lean_fail(k, LEAN_RESOURCE, "memory");
+                waits = true;
+                break;
+            }
+        }
+        ++steps;
+        LeanTerm value = exposed(k, g, cur);
+        if (value) cur = value;
+        uint32_t n, arity;
+        LeanTerm head = lean_spine(k, cur, &n);
+        LeanTerm next[2] = {0, 0};
+        unsigned push = 0;
+        if (tag(k, head) == L_PROJ) {
+            next[push++] = third(k, head);
+        } else {
+            const LeanDecl *d = tag(k, head) == L_CONST ? lean_find(k, first(k, head)) : NULL;
+            if (!d) continue;
+            if (d->kind == LD_OPAQUE || d->kind == LD_AXIOM) {
+                if (stock_literal_builtin(k, d)) { waits = true; break; }
+                continue;
+            }
+            if (d->arithmetic) {
+                if (n == 2) next[push++] = second(k, first(k, cur));
+                if (n) next[push++] = second(k, cur);
+            } else {
+                if (d->kind == LD_REC) arity = d->num_params + d->motives + d->minors + d->indices + 1;
+                else if (d->kind == LD_QUOT && d->ordinal > 1) arity = d->ordinal == 2 ? 6 : 5;
+                else continue;
+                if (n >= arity) next[push++] = lean_arg(k, cur, n - arity);
+            }
+        }
+        if (push) {
+            if (sp + push > cap) {
+                size_t ncap = cap * 2u;
+                if (ncap < sp + push) ncap = sp + push;
+                if (ncap > SIZE_MAX / sizeof(*todo)) {
+                    lean_fail(k, LEAN_RESOURCE, "memory");
+                    waits = true;
+                    break;
+                }
+                LeanTerm *nt = todo == local
+                    ? malloc(ncap * sizeof(*todo))
+                    : realloc(todo, ncap * sizeof(*todo));
+                if (!nt) {
+                    lean_fail(k, LEAN_RESOURCE, "memory");
+                    waits = true;
+                    break;
+                }
+                if (todo == local) memcpy(nt, local, sp * sizeof(*todo));
+                todo = nt;
+                cap = ncap;
+            }
+            for (unsigned i = 0; i < push; ++i) todo[sp++] = next[i];
+        }
+    }
+    free(visited.slots);
+    if (todo != local) free(todo);
+    return waits;
 }
 
 /* The head of a term that no computation can change. */
 static LeanTerm neutral_head(LeanKernel *k, LeanTerm g, LeanTerm t) {
-    if (!arrested_neutral(k, g, t, 0)) return 0;
+    if (!arrested_neutral(k, g, t)) return 0;
     LeanTerm value = exposed(k, g, t);
     uint32_t n;
     return lean_spine(k, value ? value : t, &n);
@@ -295,8 +368,25 @@ static bool data_without_eta(LeanKernel *k, LeanTerm g, LeanTerm type) {
  * in this context. Never start a new conversion to decide a refusal.
  * Terms share their parts, so follow each entry once: leave a pair of
  * equal terms in its place, which has nothing to say. */
+static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y);
+
+typedef struct {
+    LeanKernel *k;
+    LeanTerm g, x, y;
+    const char *out;
+} MismatchHop;
+
+static void mismatch_hop_run(void *ctx) {
+    MismatchHop *h = (MismatchHop *)ctx;
+    h->out = mismatch(h->k, h->g, h->x, h->y);
+}
+
 static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
     if (!x || !y || x == y || !lean_tick(k)) return NULL;
+    if (lean_stack_low(k)) {
+        MismatchHop hop = {k, g, x, y, NULL};
+        return lean_stack_hop(k, mismatch_hop_run, &hop) ? hop.out : NULL;
+    }
     LeanTerm at = g, rest = 0;
     bool closed = g != k->nil && lean_is_closed(k, x) && lean_is_closed(k, y);
     /* The question may have been asked from the other side. */
@@ -338,7 +428,7 @@ static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
     }
     if (lean_power_nonzero(k, a, b) || lean_power_nonzero(k, b, a))
         return conflict(k, rest, "conversion: positive natural power cannot equal zero");
-    if (waits_for_stock(k, g, a, 0) || waits_for_stock(k, g, b, 0)) return NULL;
+    if (waits_for_stock(k, g, a) || waits_for_stock(k, g, b)) return NULL;
     if ((l == L_NAT) != (r == L_NAT)) {
         LeanTerm literal = l == L_NAT ? a : b, other = literal == a ? b : a;
         const LeanDecl *c = lean_root_decl(k, other);
@@ -503,12 +593,12 @@ static const char *mismatch(LeanKernel *k, LeanTerm g, LeanTerm x, LeanTerm y) {
         (variable(k, g, b) && d && d->kind == LD_CTOR))
         return conflict(k, rest, "conversion: local variable does not reduce to constructor");
     if ((((r == L_NAT && lean_naturals_installed(k)) || non_eta_data_ctor(k, e, n)) &&
-         arrested_neutral(k, g, a, 0)) ||
+         arrested_neutral(k, g, a)) ||
         (((l == L_NAT && lean_naturals_installed(k)) || non_eta_data_ctor(k, d, m)) &&
-         arrested_neutral(k, g, b, 0)))
+         arrested_neutral(k, g, b)))
         return conflict(k, rest, "conversion: neutral elimination does not reduce to constructor");
-    if ((quotient_element(k, a) && arrested_neutral(k, g, b, 0)) ||
-        (quotient_element(k, b) && arrested_neutral(k, g, a, 0)))
+    if ((quotient_element(k, a) && arrested_neutral(k, g, b)) ||
+        (quotient_element(k, b) && arrested_neutral(k, g, a)))
         return conflict(k, rest, "conversion: neutral term does not reduce to an element of a quotient");
     LeanTerm p = neutral_head(k, g, a), q = neutral_head(k, g, b);
     if (p && q && (tag(k, p) != tag(k, q) || first(k, p) != first(k, q)))
@@ -534,10 +624,27 @@ static bool foreign_literal_type(LeanKernel *k, LeanTag literal, const LeanDecl 
     return ctor && !ctor->fields;
 }
 
+static const char *requirement(LeanKernel *k, LeanTerm g, LeanTerm term, LeanTerm expected);
+
+typedef struct {
+    LeanKernel *k;
+    LeanTerm g, term, expected;
+    const char *out;
+} RequirementHop;
+
+static void requirement_hop_run(void *ctx) {
+    RequirementHop *h = (RequirementHop *)ctx;
+    h->out = requirement(h->k, h->g, h->term, h->expected);
+}
+
 /* With no expected type, a declaration's type must inhabit a sort.
  * With an expected type, the inferred type must convert to it. */
 static const char *requirement(LeanKernel *k, LeanTerm g, LeanTerm term, LeanTerm expected) {
     if (!term || !lean_tick(k)) return NULL;
+    if (lean_stack_low(k)) {
+        RequirementHop hop = {k, g, term, expected, NULL};
+        return lean_stack_hop(k, requirement_hop_run, &hop) ? hop.out : NULL;
+    }
     LeanTerm type = inferred(k, g, term);
     if (type) {
         if (expected) return mismatch(k, g, type, expected);

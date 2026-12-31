@@ -22,6 +22,7 @@ enum { BUCKETS = 2048 };
 static Allocation *allocations[BUCKETS];
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static atomic_size_t tracked;
+_Atomic size_t cetta_native_limited_owners;
 static _Thread_local CettaNativeMemory *selected_owner;
 static _Thread_local bool selected;
 CettaNativeMemory *eval_native_memory_owner(void) __attribute__((weak));
@@ -37,13 +38,19 @@ CettaNativeMemory *cetta_native_memory_new(uint64_t limit) {
     atomic_init(&owner->failed, false);
     atomic_init(&owner->abandoned, false);
     owner->limit = limit;
+    if (limit != UINT64_MAX)
+        atomic_fetch_add_explicit(&cetta_native_limited_owners, 1u, memory_order_relaxed);
     return owner;
 }
 void cetta_native_memory_retain(CettaNativeMemory *owner) {
     if (owner) atomic_fetch_add_explicit(&owner->references, 1u, memory_order_relaxed);
 }
 void cetta_native_memory_release(CettaNativeMemory *owner) {
-    if (owner && atomic_fetch_sub_explicit(&owner->references, 1u, memory_order_acq_rel) == 1u) free(owner);
+    if (owner && atomic_fetch_sub_explicit(&owner->references, 1u, memory_order_acq_rel) == 1u) {
+        if (owner->limit != UINT64_MAX)
+            atomic_fetch_sub_explicit(&cetta_native_limited_owners, 1u, memory_order_relaxed);
+        free(owner);
+    }
 }
 void cetta_native_memory_enter(CettaNativeMemoryScope *scope, CettaNativeMemory *owner) {
     *scope = (CettaNativeMemoryScope){selected_owner, selected};
@@ -99,10 +106,17 @@ static size_t bucket(const void *pointer) {
     uintptr_t word = (uintptr_t)pointer;
     return ((word >> 4u) ^ (word >> 17u)) & (BUCKETS - 1u);
 }
-static Allocation **find(void *pointer) {
+static Allocation **find(const void *pointer) {
     Allocation **at = &allocations[bucket(pointer)];
     while (*at && (*at)->pointer != pointer) at = &(*at)->next;
     return at;
+}
+bool cetta_native_memory_charged(const void *block) {
+    if (!block || !atomic_load_explicit(&tracked, memory_order_acquire)) return false;
+    pthread_mutex_lock(&lock);
+    bool charged = *find(block) != NULL;
+    pthread_mutex_unlock(&lock);
+    return charged;
 }
 static void insert(Allocation *record) {
     size_t at = bucket(record->pointer);

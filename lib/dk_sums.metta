@@ -264,3 +264,71 @@
      ((() ())
       ((cons $x $more)
        (let* (($y (dk-session:local "@" $n)) ($rest (dk-sums:numbered $more (+ $n 1)))) (cons ($x $y) $rest))))))
+
+; ---- Priorities for overlapping equations in a comparison of sums.
+;
+; Enumerating every intermediate sum can be much more expensive than
+; trying a different choice at a constant. An Arrow in the input only
+; suggests a question. For each repeated left side, ask the program
+; which results of fires it actually derives in the current theory.
+; Only a result already named in the term table can be used below.
+(= (dk-sums:rule-inputs)
+   (collapse (let $arrow (match &checker:entries (Entry $n "Arrow") $n)
+     (match &checker:entries (Entry $_k (app "@tuple" $arrow $x $_y)) $x))))
+(= (dk-sums:alternatives $s $x)
+   (let $_one (checker:count)
+     (case (tcalc:command $s (ask hint (fires (of t $x)) (budget 100000)))
+       ((((cons asked (cons answered (cons $_cells (cons $_first $others)))))
+         (collapse (let ((of t $y)) (superpose $others) (given (fires (of t $x) (of t $y))))))
+        ($_ ())))))
+
+(= (dk-sums:alternatives-at $s $items $seen $groups $left)
+   (if (< $left 100000) (Try $groups $left)
+       (case $items
+         ((() (Try $groups $left))
+          ((cons $x $more)
+           (if (or (dk:member $x $seen) (not (dk:member $x $more)))
+               (dk-sums:alternatives-at $s $more $seen $groups $left)
+               (let* (($opts (dk-sums:alternatives $s $x)) ($added (if (== $opts ()) $groups (cons $opts $groups))))
+                 (dk-sums:alternatives-at $s $more (cons $x $seen) $added (- $left 100000)))))))))
+
+; The premises are closed consequences of this very session. Putting
+; them first in a local context changes which reduction is tried first.
+; Expose a selected head there, then ask for the original equality.
+; No premise is added to the library. Only a proof can end this search.
+(= (dk-sums:compare-at $s $q $picked $left)
+   (case $picked
+     ((() (More $left))
+      ((cons (given (fires $x $_)) $_rest)
+       (let* (($ctx (cons context $picked))
+              ($_one (checker:count))
+              ($_head (tcalc:command $s (ask hint (sequent $ctx (head $x)) (budget 100000))))
+              ($_two (checker:count)))
+         (case (tcalc:command $s (ask hint (sequent $ctx $q) (budget 500000)))
+           ((((asked answered (terms hint $_next))) Found)
+            ($_ (More (- $left 600000))))))))))
+
+; Try at most one preference per left side. Spend the same allowance
+; across the branches, including the ones that lead nowhere.
+(= (dk-sums:try-groups $s $q $groups $picked $left)
+   (if (< $left 600000) (More 0)
+       (case $groups
+         ((() (dk-sums:compare-at $s $q $picked $left))
+          ((cons $opts $more)
+           (case (dk-sums:try-groups $s $q $more $picked $left)
+             ((Found Found)
+              ((More $rest) (dk-sums:try-each $s $q $opts $more $picked $rest)))))))))
+(= (dk-sums:try-each $s $q $opts $more $picked $left)
+   (if (< $left 600000) (More 0)
+       (case $opts
+         ((() (More $left))
+          ((cons $choice $later)
+           (case (dk-sums:try-groups $s $q $more (cons $choice $picked) $left)
+             ((Found Found)
+              ((More $rest) (dk-sums:try-each $s $q $later $more $picked $rest)))))))))
+
+(= (dk-sums:other-choices $s $q)
+   (let $cap (min (get-state &checker:budget) (get-state &checker:second-budget))
+     (if (< $cap 700000) false
+         (let (Try $gs $budget) (dk-sums:alternatives-at $s (dk-sums:rule-inputs) () () $cap)
+           (== (dk-sums:try-groups $s $q $gs () $budget) Found)))))

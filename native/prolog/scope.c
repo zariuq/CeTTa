@@ -736,7 +736,8 @@ typedef struct PlCounter {
     Tag tag; /* of the key */
     SymbolId name;
     int64_t number;
-    Atom value; /* an atom, or a number of one machine word */
+    Atom value;   /* an atom, a float or an integer of one machine word */
+    char *digits; /* of another integer, which then is the value */
 } Flag;
 bool pl_flag(Pl *p, const PlCall *call) {
     Scan *s = p->run.scan;
@@ -756,6 +757,7 @@ bool pl_flag(Pl *p, const PlCall *call) {
         entry = entry->next;
     /* What the query has of the value remains when the flag changes. */
     Atom *old = !entry                            ? pl_integer_atom(p, 0)
+                : entry->digits                    ? atom_bigint(&s->terms, entry->digits)
                 : entry->value.kind == ATOM_SYMBOL ? atom_symbol_canonical(atom_symbol_current_id(&entry->value))
                 : pl_is_int64(&entry->value)       ? pl_integer_atom(p, entry->value.ground.ival)
                                                    : atom_float(&s->terms, entry->value.ground.fval);
@@ -764,14 +766,20 @@ bool pl_flag(Pl *p, const PlCall *call) {
     if (!meet(p, call->args[1], old))
         return false;
     Atom *value = pl_value(p, call->args[2]);
+    char *digits = NULL;
     if (value->kind != ATOM_SYMBOL) {
         value = pl_evaluated(p, value);
         if (!value)
             return false;
-        if (pl_is_bigint(value))
-            return pl_unrepresentable(p, "int64_t", value);
         if (value->ground.gkind == GV_RATIONAL)
             return pl_atom_type(p, "flag_value", value);
+        if (pl_is_bigint(value)) {
+            Name text = pl_exact_text(p, value, &p->scratch);
+            size_t n = strlen(text) + 1;
+            if (!(digits = malloc(n)))
+                pl_exhausted();
+            memcpy(digits, text, n);
+        }
     }
     if (!entry) {
         entry = pl_alloc(&p->db, sizeof(*entry));
@@ -779,8 +787,15 @@ bool pl_flag(Pl *p, const PlCall *call) {
         entry->next = p->flags;
         p->flags = entry;
     }
-    entry->value = *value;
+    free(entry->digits);
+    entry->digits = digits;
+    if (!digits)
+        entry->value = *value;
     return true;
+}
+void pl_free_counters(Pl *p) {
+    for (Flag *f = p->flags; f; f = f->next)
+        free(f->digits);
 }
 /* '$current_flag'(-Key): each key once, with variables as its arguments. */
 bool pl_flag_keys(Pl *p, const PlCall *call) {

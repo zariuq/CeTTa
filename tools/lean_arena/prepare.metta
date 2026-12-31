@@ -1,5 +1,5 @@
 ; Print an Arena patch for C support and the native CeTTa checker.
-; Add --with-transform before ARENA for a second entry from the same revision.
+; Add --with-derived before ARENA for a second entry from the same revision.
 ;
 ;   cetta --no-results --lang petta tools/lean_arena/prepare.metta ARENA --local SUBDIR
 ;   cetta --no-results --lang petta tools/lean_arena/prepare.metta ARENA --ref BRANCH --rev COMMIT
@@ -10,7 +10,7 @@
 !(import! &self system)
 
 (= (die $code $msg) (let $_ (system:write stderr (str:concat $msg "\n")) (system:exit $code)))
-(= (usage) (die 3 "usage: prepare.metta [--with-transform] ARENA (--local SUBDIR | --ref BRANCH --rev COMMIT)"))
+(= (usage) (die 3 "usage: prepare.metta [--with-derived] ARENA (--local SUBDIR | --ref BRANCH --rev COMMIT)"))
 (= (text $ps) (str:join "" (map-atom $ps $p (if (== (get-type $p) Number) (str:number->string $p) (str:concat $p "")))))
 (= (join $dir $rel) (if (str:ends-with $dir "/") (str:concat $dir $rel) (text ($dir "/" $rel))))
 (= (read-file $p)
@@ -99,16 +99,16 @@
      (diff-new "checkers/cetta.yaml" $yaml)))
 
 ; $tree is what the link to the definition shows: the same revision, or the branch.
-(= (transform-patch $arena $source $tree)
-   (let* (($file "checkers/cetta-transform.yaml")
-          ($_ (if (fs:exists (join $arena $file)) (die 1 "CeTTa Transform entry already exists") true))
+(= (derived-patch $arena $source $tree)
+   (let* (($file "checkers/cetta-derived.yaml")
+          ($_ (if (fs:exists (join $arena $file)) (die 1 "the entry cetta-derived already exists") true))
           ($yaml (text ("language: c\n"
                         "description: |\n"
-                        "  This checker runs Lean's typing and computation rules as a program\n"
-                        "  in the Transform calculus. CeTTa compiles the program from a\n"
-                        "  [language definition](https://github.com/zariuq/CeTTa/tree/" $tree "/langdef/lean).\n"
-                        "  A MeTTa driver reads the export and submits each declaration to the\n"
-                        "  compiled rules. The native Lean kernel is never called.\n"
+                        "  This checker is derived from a\n"
+                        "  [definition of Lean's typing and computation rules](https://github.com/zariuq/CeTTa/tree/" $tree "/langdef/lean).\n"
+                        "  CeTTa compiles the definition into a program of its Transform calculus.\n"
+                        "  A MeTTa driver reads the export and submits each declaration to that\n"
+                        "  program. The native Lean kernel is never called.\n"
                         "\n"
                         "  [Change one inference](https://github.com/zariuq/CeTTa/blob/" $tree "/docs/proofs/definition/README.md)\n"
                         "  to see how it affects two proofs. This entry uses the same open axiom\n"
@@ -121,13 +121,13 @@
                         "  CeTTa is written by AI agents (Claude, Gemini, Codex and Kimi) under\n"
                         "  human guidance.\n"
                         $source
-                        "build: make -j4 BUILD=core ENABLE_LIB_PROLOG=0 ENABLE_HTTP=0 cetta runtime/checkers/lean.tcalc\n"
+                        "build: make -j4 BUILD=core ENABLE_LIB_PROLOG=0 ENABLE_HTTP=0 cetta runtime/checkers/lean.inferences.tcalc\n"
                         "run: |\n"
                         "  rc=0\n"
-                        "  result=$(./cetta --no-results --lang petta tools/check_lean_export.metta --reader json --compact-input --policy open runtime/checkers/lean.tcalc \"$IN\") || rc=$?\n"
+                        "  result=$(./cetta --no-results --lang petta tools/check_lean_export.metta --reader json --compact-input --policy open runtime/checkers/lean.inferences.tcalc \"$IN\") || rc=$?\n"
                         "  printf '%s\\n' \"$result\"\n"
                         "  case \"$rc:$result\" in\n"
-                        "    '0:(Checked (Stated '*|'1:(Checked (Refused '*|'2:(Checked (Undecided '*|'2:(Checked (Declined '*) exit \"$rc\" ;;\n"
+                        "    '0:(Checked (Stated '*|'1:(Checked (Invalid '*|'2:(Checked (Undecided '*|'2:(Checked (Declined '*) exit \"$rc\" ;;\n"
                         "    *) exit 3 ;;\n"
                         "  esac\n"
                         "declines:\n"
@@ -150,10 +150,10 @@
                     (if (or (!= $ref none) (not (valid-local $local))) (usage) (text ("dir: " (q $local) "\n")))
                     (if (or (== $ref none) (not (valid-rev $rev))) (usage)
                         (text ("url: https://github.com/zariuq/CeTTa.git\nref: " (q $ref) "\nrev: \"" $rev "\"\n")))))
-          ($extra (if $both (transform-patch $arena $src (if (== $rev none) "lean-arena" $rev)) ""))
+          ($extra (if $both (derived-patch $arena $src (if (== $rev none) "lean-arena" $rev)) ""))
           ($_out (system:write stdout (text ((language-patch $arena) (checker-patch $arena $src) $extra)))))
      (system:exit 0)))
 
 !(case (map-atom (system:args) $x (text ($x)))
-   (((cons "--with-transform" $more) (entries $more true))
+   (((cons "--with-derived" $more) (entries $more true))
     ($args (entries $args false))))

@@ -12,7 +12,7 @@
              (curried (collapse (get-type-space $space ((f 1) 2))))
              (applied (collapse (get-type-space $space (g 1))))
              (refused (collapse (get-type-space $space (g "s")))
-                      (collapse (metta (g "s") %Undefined% $space))))))
+                      (collapse (evalc (g "s") $space))))))
 
 (= (act-test:declared $path)
   (let* (($source (new-space))

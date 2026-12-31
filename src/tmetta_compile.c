@@ -71,6 +71,40 @@ void tm_equation_range(const TmProgram *program, SymbolId head, size_t *begin, s
     *end = equation_bound(program, head, true);
 }
 
+static size_t ordinal_bound(const TmProgram *program, size_t lo, size_t hi, size_t ordinal) {
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (program->by_head[mid].ordinal < ordinal) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+bool tm_equation_insertion(const void *previous, const void *current,
+                            size_t *begin, size_t *end) {
+    const TmProgram *before = previous, *after = current;
+    /* Each text is immutable and pinned. Equal prefixes certify both
+     * the imported texts and the old local chunks, even when the
+     * same equation was published twice. A rebuild takes the full path. */
+    if (before->own != after->own || before->text_count > after->text_count ||
+        before->signature != after->signature || before->relay != after->relay ||
+        !space_theory_token_cacheable(before->token) ||
+        before->token.space != after->token.space ||
+        before->token.instance_id != after->token.instance_id ||
+        before->token.base_dependency_epoch != after->token.base_dependency_epoch ||
+        before->token.declaration_revision != after->token.declaration_revision ||
+        memcmp(before->texts, after->texts, before->text_count * sizeof *before->texts))
+        return false;
+    /* link_texts orders local equations before imports. The extra rows
+     * therefore form a single interval within each head, which may have
+     * unchanged rows on BOTH sides. */
+    size_t linked = 0;
+    for (uint32_t i = 0; i < before->own; ++i) linked += before->texts[i]->len;
+    *begin = ordinal_bound(after, *begin, *end, before->len - linked);
+    *end = ordinal_bound(after, *begin, *end, after->len - linked);
+    return true;
+}
+
 typedef struct { CettaVarMap names; bool binder; } TmInventory;
 
 static Atom *inventory_variable(Arena *arena, Atom *variable, void *context) {
@@ -258,26 +292,141 @@ static bool relay_free_in(const TmCode *root, VarId name) {
     return found;
 }
 
-static BindingsFrameSchema *equation_schema(Atom *source, TmCode *body, bool relay) {
+/* The walk of relay_free_in for many names at once. */
+typedef struct {
+    const TmCode *code;
+    enum { RELAY_READ, RELAY_ENTER, RELAY_LEAVE } what;
+} RelayFreeStep;
+
+typedef struct {
+    BindingsFrameSchema *schema; /* the names, by their slots */
+    uint32_t *around;            /* the binders of each around this place, or
+                                    UINT32_MAX for one that is not asked for */
+    uint32_t open;               /* the names that none binds here */
+    RelayFreeStep *steps;
+    size_t len, cap;
+} RelayFreeWalk;
+
+static bool relay_free_push(RelayFreeWalk *walk, const TmCode *code, int what) {
+    if (walk->len == walk->cap) {
+        size_t cap = walk->cap ? walk->cap * 2 : 64;
+        RelayFreeStep *grown = cap > walk->cap && cap <= SIZE_MAX / sizeof *grown
+            ? realloc(walk->steps, cap * sizeof *grown) : NULL;
+        if (!grown) return false;
+        walk->steps = grown;
+        walk->cap = cap;
+    }
+    walk->steps[walk->len++] = (RelayFreeStep){.code = code, .what = what};
+    return true;
+}
+
+/* A part that is read with the names that BINDER binds. */
+static bool relay_free_push_scope(RelayFreeWalk *walk, const TmCode *binder, const TmCode *part) {
+    return relay_free_push(walk, binder, RELAY_LEAVE) && relay_free_push(walk, part, RELAY_READ) &&
+           relay_free_push(walk, binder, RELAY_ENTER);
+}
+
+/* Whether NAME is asked for and nothing binds it here. */
+static bool relay_free_here(const RelayFreeWalk *walk, VarId name) {
+    uint32_t slot;
+    return bindings_frame_schema_find_slot(walk->schema, name, &slot) && walk->around[slot] == 0u;
+}
+
+/* Whether one of the names that WALK asks for is free in ROOT, as relay_free_in
+ * says it for one: 1 or 0, or -1 without memory, or after MOST steps, since code
+ * that stands in many places is read in each of them. */
+static int relay_any_free_in(RelayFreeWalk *walk, const TmCode *root, size_t most) {
+    if (!walk->open) return 0;
+    if (!relay_free_push(walk, root, RELAY_READ)) return -1;
+    for (size_t steps = 0; walk->len; ++steps) {
+        const RelayFreeStep step = walk->steps[--walk->len];
+        const TmCode *code = step.code;
+        if (!code) continue;
+        if (step.what != RELAY_READ) {
+            for (uint32_t i = 0; i < bindings_frame_schema_len(code->schema); ++i) {
+                uint32_t slot;
+                if (!bindings_frame_schema_find_slot(walk->schema, code->bound_names[i], &slot) ||
+                    walk->around[slot] == UINT32_MAX) continue;
+                if (step.what == RELAY_ENTER) walk->open -= walk->around[slot]++ == 0u;
+                else walk->open += --walk->around[slot] == 0u;
+            }
+            continue;
+        }
+        if (steps > most) return -1;
+        const Atom *source = code->source;
+        if (!atom_has_vars(source)) continue;
+        if (source->kind == ATOM_VAR) {
+            if (relay_free_here(walk, source->var_id)) return 1;
+            continue;
+        }
+        if (!code->head) continue;
+        if (code->op == TM_LET_STAR) {
+            if (!relay_free_push(walk, code->clause_count ? code->clauses[0] : code->children[1],
+                                 RELAY_READ)) return -1;
+            continue;
+        }
+        if (code->op == TM_CASE) {
+            for (uint32_t i = code->clause_count; i; --i)
+                if (!relay_free_push_scope(walk, code->clauses[i - 1], code->clauses[i - 1]->children[2]))
+                    return -1;
+            if (!relay_free_push(walk, code->children[0], RELAY_READ)) return -1;
+            continue;
+        }
+        if (code->contextual) {
+            if (walk->open) return 1;
+            continue;
+        }
+        if (!code->home && code->binding && (code->op == TM_NEW || code->op == TM_DELAY))
+            for (uint32_t i = 0; i < bindings_frame_schema_len(code->schema); ++i)
+                if (relay_free_here(walk, code->bound_names[i])) return 1;
+        for (uint32_t i = code->arity; i >= 1; --i) {
+            if (i == code->binding || (code->op == TM_FOLDL && i == 4)) continue;
+            if (!(i == code->arity && code->binding
+                      ? relay_free_push_scope(walk, code, code->children[i - 1])
+                      : relay_free_push(walk, code->children[i - 1], RELAY_READ))) return -1;
+        }
+        if (!relay_free_push(walk, code->head, RELAY_READ)) return -1;
+    }
+    return 0;
+}
+
+/* Whether a variable of WHOLE that PATTERN does not have is free in BODY, code
+ * of CODES nodes. */
+static bool relay_more_than_pattern(BindingsFrameSchema *whole, BindingsFrameSchema *pattern,
+                                    const TmCode *body, size_t codes) {
+    const VarId *ids = bindings_frame_schema_source_ids(whole);
+    uint32_t count = bindings_frame_schema_len(whole);
+    RelayFreeWalk walk = {.schema = whole, .around = malloc((count ? count : 1) * sizeof *walk.around)};
+    int any = -1;
+    if (walk.around) {
+        for (uint32_t i = 0; i < count; ++i) {
+            uint32_t slot;
+            walk.around[i] = bindings_frame_schema_find_slot(pattern, ids[i], &slot) ? UINT32_MAX : 0u;
+            walk.open += walk.around[i] == 0u;
+        }
+        any = relay_any_free_in(&walk, body, codes < SIZE_MAX / 16 ? 16 * codes + 64 : codes);
+    }
+    for (uint32_t i = 0; any < 0 && i < count; ++i) {
+        uint32_t slot;
+        if (!bindings_frame_schema_find_slot(pattern, ids[i], &slot) && relay_free_in(body, ids[i]))
+            any = 1;
+    }
+    free(walk.around);
+    free(walk.steps);
+    return any > 0;
+}
+
+static BindingsFrameSchema *equation_schema(Atom *source, TmCode *body, bool relay, size_t codes) {
     BindingsFrameSchema *whole = tm_schema(source);
     if (!whole || !relay || !body->lexical) return whole;
     BindingsFrameSchema *pattern = tm_schema(source->expr.elems[1]);
     if (!pattern) { bindings_frame_schema_release(whole); return NULL; }
-    const VarId *ids = bindings_frame_schema_source_ids(whole);
-    uint32_t count = bindings_frame_schema_len(whole);
-    for (uint32_t i = 0; i < count; ++i) {
-        uint32_t slot;
-        if (!bindings_frame_schema_find_slot(pattern, ids[i], &slot) &&
-            relay_free_in(body, ids[i])) {
-            bindings_frame_schema_release(pattern);
-            return whole;
-        }
-    }
-    bindings_frame_schema_release(whole);
-    return pattern;
+    bool more = relay_more_than_pattern(whole, pattern, body, codes);
+    bindings_frame_schema_release(more ? pattern : whole);
+    return more ? whole : pattern;
 }
 
-/* A value crossing a contract can contain an unentered let or case.
+/* A value reaching a type check can contain an unentered let or case.
  * The variables a caller can supply are the free ones under the same
  * binding rules used to construct equation frames. */
 bool tm_lexical_inputs(Atom *term, VarId *variables, uint32_t *count) {
@@ -1145,20 +1294,23 @@ static bool resolve_strategy(TmProgram *program, TmStrategy *strategy, TmFields 
     return found || strategy_error(program, strategy, "UnknownConstructor");
 }
 
-static bool read_equation(TmText *text, Atom *source) {
+static bool read_equation(TmText *text, Atom *source, uint64_t publication) {
     Atom *left = source->expr.elems[1];
     TmCode *body = tm_compile(text, source->expr.elems[2]);
-    BindingsFrameSchema *schema = body ? equation_schema(source, body, text->relay) : NULL;
+    BindingsFrameSchema *schema = body ? equation_schema(source, body, text->relay, text->code_count) : NULL;
     if (!schema) return false;
     if (text->relay && !tm_mark_collections(text, body, left, source->expr.elems[2])) return false;
     TmEquation *rule = &text->equations[text->len++];
-    *rule = (TmEquation){.head = tm_equation_head(left), .left = left, .body = body,
+    *rule = (TmEquation){.head = tm_equation_head(left), .publication = publication,
+                         .left = left, .body = body,
                          .schema = schema, .home = text->home,
                          .names_head = names_head(left),
                          .scalar_pattern = scalar_pattern(left),
                          .local = text->relay && tm_local_pattern(left) &&
                              abt_scope_check(&text->signature->binders, 0, left)};
-    if (!text->relay || !rule->scalar_pattern || left->expr.len < 2 ||
+    /* A bijection is a property of the equation. The caller separately
+     * decides whether the current demand supplies values for its slots. */
+    if (!rule->scalar_pattern || left->expr.len < 2 ||
         left->expr.len - 1 != bindings_frame_schema_len(schema)) return true;
     size_t bytes = (left->expr.len - 1) * sizeof(uint32_t);
     uint32_t *slots = arena_alloc(&text->arena, bytes);
@@ -1237,6 +1389,8 @@ static TmText *open_text(Space *space, CettaIndex first, CettaIndex end,
         Atom *owned = atom_deep_copy(&text->arena, declares ? atom : rule.equation);
         ok = owned && (declares ? declare(text, owned) :
                                   add_statement(&text->arena, &text->rules, owned));
+        if (ok && relay && !declares)
+            text->rules.last->publication = space_occurrence_number_at64(space, at.logical_index);
     }
     if (ok && space_read_token_prefix_intact(at.read)) return text;
     release_text(text);
@@ -1290,7 +1444,7 @@ static bool read_text(TmText *text, TmSignature *signature) {
         Atom *source = text->relay ?
             relay_scope(&signature->binders, a, it->atom, &text->error) : it->atom;
         if (!source && text->error) break;
-        if (!source || !read_equation(text, source)) return false;
+        if (!source || !read_equation(text, source, it->publication)) return false;
     }
     /* Sealed equation tables do not compile more query syntax. */
     release_code_index(text);

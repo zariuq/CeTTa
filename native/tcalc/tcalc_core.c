@@ -1857,6 +1857,7 @@ typedef struct {
     uint32_t unknowns;    /* the unknowns its atoms mention: 0 .. unknowns-1       */
     TcTerm *loose; size_t looses, loose_cap;   /* its atoms with unknowns, canonical */
     TcTerm *shape; size_t shape_cap;           /* their shapes                       */
+    uint32_t *copy; size_t copy_cap;           /* the copies before each of them     */
 } View;
 
 /* An occurrence of an atom: the atom's term and which of its copies, packed as
@@ -2414,7 +2415,17 @@ static bool spend(Explorer *x) { return !x->solver.incomplete && run_spend(&x->b
 
 /* Room for `count` atoms with unknowns in a view. */
 static bool view_room(View *v, size_t count) {
-    return reserve(&v->loose, &v->loose_cap, count) && reserve(&v->shape, &v->shape_cap, count);
+    return reserve(&v->loose, &v->loose_cap, count) && reserve(&v->shape, &v->shape_cap, count) &&
+        reserve(&v->copy, &v->copy_cap, count);
+}
+
+/* Counts the copies before each atom with unknowns, for the atoms as they stand
+ * now. Equal atoms stand together, so a count is one more than the count of the
+ * atom before. These are the numbers that counting back from each atom gives
+ * (Lean: Polling.Fused.Ranks.indexed), for one comparison an atom. */
+static void count_copies(View *v) {
+    for (size_t i = 0; i < v->looses; i++)
+        v->copy[i] = i && v->loose[i] == v->loose[i - 1] ? v->copy[i - 1] + 1 : 0;
 }
 
 /* The view of state q: its map, and its atoms with unknowns copied out. */
@@ -2427,6 +2438,7 @@ static bool view_state(Explorer *x, uint32_t q) {
         v->shape[i] = x->states.shape[(size_t)s.loose + i];
     }
     v->looses = s.looses;
+    count_copies(v);
     v->atoms = s.atoms;
     v->state = q;
     v->sum = s.sum;
@@ -2500,11 +2512,7 @@ static bool before_by_shape(const TcTerms *t, TcTerm a, TcTerm sa, TcTerm b, TcT
 }
 
 /* The copies of the atom at position i that come before it. */
-static uint32_t loose_copy(const View *v, uint32_t i) {
-    uint32_t copy = 0;
-    while (copy < i && loose_at(v, i - copy - 1) == loose_at(v, i)) copy++;
-    return copy;
-}
+static inline uint32_t loose_copy(const View *v, uint32_t i) { return v->copy[i]; }
 
 /* The shape of an atom of the view: itself when it is fixed. */
 static TcTerm view_shape(const Explorer *x, TcTerm atom) {
@@ -3790,6 +3798,8 @@ static uint32_t full_successor(Explorer *x, const Occurrence *gone, size_t ngone
                      (uint32_t)x->view.looses, &x->listed, &x->listed_len, &x->listed_cap))
         return UINT32_MAX;
     size_t kept = 0;
+    /* The values that are kept go where listed atoms stood, so the copies are
+     * counted while the list is read, and never looked for in it again. */
     TcTerm last = 0;
     uint32_t copy = 0;
     for (size_t i = 0; i < x->listed_len; i++) {   /* listed atoms: copies adjacent */
@@ -5574,7 +5584,10 @@ static bool collect_members(Explorer *x) {
                             .filtered = sparse_subjects(x)};
     }
     while (scan.at < scan.end) {
-        if (!member_visit(x, &scan)) return false;
+        if (!member_visit(x, &scan)) {
+            x->scan.active = false;
+            return false;
+        }
         if (x->single_probe && scan.at < scan.end) {
             x->scan = scan;
             return true;
@@ -5771,6 +5784,7 @@ static bool view_copy(View *to, const View *from) {
     for (size_t i = 0; i < from->looses; i++) {
         to->loose[i] = from->loose[i];
         to->shape[i] = from->shape[i];
+        to->copy[i] = from->copy[i];
     }
     to->looses = from->looses;
     to->atoms = from->atoms;
@@ -5824,6 +5838,7 @@ static bool present_view(Explorer *x) {
             v->shape[j] = v->loose[j];
             v->shape[j - 1] = v->loose[j - 1];
         }
+    count_copies(v);
     return true;
 }
 
@@ -7238,7 +7253,8 @@ static void explorer_free(Explorer *x) {
     free(x->heads.bits);
     free(x->plans); free(x->flat_words); free(x->key);
     free(x->batch_cursor); free(x->batch_output); free(x->batch_atom); free(x->batch_occurrence);
-    free(x->view.loose); free(x->view.shape); free(x->present.loose); free(x->present.shape);
+    free(x->view.loose); free(x->view.shape); free(x->view.copy);
+    free(x->present.loose); free(x->present.shape); free(x->present.copy);
     free(x->loose_next); free(x->shape_next); free(x->change); free(x->gone); free(x->listed);
     occurrences_free(&x->taken); occurrences_free(&x->read);
     delta_free(&x->delta_store);
@@ -7545,7 +7561,9 @@ struct TcExploration {
     RunGraph graph;
     ExplorationPath path;
     TcOutcomes o;
-    size_t position;    /* the next state to expand, in the order met */
+    size_t position;    /* the next state to expand, in the order met; of a single step, the next of its successors */
+    uint32_t source;    /* the state whose single step this is, */
+    bool one_step, expanded;   /* and whether its successors are known */
     bool ended, ok;     /* no visit is left; none of them failed */
 };
 
@@ -7580,26 +7598,24 @@ static void exploration_end(TcExploration *e, bool ok, bool finished) {
     e->ended = true;
 }
 
-/* What a program asks of its explorations. */
-typedef struct { bool scoped, contextual, normals, open, planned, dynamic, names; } ProgramNeeds;
+/* What a program asks of its explorations. The first three depend on the atoms
+ * of the first state too, and are given. */
+typedef struct { bool scoped, contextual, dynamic, normals, open, planned, names; } ProgramNeeds;
 
-/* Decides them, and readies the program: its laws of normal forms are
- * admitted, and its plans and resident batches are chosen once
- * (tcalc_plan.c). */
-static TcDecision program_ready(TcProgram *program, const TcInterpretation *how, bool contextual, ProgramNeeds *needs) {
-    *needs = (ProgramNeeds){.scoped = tc_program_has_binding(program), .contextual = contextual,
-                            .normals = tc_program_has_normals(program)};
+/* Decides the others and readies the program: its laws of normal forms are
+ * admitted, and its plans and resident batches are chosen once (tcalc_plan.c). */
+static TcDecision program_ready(TcProgram *program, const TcInterpretation *how, ProgramNeeds *needs) {
+    needs->normals = tc_program_has_normals(program);
     if (needs->normals) {
         TcDecision status = tc_program_check_normals(program, how->store, NULL, 0);
         if (status != TC_DECIDED_ADMITTED) return status;
     }
     for (size_t i = 0; i < program->norm_carriers; ++i)
         if (program->norm_carrier[i].open) needs->open = true;
-    if (!needs->scoped && !contextual && !needs->normals && how->backend == TC_BACKEND_C &&
+    if (!needs->scoped && !needs->contextual && !needs->normals && how->backend == TC_BACKEND_C &&
         how->step == TC_STEP_ONE && how->shortcuts != TC_SHORTCUTS_NONE) resident_prepare(program);
     needs->planned = plans_prepare(program);
-    needs->dynamic = tc_dynamic_terms(program->terms) && tc_dynamic_program(program, program->atom, program->atoms);
-    needs->names = tc_private_issuance(program, how);
+    needs->names = !needs->dynamic && tc_private_issuance(program, how);
     return TC_DECIDED_ADMITTED;
 }
 
@@ -7610,6 +7626,7 @@ static const uint64_t no_rule_masks[1] = {0};
  * over at once: in one store by delta, or along one path. */
 static void exploration_begin(TcExploration *e, const TcProgram *program, ProgramNeeds needs) {
     e->x.program.binding_free = !needs.scoped && !e->x.how.conditions;
+    e->x.private_names = needs.names && tc_private_atoms(e->x.terms, program->atom, program->atoms);
     if (!needs.planned || !explorer_start(&e->x)) {
         exploration_end(e, false, false);
         return;
@@ -7642,10 +7659,63 @@ static void exploration_begin(TcExploration *e, const TcProgram *program, Progra
     e->o.work = e->x.budget.spent;
 }
 
+static bool successor_input(TcProgram *program, const TcTerm *atoms, size_t n) {
+    if (!atoms) return n == 0;
+    for (size_t i = 0; i < n; i++)
+        if (!state_term_ok(program->terms, atoms[i])) return false;
+    return true;
+}
+
+/* A single step shares the explorer and receiver plans, but never
+ * schedules a successor or treats a quiescent input as an answer. */
+static void successor_begin(TcExploration *e, ProgramNeeds needs,
+                            const TcTerm *atoms, size_t n, TcSpelling labels) {
+    e->one_step = true;
+    e->x.program.binding_free = !needs.scoped && !e->x.how.conditions;
+    e->x.private_names = needs.names && tc_private_atoms(e->x.terms, atoms, n);
+    if (!needs.planned || !explorer_start(&e->x)) {
+        exploration_end(e, false, false);
+        return;
+    }
+    e->source = explorer_state(&e->x, atoms, n, labels);
+    e->o.states = e->x.states.states;
+    if (e->source == UINT32_MAX) exploration_end(e, e->x.solver.incomplete, false);
+    else if (!spend(&e->x)) exploration_end(e, true, false);
+}
+
+static bool successor_visit(TcExploration *e) {
+    bool ok = true;
+    if (!e->expanded) {
+        ok = expand(&e->x, e->source, &e->path.next);
+        e->o.states = e->x.states.states;
+        e->o.work = e->x.budget.spent;
+        e->o.atoms_met = e->x.met;
+        e->o.matches = e->x.decided;
+        if (ok && e->x.scan.active) return true;
+        e->expanded = true;
+    }
+    if (ok && !e->path.next.budget_out) {
+        if (e->path.next.ambiguous)
+            ok = list_table_state(&e->o, &e->x, e->source, true, e->path.next.ambiguous);
+        else if (e->position < e->path.next.len) {
+            if (!e->path.next.state) ok = false;
+            else {
+                uint32_t to = e->path.next.state[e->position++];
+                if (e->x.how.store != TC_STORE_SET || to != e->source)
+                    ok = list_table_state(&e->o, &e->x, to, false, 0);
+                if (ok && e->position < e->path.next.len) return true;
+            }
+        }
+    }
+    exploration_end(e, ok, !e->path.next.budget_out && !e->x.solver.incomplete);
+    return false;
+}
+
 /* Expands the next state met, or takes the next step within it. True while
  * there is more to visit. */
 bool tc_exploration_visit(TcExploration *e) {
     if (e->ended) return false;
+    if (e->one_step) return successor_visit(e);
     Exploration lane = {.x = &e->x, .o = &e->o, .path = &e->path};
     RunExpansion status = run_breadth_visit(&e->graph, &e->position, explore_state, &lane);
     e->o.states = e->graph.len;
@@ -7663,11 +7733,18 @@ bool tc_exploration_visit(TcExploration *e) {
 
 const TcOutcomes *tc_exploration_view(const TcExploration *e) { return &e->o; }
 
-TcExploration *tc_exploration_open(TcProgram *program, const TcInterpretation *how, bool single_probe) {
+TcExploration *tc_exploration_open(TcProgram *program, const TcInterpretation *how, bool single_probe,
+                                    const TcProgram *state) {
     bool contextual = tc_program_has_contexts(program);
     if (single_probe && (how->step != TC_STEP_ONE || how->backend != TC_BACKEND_C ||
-                         how->observe != TC_OBSERVE_OUTCOMES)) return NULL;
-    if (how->first) {   /* one answer and the steps to it */
+                         (!state && how->observe != TC_OBSERVE_OUTCOMES))) return NULL;
+    if (state) {        /* the successors of one state */
+        if (program->terms != state->terms || !successor_input(program, state->atom, state->atoms)) return NULL;
+        if (tc_program_has_normals(program))
+            for (size_t i = 0; i < state->atoms; i++)
+                if (!tc_ground(program->terms, state->atom[i])) return NULL;
+        contextual = contextual || tc_program_needs_general_matching(program);
+    } else if (how->first) {   /* one answer and the steps to it */
         if (how->step != TC_STEP_ONE || how->observe != TC_OBSERVE_OUTCOMES ||
             !how->shortest || !how->record_steps || how->replay_steps || how->keep_outcomes ||
             how->first >= tc_total_nodes(program->terms) || tc_kind(program->terms, how->first) != TC_SYMBOL ||
@@ -7676,17 +7753,22 @@ TcExploration *tc_exploration_open(TcProgram *program, const TcInterpretation *h
         if (how->record_steps || how->replay_steps || how->extend_steps || how->keep_outcomes) return NULL;
         contextual = contextual || tc_program_needs_general_matching(program);
     }
-    ProgramNeeds needs = {0};
-    if (program_ready(program, how, contextual, &needs) != TC_DECIDED_ADMITTED) return NULL;
+    ProgramNeeds needs = {
+        .scoped = state ? program_bindings(program, state->atom, state->atoms) : tc_program_has_binding(program),
+        .contextual = contextual,
+        .dynamic = state ? tc_dynamic_program(program, state->atom, state->atoms)
+                         : tc_dynamic_program(program, program->atom, program->atoms)};
+    if (program_ready(program, how, &needs) != TC_DECIDED_ADMITTED) return NULL;
     TcExploration *e = malloc(sizeof *e);
     if (!e) return NULL;
     *e = (TcExploration){
         .x = {.terms = program->terms, .program = program_view(program), .dynamic = needs.dynamic,
-              .rule_masks = no_rule_masks, .private_names = needs.names, .single_probe = single_probe,
+              .rule_masks = no_rule_masks, .single_probe = single_probe,
               .how = *how, .budget = {.limit = how->budget}},
         .graph = {.keep_steps = true},
         .o = {.memory_ok = true}};
-    exploration_begin(e, program, needs);
+    if (state) successor_begin(e, needs, state->atom, state->atoms, state->spellings);
+    else exploration_begin(e, program, needs);
     return e;
 }
 
@@ -7779,9 +7861,11 @@ TcOutcomes *tc_explore_indexed(TcProgram *program, const TcInterpretation *how, 
     TcOutcomes *o = malloc(sizeof *o);
     if (!o) return NULL;
     *o = (TcOutcomes){0};
-    ProgramNeeds needs = {0};
-    bool contextual = tc_program_has_contexts(program) || tc_program_needs_general_matching(program);
-    TcDecision ready = program_ready(program, how, contextual, &needs);
+    ProgramNeeds needs = {
+        .scoped = tc_program_has_binding(program),
+        .contextual = tc_program_has_contexts(program) || tc_program_needs_general_matching(program),
+        .dynamic = tc_dynamic_program(program, program->atom, program->atoms)};
+    TcDecision ready = program_ready(program, how, &needs);
     if (ready == TC_DECIDED_NO_MEMORY) return o;   /* memory_ok is false */
     if (ready != TC_DECIDED_ADMITTED) { free(o); return NULL; }
     /* The reader can lend immutable rule masks. Only the two scratch
@@ -7795,7 +7879,7 @@ TcOutcomes *tc_explore_indexed(TcProgram *program, const TcInterpretation *how, 
         .x = {.terms = program->terms, .program = rules, .dynamic = needs.dynamic,
               .rule_masks = index->bits,
               .heads = {.length = scratch, .bits = head_scratch(scratch)},
-              .private_names = needs.names, .how = *how, .budget = {.limit = how->budget}},
+              .how = *how, .budget = {.limit = how->budget}},
         .graph = {.keep_steps = true},
         .o = {.memory_ok = true}};
     if (e.x.heads.bits) {
@@ -7829,80 +7913,35 @@ TcOutcomes *tc_explore_indexed(TcProgram *program, const TcInterpretation *how, 
     return o;
 }
 
+/* The successors of one state, all at once: the step that can pause, without a
+ * pause. With `inspecting`, the program's patterns read the atoms as data. */
 static TcOutcomes *successors_from(TcProgram *program, const TcInterpretation *how,
                                    const TcTerm *atoms, size_t n, TcSpelling labels, bool inspecting) {
-    if (n) {
-        if (!atoms || !state_term_ok(program->terms, atoms[0])) return NULL;
-        for (size_t i = 1; i < n; i++)
-            if (!state_term_ok(program->terms, atoms[i])) return NULL;
-    }
-    bool has_normals = tc_program_has_normals(program);
-    if (has_normals && atoms) {
+    if (!successor_input(program, atoms, n)) return NULL;
+    if (tc_program_has_normals(program) && atoms)
         for (size_t i = 0; i < n; i++)
             if (!tc_ground(program->terms, atoms[i])) return NULL;
-    }
-    TcOutcomes *o = calloc(1, sizeof *o);
+    TcOutcomes *o = malloc(sizeof *o);
     if (!o) return NULL;
     *o = (TcOutcomes){0};
-    if (has_normals) {
-        TcDecision nst = tc_program_check_normals(program, how->store, NULL, 0);
-        if (nst == TC_DECIDED_NO_MEMORY) { o->memory_ok = false; return o; }
-        if (nst != TC_DECIDED_ADMITTED) { free(o); return NULL; }
-    }
-    bool scoped = program_bindings(program, atoms, n);
-    bool contextual = tc_program_has_contexts(program) || tc_program_needs_general_matching(program);
-    if (!scoped && !contextual && !has_normals &&
-        how->backend==TC_BACKEND_C && how->step==TC_STEP_ONE && how->shortcuts!=TC_SHORTCUTS_NONE) resident_prepare(program);
-    bool planned = plans_prepare(program);
-    bool dynamic = tc_dynamic_terms(program->terms) && tc_dynamic_program(program, atoms, n);
-    Explorer x = {.rule_masks = no_rule_masks, .terms = program->terms, .program = program_view(program), .dynamic = dynamic,
-                  .how = *how, .budget = {.limit = how->budget}};
-    x.inspecting = inspecting;
-    x.program.binding_free = !scoped && !how->conditions;
-    Successors next = {0};
-    bool ok = planned && explorer_start(&x);
-    bool expanded = false;
-#define TC_SUCCESSORS_RETURN() { \
-        o->finished = ok && expanded && !next.budget_out && !x.solver.incomplete; \
-        o->decider_failed = x.flat_failed; \
-        o->disagreed = x.disagreed; \
-        o->states = x.states.states; \
-        o->work = x.budget.spent; \
-        count_work(o, &x); \
-        successors_free(&next); \
-        bool memory_ok = (ok || x.flat_failed) && !x.solver.failed && !x.terms->failed && !x.trie.failed; \
-        explorer_pop_norms(&x); \
-        explorer_free(&x); \
-        o->memory_ok = memory_ok; \
-        return o; \
-    }
-    if (!ok) TC_SUCCESSORS_RETURN();
-    uint32_t q = explorer_state(&x, atoms, n, labels);
-    if (q == UINT32_MAX) { ok = x.solver.incomplete; TC_SUCCESSORS_RETURN(); }
-    if (!spend(&x)) TC_SUCCESSORS_RETURN();   /* unfinished, not a failure */
-    expanded = true;
-    ok = expand(&x, q, &next);
-    if (!ok || next.budget_out) TC_SUCCESSORS_RETURN();
-    if (next.ambiguous) {
-        ok = list_table_state(o, &x, q, true, next.ambiguous);
-        TC_SUCCESSORS_RETURN();
-    }
-    if (!next.len) TC_SUCCESSORS_RETURN();
-    if (!next.state) { ok = false; TC_SUCCESSORS_RETURN(); }
-    size_t first = 0;
-    while (first < next.len && x.how.store == TC_STORE_SET && next.state[first] == q) first++;
-    if (first == next.len) TC_SUCCESSORS_RETURN();
-    size_t i = first + 1;
-    ok = list_table_state(o, &x, next.state[first], false, 0);
-    if (!ok) TC_SUCCESSORS_RETURN();
-    for (; i < next.len; i++)
-        if (!(x.how.store == TC_STORE_SET && next.state[i] == q))
-            if (!list_table_state(o, &x, next.state[i], false, 0)) {
-                ok = false;
-                TC_SUCCESSORS_RETURN();
-            }
-    TC_SUCCESSORS_RETURN();
-#undef TC_SUCCESSORS_RETURN
+    ProgramNeeds needs = {
+        .scoped = program_bindings(program, atoms, n),
+        .contextual = tc_program_has_contexts(program) || tc_program_needs_general_matching(program),
+        .dynamic = tc_dynamic_program(program, atoms, n)};
+    TcDecision ready = program_ready(program, how, &needs);
+    if (ready == TC_DECIDED_NO_MEMORY) return o;   /* memory_ok is false */
+    if (ready != TC_DECIDED_ADMITTED) { free(o); return NULL; }
+    TcExploration e = {
+        .x = {.terms = program->terms, .program = program_view(program), .dynamic = needs.dynamic,
+              .rule_masks = no_rule_masks, .inspecting = inspecting,
+              .how = *how, .budget = {.limit = how->budget}},
+        .o = {.memory_ok = true}};
+    successor_begin(&e, needs, atoms, n, labels);
+    while (tc_exploration_visit(&e)) {}
+    *o = e.o;
+    e.o = (TcOutcomes){0};
+    tc_exploration_release(&e);
+    return o;
 }
 
 TcOutcomes *tc_successors(TcProgram *program, const TcInterpretation *how,

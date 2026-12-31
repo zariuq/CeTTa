@@ -75,12 +75,10 @@
 !(let $v (quote (one 1)) (assertEqual $v))
 !(let $v (quote (one 1)) (collapse (one 1) $v))
 
-; evalc, metta and collapse-bind run an operand that is a value; what is
-; written there runs once.
+; evalc and collapse-bind run an operand that is a value; what is written there
+; runs once.
 !(let $v (quote (one 1)) (evalc $v &self))
 !(evalc (let $v (quote (one 1)) $v) &self)
-!(let $v (quote (one 1)) (metta $v %Undefined% &self))
-!(metta (let $v (quote (one 1)) $v) %Undefined% &self)
 !(let $v (quote (one 1)) (let $answers (collapse-bind $v) (superpose-bind $answers)))
 !(let $answers (collapse-bind (let $v (quote (one 1)) $v)) (superpose-bind $answers))
 
@@ -89,30 +87,20 @@
 (= (cut-in-evalc) (let $x (superpose (1 2)) (let $y (evalc (let $z (superpose (a b)) (let $_ (cut) $z)) &self) ($x $y))))
 (= (cut-in-evalc) more)
 !(collapse (cut-in-evalc))
-(= (cut-in-metta) (let $x (superpose (1 2)) (let $y (metta (let $z (superpose (a b)) (let $_ (cut) $z)) %Undefined% &self) ($x $y))))
-(= (cut-in-metta) more)
-!(collapse (cut-in-metta))
 (= (cut-in-eval) (let $x (superpose (1 2)) (let $y (eval (let $z (superpose (a b)) (let $_ (cut) $z))) ($x $y))))
 (= (cut-in-eval) more)
 !(collapse (cut-in-eval))
 (= (cut-after-evalc) (let $x (superpose (1 2)) (let $y (evalc (superpose (a b)) &self) (let $_ (cut) ($x $y)))))
 (= (cut-after-evalc) more)
 !(collapse (cut-after-evalc))
-(= (cut-after-metta) (let $x (superpose (1 2)) (let $y (metta (superpose (a b)) %Undefined% &self) (let $_ (cut) ($x $y)))))
-(= (cut-after-metta) more)
-!(collapse (cut-after-metta))
 ; What the code does is done once.
 !(evalc (progn (add-atom &self (seen evalc)) (cut) done) &self)
-!(metta (progn (add-atom &self (seen metta)) (cut) done) %Undefined% &self)
 !(msort (collapse (match &self (seen $by) $by)))
 
 ; Evaluating a call binds its variables for what follows.
 (= (bound-by-evalc) (let $y (evalc (related $x) &self) ($x $y)))
 !(let $y (evalc (related $x) &self) ($x $y))
 !(bound-by-evalc)
-(= (bound-by-metta) (let $y (metta (related $x) %Undefined% &self) ($x $y)))
-!(let $y (metta (related $x) %Undefined% &self) ($x $y))
-!(bound-by-metta)
 (= (bound-in-a-branch) (let $y (once (hyperpose ((let $x 1 ok)))) ($x $y)))
 !(let $y (once (hyperpose ((let $x 1 ok)))) ($x $y))
 !(bound-in-a-branch)
@@ -128,7 +116,6 @@
 (= (numbers) (+ 1 (numbers)))
 !(once (switch (numbers) (($n (got $n)))))
 !(once (switch 1 ((1 (numbers)))))
-!(once (metta (numbers) %Undefined% &self))
 !(once (evalc (numbers) &self))
 !(once (function (chain (numbers) $n (return $n))))
 !(once (nop (numbers)))
@@ -140,7 +127,6 @@
 ; A loop that goes round through an operation is as long as any other: a
 ; round needs no stack of its own.
 (= (down-evalc $n) (if (== $n 0) done (evalc (down-evalc (- $n 1)) &self)))
-(= (down-metta $n) (if (== $n 0) done (metta (down-metta (- $n 1)) %Undefined% &self)))
 (= (down-cut $n) (if (== $n 0) done (evalc (progn (cut) (down-cut (- $n 1))) &self)))
 (= (down-function $n) (if (== $n 0) done (function (chain (down-function (- $n 1)) $x (return $x)))))
 (= (down-switch $n) (switch $n ((0 done) ($m (down-switch (- $m 1))))))
@@ -149,10 +135,13 @@
 !(down-evalc 2000)
 !(down-evalc 4000)
 !(down-evalc 8000)
-!(down-metta 4000)
 !(down-cut 4000)
 !(down-function 4000)
 !(down-switch 4000)
 !(down-nop 4000)
 !(down-data 4000)
 !(transaction (down-evalc 4000))
+
+; metta is no operation here: an atom with it is data, as with any other word.
+!(metta (related 1) %Undefined% (+ 1 2))
+!(collapse (metta (superpose (1 2)) %Undefined% &self))

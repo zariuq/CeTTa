@@ -59,9 +59,14 @@ static RuleBinder *local_binder(Frame *f, const char *sort, const char *hint, Co
 }
 
 static bool bound_term(Frame *f, CeTree *at, RuleBinder *binder, const char *expected, Term *out) {
-    if (!binder || (expected && !same(expected,binder->sort)))
+    /* A dependent domain was formed before its own binder entered the
+     * scope. Its free indices cross that binder and any more recent ones. */
+    const char *sort=binder?binder->sort:NULL;
+    if (sort && strchr(sort,'^') && f->scope && f->scope->depth>=binder->depth)
+        sort=gslt_open_indices(f->o->arena,f->theory,sort,NULL,0,f->scope->depth-binder->depth+1);
+    if (!sort || (expected && !same(expected,sort)))
         return ce_error(f->o->error,at->offset,"unbound or ill-sorted local in %s",f->rule);
-    *out=(Term){.text=binder->token,.sort=binder->sort};
+    *out=(Term){.text=binder->token,.sort=sort};
     if (f->o->declared && f->equation && f->scope && !binder->reopened &&
         binder->depth && binder->depth<=f->scope->depth) {
         out->view=ce_alloc(f->o->arena,sizeof(*out->view));
@@ -85,7 +90,7 @@ static bool supplied_arguments(Frame *f, Var *v, RuleBinder **ports, size_t coun
         if (nearest<count && dep->hint) {
             for (RuleBinder *b=f->scope;b;b=b->outer)
                 if (!b->supplied && same(b->hint,dep->hint)) { slot=b; break; }
-            if (!slot && tested_binder(f,dep->hint)) slot=tested_binder(f,dep->hint)->place;
+            if (!slot && tested_binder(f,dep)) slot=tested_binder(f,dep)->place;
         }
         if (!slot) {
             while (value && !value->supplied) value=value->outer;
@@ -124,7 +129,7 @@ static bool application(Frame *f, CeTree *at, Var *v, const char *expected,
     size_t depth=f->scope?f->scope->depth:0;
     size_t extra=0;
     for (RuleBinder *b=spine;b;b=b->outer)
-        if (b!=eliminate && !scope_name(f->scope,b->hint) && tested_binder(f,b->hint)) ++extra;
+        if (b!=eliminate && !scope_name(f->scope,b->hint) && tested_binder(f,b)) ++extra;
     if (count>depth+extra+(eliminate!=NULL))
         return ce_error(o->error,at->offset,"a scoped variable escapes its binder in %s",f->rule);
     RuleBinder *dummy=eliminate?local_binder(f,eliminate->sort,extra?eliminate->hint:NULL,NULL):NULL;
@@ -140,7 +145,7 @@ static bool application(Frame *f, CeTree *at, Var *v, const char *expected,
          * positions under shadowing can be written as explicit indices. */
         ports[i]=scope_name(f->scope,dep->hint);
         if (!ports[i] && extra) {
-            Support *s=tested_binder(f,dep->hint);
+            Support *s=tested_binder(f,dep);
             if (s) {
                 ports[i]=s->place;
                 continue;

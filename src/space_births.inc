@@ -32,10 +32,13 @@ static inline uint64_t space_birth_at(const SpaceBirths *b, uint64_t i) {
     return b->first ? b->first + i : b->slots[i];
 }
 
-static bool space_births_reserve(SpaceBirths *b, uint64_t n) {
+/* GROW is realloc for a caller that hears of a refusal. An atom that is
+ * added has callers that do not: its number gets its memory as its id does. */
+static bool space_births_reserve(SpaceBirths *b, uint64_t n,
+                                 void *(*grow)(void *, size_t)) {
     if (n <= b->capacity) return true;
     if (n > SIZE_MAX / sizeof(*b->slots)) return false;
-    uint64_t *p = realloc(b->slots, (size_t)n * sizeof(*p));
+    uint64_t *p = grow(b->slots, (size_t)n * sizeof(*p));
     if (!p) return false;
     b->slots = p;
     b->capacity = n;
@@ -88,7 +91,7 @@ static void space_births_release(SpaceBirths *b) {
  * transport, so retire the old numbers instead of inferring a permutation
  * from term equality. */
 bool space_prepare_projected_births(Space *s, CettaIndex len) {
-    return space_births_reserve(&s->native.births, len);
+    return space_births_reserve(&s->native.births, len, realloc);
 }
 
 void space_publish_projected_births(Space *s, CettaIndex len) {

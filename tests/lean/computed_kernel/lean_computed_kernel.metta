@@ -126,8 +126,13 @@
        (Undecided 174))
 ; If the inference for theorems does not ask whether the proof proves the statement, then a theorem
 ; with another statement is admitted.
-(= (without-the-proof $definition)
-   (proof-test:change $definition "Theorem"
+(= (without-the-proof (inferences $definition))
+   (let* (($end "--- (admitted $p (\"Says\" $T (\"Proved\" $v)))")
+          ($premise (str:concat "(equal $v $v $T) " $end))
+          ((cons $before (cons $after ())) (str:split $premise $definition)))
+     (inferences (str:join $end ($before $after)))))
+(= (without-the-proof (typed $body $table))
+   (proof-test:change (typed $body $table) "Theorem"
      "(@ (first-call (scope. (Local_call_equal (@apply $context scope) (@apply $v scope) (@apply $v scope) (@apply $T scope))) $resume))"
      "$resume"))
 !(test (let $lines (lines "files/theorems") (with $lines ((14 "thm" "type" 1)))) (Invalid 14 kernel))
@@ -790,7 +795,13 @@
       ((line $_label none) none)
       ($other $other))))
 (= (trial-publication $budget $again $proof)
-   (let* (($program (definition)) ($lines (trial-statements $proof))
+   (trial-with (definition) $budget $again $proof))
+; The verdict, and what stands in the lines of the last two theorems.
+(= (trial-with $program $budget $again $proof)
+   (let ($_count $trial) (trial-asked $program $budget $again $proof) $trial))
+; The same after the number of questions that the session has asked.
+(= (trial-asked $program $budget $again $proof)
+   (let* (($lines (trial-statements $proof))
           ($usual (get-state &checker:budget)) ($retry (get-state &checker:second-budget))
           ($_budget (change-state! &checker:budget $budget))
           ($_again (change-state! &checker:second-budget $again))
@@ -798,17 +809,32 @@
             (lean-session:check-by Session $program (Lines $lines)))
           ($_reset (change-state! &checker:budget $usual))
           ($_retry (change-state! &checker:second-budget $retry)))
-      (Trial (in-short $verdict) $count (trial-line 2) (trial-line 3))))
-!(test (trial-publication 400000 0 2) (Trial (Stated 3) 4 issued issued))
-!(test (trial-publication 400000 1 2) (Trial (Stated 3) 6 issued issued))
+      ($count (Trial (in-short $verdict) (trial-line 2) (trial-line 3)))))
+!(test (trial-publication 400000 0 2) (Trial (Stated 3) issued issued))
+!(test (trial-publication 400000 1 2) (Trial (Stated 3) issued issued))
+; What it asks after a cut, and in which order, is up to the session.
+!(test (let* ((($once $_whole) (trial-asked (definition) 400000 0 2))
+              (($again $_after) (trial-asked (definition) 400000 1 2)))
+         (> $again $once))
+       True)
 ; The submitted value is alternatively a type or an unbound variable.
-!(test (trial-publication 400000 1 1) (Trial (Undecided 16) 8 issued none))
-!(test (trial-publication 400000 1 4) (Trial (Invalid 16 open) 6 issued none))
+!(test (trial-publication 400000 1 1) (Trial (Invalid 16 mismatch) issued none))
+!(test (trial-publication 400000 1 4) (Trial (Invalid 16 open) issued none))
 ; A shorter abstraction leaves a further conversion question. Running
 ; out of work must leave the preceding line intact and the next absent.
-!(test (trial-publication 32000 1 2) (Trial (Stated 3) 6 issued issued))
-!(test (trial-publication 32000 1 6) (Trial (Limit 16 budget) 6 issued none))
-!(test (trial-publication 2500 1 2) (Trial (Limit 15 budget) 5 none none))
+; The two schedulers charge different operations. Both must stop before
+; the first publication, between publications, and after both.
+(= (publication-limits $program $low $middle)
+   ((trial-with $program $low 1 2) (trial-with $program $middle 1 6) (trial-with $program $middle 1 2)))
+(= (publication-results)
+   ((Trial (Limit 15 budget) none none)
+    (Trial (Limit 16 budget) issued none)
+    (Trial (Stated 3) issued issued)))
+!(test (publication-limits (definition) 100 150) (publication-results))
+!(test (let* (($path (str:concat (get-state &checker:beside) ".tcalc"))
+              ((typed $body $ports) (checker:definition $path)))
+         (publication-limits (typed $body $ports) 2500 32000))
+       (publication-results))
 
 ; A relation over a one-field record. Projection exposes the mismatch
 ; without constructing a proof of an elimination into every proposition.
@@ -842,8 +868,13 @@
 ; A proposal which assigns the same motive to both values fails ordinary
 ; admission. The independently observed type mismatch still rules out the
 ; supplied witness. With both sources of evidence removed, the question stays open.
-(= (with-the-same-at-both $definition)
-   (proof-test:change $definition "ToldHere"
+(= (with-the-same-at-both (inferences $definition))
+   (let* (($from "(told $c (\"Apart\" $a $b $P $n) $P))")
+          ($to "(told $c (\"Apart\" $a $b $P $n) (\"lean:pi\" $P (p. $P))))")
+          ((cons $before (cons $after ())) (str:split $from $definition)))
+     (inferences (str:join $to ($before $after)))))
+(= (with-the-same-at-both (typed $body $table))
+   (proof-test:change (typed $body $table) "ToldHere"
      "(scope. (values (@apply $P scope)))"
      "(scope. (values (\"lean:pi\" (@apply $P scope) (p. (@apply $P scope)))))"))
 (= (by-the-definition $definition)

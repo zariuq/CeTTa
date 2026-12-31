@@ -31,6 +31,15 @@ The first source selects the root. All imports must resolve inside
 that catalog. Absolute names, paths outside it, duplicate normalized
 names and cycles are refused. Input buffers can be released on return.
 
+CettaGsltReading.notation accepts the same list of term definitions as
+gslt:compile-transform-using-notation, written as text. Each definition
+has a label, distinct formal names and a pattern in the module grammar.
+Expansion acts on the clauses of the selected theory after joining its
+imports. It cannot replace a declared sort or constructor. A later body
+can use earlier abbreviations. Actual terms keep their free variables
+and bound indices when they cross a binder. Read the resulting clauses
+with cetta_gslt_program.
+
 The language owns the program text and constructor descriptions.
 cetta_gslt_constructor returns the label, result sort and arity at a
 zero-based index. cetta_gslt_port gives the field's name, body sort,
@@ -85,6 +94,31 @@ original spelling, locations and token values. A different grammar
 or ambiguous parse stays with the general recognizer. An input in a
 page's own notation uses the authored notation reader on that snapshot.
 
+The native file and in-memory readers also accept clauses in the
+declared notation. They keep each clause block with its source location
+until its preceding declarations, imports and arguments are known.
+Cesta reads the clauses with the resulting grammar. Precedence and
+associativity constrain the packed alternatives. A clause with two
+distinct surviving readings is an error. The lowering keeps binding
+positions, sort arguments and the original rule labels.
+
+The same reader resolves clauses in a Layer against the types of its
+resource and the parameters of the guest rewrite. Constructors can
+declare the separator between members or give list notation using
+two constructors. A wordless unary constructor is an inclusion between
+sorts. The reader inserts it when a unique shortest path supplies a
+field's expected sort. An explicit application to a body must agree
+with the parameter type determined by the binders around that body.
+For a judgment with bracketed ports the reader checks the transfer of
+omitted arguments across the whole inference. Unnamed inferences in
+guest notation retain their original text as labels.
+
+For a reader profile consisting of a single closed tree reply, the
+accepted sort, request and root triples come from the same declaration
+in lib/gslt/presentation/profile_data.metta. A label receives a vector of
+children. It may have several arities in one tree. This convention
+does not introduce implicit constructors in other languages.
+
 A projection by name or structured application can use the resolved
 catalog of imports and deliver
 (gslt:module-read declared (Declared RULES FRAMES TEXT)).
@@ -127,6 +161,13 @@ declaring a sign. Optional judgment ports carry a shared input through
 the premises. A premise can supply the corresponding output when the
 conclusion also returns it. A later request that reads such a port
 must disambiguate its state explicitly.
+
+In a negative premise the inputs and any active hypotheses need values
+from the conclusion inputs or earlier premises. Fresh locals shadow an
+outer name only inside their own scope. No cycle of questions may use
+absence, even through the step relation, an equation or a computed
+observation. Positive recursion remains available. A well-formed negative
+premise can still leave a query open when search is incomplete.
 
 Inferred names preserve the dependencies given by their positions in
 the conclusion and the answers to premises. A premise opens the names
@@ -191,12 +232,31 @@ literal names in freshness tests. The ordinary Transform compiler
 uses the name as written. A typed placeholder used to test support
 cannot bind an index in the source.
 
+With CettaGsltReading.strategy set, the program includes the evaluation
+relation of that local Strategy block. The lookup key pairs the selected
+theory path with the strategy name. The guest rules keep their original
+labels, terms and premises. Contexts and ordered instruction lists
+generate ordinary typed judgments and rewrites. A root attempt runs the
+guest relation. Where the next instruction depends on a miss, the
+compiler also derives the graph of that relation at its endpoint sorts.
+Absence refers to this graph before adding the controller. Taking the
+absence of steps in the combined program could make a rule depend
+negatively on itself.
+
+An omitted order in Eval or Focus inherits the required fields in
+declaration order. A star in an instruction list expands over missing
+constructors. The reader records tested positions during elaboration
+of each rewrite pattern so a local name cannot be mistaken for a
+constant. Explicit words take precedence, including empty words.
+Aliases must agree on value tests and actions. Open root conditions
+contribute a coverage obligation to the negative test.
+
 The authored compiler still handles richer presentations, including
-guest token automata, additional notation, some higher-order endpoints
-and families of indexed declarations. The shared reader recognizes
-the issuer of the selected theory in an attached strategy. The standalone
-command uses only the native compiler and reports an error for syntax
-outside its interpretation. See docs/oslf.txt for
+guest token automata, proof-search policies, additional guest notation,
+some higher-order endpoints and families of indexed declarations. The
+shared reader recognizes the issuer of the selected theory in an attached
+strategy. The standalone command uses only the native compiler and reports
+an error for syntax outside its interpretation. See docs/oslf.txt for
 the native observer's additional interpretations and search limits.
 
 The comparison in tests/gslt/observations.metta checks the native
@@ -219,8 +279,10 @@ that require their own notation stay outside this comparison.
 The second comparison covers ordinary imported pages, entries with
 arguments, explicit nested applications and wrong-arity controls.
 It includes the two-caller protocol with its generated import. The
-compiler and observer use the same search directories. Unresolved
-imports are reported separately from other source refusals.
+compiler and observer use the same search directories. Theories left
+to the general compiler and unresolved imports are reported separately
+from other source refusals. A named selection that is expected to be
+shared and is left to the general compiler counts as lost.
 Every shared program must agree with the independent elaboration, and
 its generated predicate language must reopen as a closed text.
 

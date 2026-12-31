@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "parser.h"
+#include "eval_completion.h"
 #include "shared_transition.h"
 #include "space.h"
 #include "stats.h"
@@ -144,6 +145,12 @@ Atom *space_match_candidate_at64(const Space *s, CettaIndex idx) {
     (void)s;
     (void)idx;
     return NULL;
+}
+
+AtomId space_match_candidate_atom_id_at64(const Space *s, CettaIndex idx) {
+    (void)s;
+    (void)idx;
+    return CETTA_ATOM_ID_NONE;
 }
 
 bool space_match_backend_ground_exact_exists_frontier(
@@ -1286,6 +1293,52 @@ static void *head_clocks_tsan_writer(void *opaque) {
     return NULL;
 }
 
+static bool read_rule_sample(void *context, SpaceRulePosting *posting, const void **identity) {
+    size_t *left = context;
+    const void *const *rows = posting->table;
+    while (posting->i < posting->end) {
+        if (!*left) return false;
+        --*left;
+        *identity = rows[posting->i++];
+        if (*identity) return true;
+    }
+    *identity = NULL;
+    return true;
+}
+
+/* A local posting followed by a fixed imported tail. */
+typedef struct {
+    size_t local;
+    const void *rows[5];
+} RuleSample;
+
+static bool sample_insertion(const void *from, const void *to, size_t *begin, size_t *end) {
+    const RuleSample *a = from, *b = to;
+    if (a->local > b->local || a->rows[a->local] != b->rows[b->local] ||
+        memcmp(a->rows, b->rows, a->local * sizeof *a->rows)) return false;
+    *begin = a->local;
+    *end = b->local;
+    return true;
+}
+
+typedef struct {
+    CettaEvalEpisode episode;
+    size_t probes;
+} SampleVisit;
+
+static bool metered_sample(void *context, SpaceRulePosting *posting, const void **identity) {
+    SampleVisit *visit = context;
+    const RuleSample *sample = posting->table;
+    while (posting->i < posting->end) {
+        if (!cetta_eval_episode_step(&visit->episode, 1)) return false;
+        ++visit->probes;
+        *identity = sample->rows[posting->i++];
+        if (*identity) return true;
+    }
+    *identity = NULL;
+    return true;
+}
+
 static void test_space_theory_head_clocks_and_sealing(void) {
     Arena persistent;
     Arena scratch;
@@ -1595,11 +1648,18 @@ static void test_space_theory_head_clocks_and_sealing(void) {
         SpaceRuleHistory root = {0};
         SpaceTheoryReads all;
         space_rule_history_add(&scratch, &root, &s, rel_1, rel_2);
+        space_rule_history_advance(&root, &persistent, &scratch);
+        assert(!root.reviewed_at);
+        space_rule_history_advance(&root, &s, &persistent);
         SpaceRuleHistory child = root;
+        space_rule_history_advance(&child, &persistent, &scratch);
+        assert(root.reviewed_at == &persistent && child.reviewed_at == &scratch);
         space_rule_history_add(&scratch, &child, &s, rel_2, rel_2);
+        assert(!child.reviewed_at);
         assert(root.count == 1 && child.count == 2);
         assert(root.uses->written == rel_1 && root.uses->effective == rel_2);
         space_rule_history_merge(&scratch, &root, &child);
+        assert(!root.reviewed_at);
         assert(root.count == 2 && root.uses->previous == child.uses->previous);
         space_rule_history_names(&root, &all);
         assert(all.count == 1 && all.heads[0] == rel_sym && !all.broad);
@@ -1616,6 +1676,78 @@ static void test_space_theory_head_clocks_and_sealing(void) {
         assert(child.count == 1 && child.uses->written == noise_1);
         space_rule_history_merge(&scratch, &root, &child);
         assert(root.fixed.count == 2 && root.count == 1 && root.uses->written == noise_1);
+    }
+
+    /* Compare by occurrence, not by set. Interrupt between the two
+     * reads of a pair and among rows with no match on either side. */
+    {
+        const void *before[] = {NULL, rel_1, rel_2, NULL, rel_1};
+        const void *after[][6] = {
+            {rel_1, NULL, NULL, rel_2, rel_1, NULL},
+            {rel_1, rel_2},
+            {rel_1, rel_2, rel_1, rel_1},
+            {rel_1, rel_1, rel_2},
+            {NULL}
+        };
+        for (size_t trial = 0; trial < sizeof after / sizeof *after; ++trial) {
+            for (size_t grant = 1; grant <= 11; ++grant) {
+                SpaceRuleComparison pair = {
+                    .before = {.table = before, .end = 5},
+                    .after = {.table = after[trial], .end = 6}
+                };
+                SpaceRuleAgreement verdict;
+                do {
+                    size_t left = grant;
+                    size_t seen = pair.before.i + pair.after.i;
+                    verdict = space_rule_compare(&pair, read_rule_sample, &left, NULL);
+                    assert(pair.before.i + pair.after.i == seen + grant - left);
+                    if (verdict == SPACE_RULE_UNDECIDED) assert(!left && seen < 11);
+                } while (verdict == SPACE_RULE_UNDECIDED);
+                assert(verdict == (trial ? SPACE_RULE_DIFFERENT : SPACE_RULE_SAME));
+                if (!trial) assert(pair.matched && pair.before.i == 5 && pair.after.i == 6);
+            }
+        }
+        SpaceRuleComparison empty = {.before = {.table = before, .end = 1}};
+        size_t left = 1;
+        assert(space_rule_compare(&empty, read_rule_sample, &left, NULL) == SPACE_RULE_SAME);
+        assert(!empty.matched && left == 0);
+    }
+
+    /* Two misses have already been checked. The third row is new.
+     * Compare physical probes, charged work and cursors after every cut.
+     * An intervening replacement cannot authorize skipping the prefix. */
+    {
+        const RuleSample old = {1, {rel_1, rel_2}};
+        const RuleSample checked = {3, {rel_1, NULL, NULL, rel_2}};
+        const RuleSample replaced = {3, {noise_1, NULL, NULL, rel_2}};
+        const RuleSample *versions[] = {NULL, &checked, &replaced};
+        for (size_t hit = 0; hit < 2; ++hit) {
+            const RuleSample now = {4, {rel_1, NULL, NULL, hit ? rel_1 : NULL, rel_2}};
+            for (size_t v = 0; v < 3; ++v) {
+                for (int grant = 0; grant <= 3; ++grant) {
+                    SpaceRuleComparison pair = {
+                        .before = {.table = &old, .end = 2},
+                        .after = {.table = &now, .end = 5}
+                    };
+                    space_rule_restrict_insertion(&pair, sample_insertion, versions[v]);
+                    SampleVisit visit = {.episode = cetta_eval_episode_begin(NULL, grant)};
+                    SpaceRuleAgreement verdict =
+                        space_rule_compare(&pair, metered_sample, &visit, &visit.episode);
+                    assert(pair.after.i == (size_t)grant + 1);
+                    assert(visit.episode.steps_spent == (uint64_t)grant);
+                    assert(visit.probes == (v == 1 ? (size_t)(grant == 3) : (size_t)grant));
+                    if (grant < 3) {
+                        assert(verdict == SPACE_RULE_UNDECIDED);
+                        assert(visit.episode.completion == CETTA_EVAL_INCOMPLETE_FUEL);
+                        visit.episode = cetta_eval_episode_begin(NULL, 3 - grant);
+                        verdict = space_rule_compare(&pair, metered_sample, &visit, &visit.episode);
+                        assert(visit.episode.steps_spent == (uint64_t)(3 - grant));
+                    }
+                    assert(verdict == (hit ? SPACE_RULE_DIFFERENT : SPACE_RULE_SAME));
+                    assert(visit.probes == (v == 1 ? 1u : 3u));
+                }
+            }
+        }
     }
 
     /* G. Compact multi-head SpaceHeadSetStamp: survives disjoint rules/decls/data
@@ -1718,6 +1850,10 @@ static void test_space_theory_head_clocks_and_sealing(void) {
         space_add(&stable, dir_other);
         space_add(&stable, noise_rule);
         space_add(&stable, dir_other);
+        uint64_t first = space_occurrence_number_at64(&stable, 1);
+        uint64_t second = space_occurrence_number_at64(&stable, 3);
+        assert(first && second && first != second);
+        assert(!space_occurrence_number_at64(&stable, 4));
         SpaceTheoryReads reads = {0};
         space_theory_reads_note(&reads, other_sym);
         SpaceRuleGuard *rules = space_rule_guard_capture(
@@ -1728,9 +1864,16 @@ static void test_space_theory_head_clocks_and_sealing(void) {
             &stable, (uint8_t[]){1,0,1,0}, 4, &removed) && removed == 2);
         assert(!space_read_token_prefix_intact(prefix));
         assert(space_rule_guard_current(rules, &stable));
+        assert(space_occurrence_number_at64(&stable, 0) == first);
+        assert(space_occurrence_number_at64(&stable, 1) == second);
         assert(space_remove_occurrence_mask_stable(
             &stable, (uint8_t[]){0,1}, 2, &removed) && removed == 1);
         assert(!space_rule_guard_current(rules, &stable));
+        assert(space_occurrence_number_at64(&stable, 0) == first);
+        assert(!space_occurrence_number_at64(&stable, 1));
+        space_add(&stable, dir_other);
+        uint64_t replacement = space_occurrence_number_at64(&stable, 1);
+        assert(replacement && replacement != first && replacement != second);
         space_free(&stable);
     }
 

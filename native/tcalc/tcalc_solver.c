@@ -199,7 +199,8 @@ enum {
   BF_APPLY0      = 1u << 6, /* a parameterless application "(@apply x)", or "(@apply)" */
   BF_APPLY_OTHER = 1u << 7, /* an application of an unknown that is not to distinct indices: no pattern */
   BF_NAMED_TUPLE = 1u << 8, /* a tuple whose name stands before its fields */
-  BF_INVERSE     = 1u << 9  /* the mutually inverse unary operations */
+  BF_INVERSE     = 1u << 9, /* the mutually inverse unary operations */
+  BF_REDEX       = 1u << 10 /* @apply or @text not in pattern normal form */
 };
 #define BF_HOST (BF_BARE_UNDER | BF_TEXT | BF_APPLY0 | BF_INVERSE)
 #define BF_BINDER (BF_BARE_UNDER | BF_APPLY_UNDER | BF_TEXT | BF_APPLY0 | BF_INVERSE)
@@ -406,8 +407,10 @@ static uint16_t binder_flags(const tr_ctx *c, const tr_node *n, const tr_term *a
   if (is_apply_symbol(c, sym)) {
     /* the parameterless (@apply x) is x: its unknown is plain. (@apply) applies nothing: no
      * solver reads it, and the host answers for it */
-    if (n->nargs <= 1) f |= BF_APPLY0;
-    else if (node_is_unknown(ND(c, args[0]))) {
+    if (n->nargs <= 1) {
+      f |= BF_APPLY0;
+      if (n->nargs == 1) f |= BF_REDEX;
+    } else if (node_is_unknown(ND(c, args[0]))) {
       f |= BF_APPLIED;
       first = 1;
       /* the solvers read patterns of at most TC_X86_HO_MAX_ARITY arguments: a longer one is none */
@@ -421,11 +424,16 @@ static uint16_t binder_flags(const tr_ctx *c, const tr_node *n, const tr_term *a
     } else if (!rigid_head_node(c, ND(c, args[0]))) {
       /* a head a solution may change that is no unknown (a binder, an application, a text
        * marker): the application may become another term, and it is no pattern */
+      const tr_node *head = ND(c, args[0]);
+      if (head->kind == TR_LAM ||
+          (head->kind == TR_APP && is_apply_symbol(c, (uint32_t)head->val) && head->nargs >= 2))
+        f |= BF_REDEX;
       f |= BF_APPLIED | BF_APPLY_OTHER;
     }
   } else if (is_text_symbol(c, sym)) {
     f |= BF_TEXT;
-    if (!(n->nargs == 1 && node_is_unknown(ND(c, args[0])))) f |= BF_TEXT_BAD;
+    if (n->nargs != 1) f |= BF_TEXT_BAD;
+    else if (!node_is_unknown(ND(c, args[0]))) f |= BF_TEXT_BAD | BF_REDEX;
   } else if (sym == c->quote_sym || sym == c->drop_sym) {
     f |= BF_INVERSE;
   } else if (names_tuple(c, sym, n->nargs, args)) {
@@ -5489,38 +5497,12 @@ static bool pc_pat_side(const tr_state *lv, const tr_ctx *c, uint32_t d, tr_term
   return true;
 }
 
-/* Only @apply and @text have a shape condition in this judgment. */
-static bool pc_has_conditions(const tr_ctx *c, tr_term t) {
-  return (ND(c, t)->flags & TR_FLAG_HAS_APPLY) || (BFL(c, t) & BF_TEXT);
-}
-
-/* The condition of the term itself, not those of its parts. */
-static bool pc_normal_here(const tr_ctx *c, tr_term t) {
-  const tr_node *nd = ND(c, t);
-  if (nd->kind != TR_APP) return true;
-  uint32_t sym = (uint32_t)nd->val;
-  if (is_apply_symbol(c, sym)) {
-    if (nd->nargs == 1) return false;
-    if (nd->nargs >= 2) {
-      tr_term h = ARG(c, t, 0);
-      if (ND(c, h)->kind == TR_LAM) return false;
-      if (is_apply_app(c, h) && ND(c, h)->nargs >= 2) return false;
-    }
-  } else if (is_text_symbol(c, sym)) {
-    if (nd->nargs == 1) return node_is_unknown(ND(c, ARG(c, t, 0)));
-  }
-  return true;
-}
-
+/* Normality depends on the written term alone. The table combines the
+ * conditions on @apply and @text once per node, children before parents.
+ * Walking each copy of a shared continuation can exhaust the check. */
 static bool pc_is_normal(const tr_ctx *c, tr_term t) {
   PC_TICK(c, false);
-  const tr_node *nd = ND(c, t);
-  if (!pc_has_conditions(c, t)) return true;
-  if (nd->kind == TR_LAM) return pc_is_normal(c, ARG(c, t, 0));
-  if (nd->kind != TR_APP) return true;
-  for (uint32_t i = 0; i < nd->nargs; i++)
-    if (!pc_is_normal(c, ARG(c, t, i))) return false;
-  return pc_normal_here(c, t);
+  return !(BFL(c, t) & BF_REDEX);
 }
 
 static bool pc_has_text(const tr_ctx *c, tr_term t) {
@@ -5807,18 +5789,18 @@ bool tr_terms_one_arity(tr_ctx *c, const tr_term *terms, size_t matched, size_t 
   for (size_t i = 0; one && i < count; i++) {
     if (terms[i] == TR_NONE) continue;
     const bool match = i < matched;
+    if (match && (BFL(c, terms[i]) & BF_REDEX)) { one = false; break; }
     GROW(todo, ntodo, cap);
     todo[ntodo++] = terms[i];
     while (one && ntodo) {
       tr_term t = todo[--ntodo];
       const tr_node *nd = ND(c, t);
-      const bool open = (nd->flags & TR_FLAG_OPEN) != 0;
-      if (!open && !(match && pc_has_conditions(c, t))) continue;
+      if (!(nd->flags & TR_FLAG_OPEN)) continue;
       const uint64_t key = 2 * (uint64_t)t + match + 1;
       if (u64map_find(&seen, key) != SIZE_MAX) continue;
       u64map_put(&seen, key, 1);
       const bool flex = pc_flex_app(c, t);
-      one = match ? pc_normal_here(c, t) && pc_arity_here(c, t, flex, &arity, ARGS_CLOSED) : pc_enough_here(c, t, flex, &arity);
+      one = match ? pc_arity_here(c, t, flex, &arity, ARGS_CLOSED) : pc_enough_here(c, t, flex, &arity);
       if (nd->kind == TR_LAM || nd->kind == TR_APP)
         for (uint32_t k = nd->nargs; one && k-- > flex;) {
           GROW(todo, ntodo, cap);

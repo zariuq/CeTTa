@@ -88,7 +88,7 @@ def laws(cmd, directory):
                 "(exists x Handle (at (Borrow (var x) (var x)) top))", "(dia top)",
                 "(forall x Void (at (var missing) top))", "(at Red (mu X (forall y (where Handle X) top)))",
                 "(forall x Handle (rel Grant Ada (var x)))", "(countOf -1 x Void top)"):
-        assert "refused" in run(cmd, "--ask", ASSIGN, bad, ok=False)
+        assert "at byte" in run(cmd, "--ask", ASSIGN, bad, ok=False)
     answer = run(cmd, "--ask", ASSIGN, unique)
     assert run(cmd, "--replay", ASSIGN + "#Shared", unique, "-", data=answer, ok=False)
     table = directory / "access.table"
@@ -215,17 +215,7 @@ def equations(cmd, directory):
         ask(cmd, GUARDS, query, answer, "work=12000")
     ask(cmd, ALIAS, "(countOf 2 t Term top)", "established")
     ask(cmd, ALIAS, "(countOf 3 t Term top)", "refuted")
-    file = directory / "Presentation.module"
-    file.write_text('''Module Models {
-      Theory Tests {
-        Types { T; K; } Terms { T ::= "A" | "B"; K ::= "Start" | "End"; F . x:T |- : K; }
-        Equations {
-          Left: (F A) = (F B);
-          Right: (F B) = End;
-        }
-        Rewrites { Choose: Start ~> (F A); Same: Start ~> End; }
-      } theory Tests
-    }''')
+    file = Path("tests/oslf/Overlapping.module")
     for query, answer in [
         ("(holds Start (atLeast 2 top))", "refuted"),
         ("(holds Start (and (dia (rule Choose) (is End)) (dia (rule Same) (is (F A)))))", "established"),

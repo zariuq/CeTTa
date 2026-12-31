@@ -2606,6 +2606,14 @@ static void check_shared_terms(void) {
         assert(normal == (asked[i].normal ? TC_SCOPED_ADMITTED : TC_SCOPED_REFUSED));
         if (asked[i].equal) assert(values[0] == right);
     }
+    /* A bound head has nothing to reduce, even in a shared continuation.
+     * The generality check must certify the binding, not give up on it. */
+    TcTerm call = tc_binding_form(terms, TC_BINDER_APPLY, (TcTerm[]){own, f}, 2);
+    TcTerm tree = shared(terms, tc_binding_form(terms, TC_BINDER_LAMBDA, &call, 1), 0);
+    TcTerm value;
+    uint32_t count;
+    assert(ask(terms, TC_SCOPED_SOLVE, x, tree, 1, FUEL, &value, &count) == TC_SCOPED_ADMITTED);
+    assert(count == 1 && value == tree);
     tc_terms_free(terms);
 }
 

@@ -8,7 +8,7 @@
 ; changes both the author and the subject without changing the policy.
 !(let* (((Arrived $stage (prove "Program" $start ~>* $policy $trace)) (peer:panel (peer:file) ("Workshop")))
         ($steps (cdr-atom $trace))
-        ((Compiled $rules $frames $program) (gslt:compile-transform (peer:file) "Trials" LNil))
+        ((Compiled $rules $frames $program) (gslt:compile-inferences (peer:file) "Trials" LNil))
         ($mira ("Expert" ("Mira") ("Ecology")))
         ($kai ("Expert" ("Kai") ("Ecology")))
         ($sam ("Expert" ("Sam") ("Logic"))))

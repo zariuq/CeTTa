@@ -4,6 +4,8 @@
 static bool long_constructor(GsltReader *o, CeTree *row) {
     return tag(o,row,"TDecl") || tag(o,row,"TDeclCore") || tag(o,row,"TDeclQuoted") ||
            tag(o,row,"TDeclCoreWrapped") || tag(o,row,"TDeclWrapped") ||
+           tag(o,row,"TDeclCorePolicy") || tag(o,row,"TDeclPolicy") ||
+           tag(o,row,"TDeclCorePolicyWrapped") || tag(o,row,"TDeclPolicyWrapped") ||
            tag(o,row,"TDeclCoreMod") || tag(o,row,"TDeclMod") ||
            tag(o,row,"TDeclCoreModUnit") || tag(o,row,"TDeclModUnit");
 }
@@ -113,7 +115,12 @@ static bool field_name(GsltReader *o, Constructor *c, CeTree *at, size_t i) {
 
 /* A single printed word can differ from a constant's label. Keep the
  * spelling for the ambiguity check on undeclared rule variables. */
-static bool printed_constant(GsltReader *o, Constructor *c, CeTree *items) {
+static bool printed_form(GsltReader *o, Constructor *c, CeTree *items) {
+    if (c->arity==1 && items->len==1 && !c->args[0].levels && !c->kind && !c->wrapped) {
+        CeTree *p=child(items,0);
+        c->silent=tag(o,p,"RICategory") || tag(o,p,"RIName") ||
+                  (tag(o,p,"SIVariable") && same(c->args[0].name,name_of(o,child(p,0))));
+    }
     if (c->arity || items->len!=1) return true;
     CeTree *part=child(items,0);
     if (!tag(o,part,"SITerminal") && !tag(o,part,"RITerminal")) return true;
@@ -127,10 +134,13 @@ static bool printed_constant(GsltReader *o, Constructor *c, CeTree *items) {
 static bool explicit_constructor(GsltReader *o, Theory *t, CeTree *row) {
     bool unit=tag(o,row,"TDeclCoreModUnit") || tag(o,row,"TDeclModUnit");
     bool algebra=unit || tag(o,row,"TDeclCoreMod") || tag(o,row,"TDeclMod");
-    bool wrapped=tag(o,row,"TDeclCoreWrapped") || tag(o,row,"TDeclWrapped");
+    /* A constructor's evaluation policy does not alter its argument
+     * sorts or make a wrapped collection into a bare carrier. */
+    bool wrapped=tag(o,row,"TDeclCoreWrapped") || tag(o,row,"TDeclWrapped") ||
+                 tag(o,row,"TDeclCorePolicyWrapped") || tag(o,row,"TDeclPolicyWrapped");
     CeTree *params=child(row,1);
     Constructor *c=begin_constructor(o,t,row,name_of(o,child(row,0)),introduced_sort(o,t,row),params->len);
-    if (!c || !printed_constant(o,c,child(row,2))) return false;
+    if (!c) return false;
     bool collection_field=false;
     for (size_t i=0;i<params->len;++i) {
         CeTree *param=child(params,i), *type=child(param,param->len-1);
@@ -165,6 +175,7 @@ static bool explicit_constructor(GsltReader *o, Theory *t, CeTree *row) {
         slot->function=!binder && slot->levels;
         if (kind && !install_collection(o,t,param,c,kind,wrapped)) return false;
     }
+    if (!printed_form(o,c,child(row,2))) return false;
     if (wrapped && !collection_field)
         return ce_error(o->error,row->offset,"expected a wrapped collection");
     if (algebra) {
@@ -177,7 +188,7 @@ static bool explicit_constructor(GsltReader *o, Theory *t, CeTree *row) {
                 if (!(c->unit=name_of(o,child(row,5)))) return false;
             } else return ce_error(o->error,row->offset,"unsupported or duplicate modifier of %s",c->name);
         }
-        if (!c->kind || !mods->len || unit!=(c->unit!=NULL) ||
+        if (!c->kind || unit!=(c->unit!=NULL) ||
             (c->flatten && !same(c->element,c->sort)))
             return ce_error(o->error,row->offset,"incompatible collection modifiers on %s",c->name);
     }
@@ -320,7 +331,6 @@ static bool line_constructor_row(GsltReader *o, Theory *t, CeTree *row) {
     if (!c) return false;
     Collection kind=COLLECTION_NONE;
     if (!line_parts(o,t,child(body,1),row->len==3?child(row,1):NULL,c,&kind)) return false;
-    if (!printed_constant(o,c,child(body,1))) return false;
     bool flat=false, wrapped=false, bare=false;
     if (tag(o,body,"RBodyWords")) {
         CeTree *words=child(body,2);
@@ -362,7 +372,46 @@ static bool line_constructor_row(GsltReader *o, Theory *t, CeTree *row) {
         c->bare=bare;
         c->flatten=flat;
     }
-    return !kind || install_collection(o,t,row,c,kind,wrapped);
+    return (!kind || install_collection(o,t,row,c,kind,wrapped)) && printed_form(o,c,child(body,1));
+}
+
+/* Constructors with no word form a graph of sort inclusions. Return
+ * the unique shortest chain in outside-in order, even when checking
+ * the empty value of a list declaration before reading any clauses. */
+static bool injection_path(GsltReader *o, Theory *t, const char *have, const char *need,
+                           Constructor ***path, size_t *length) {
+    if (same(have,need)) { *length=0; return true; }
+    typedef struct { const char *name; size_t parent, distance, ways; Constructor *via; } Choice;
+    Choice *queue=ce_alloc(o->arena,(t->nterms+1)*sizeof(*queue));
+    queue[0]=(Choice){.name=have,.ways=1};
+    size_t count=1;
+    for (size_t i=0;i<count;++i) {
+        Choice *here=queue+i;
+        if (same(here->name,need)) {
+            if (here->ways!=1) return false;
+            *length=here->distance;
+            if (path) {
+                *path=ce_alloc(o->arena,here->distance*sizeof(**path));
+                for (size_t k=0;here->via;here=queue+here->parent) (*path)[k++]=here->via;
+            }
+            return true;
+        }
+        for (size_t k=0;k<t->nterms;++k) {
+            Constructor *c=t->terms+k;
+            if (!c->silent || !same(c->args[0].sort,here->name)) continue;
+            size_t j=0;
+            while (j<count && !same(queue[j].name,c->sort)) ++j;
+            if (j==count) queue[count++]=(Choice){c->sort,i,here->distance+1,here->ways,c};
+            else if (queue[j].distance==here->distance+1) queue[j].ways=2;
+        }
+    }
+    return false;
+}
+
+static Constructor *list_head(GsltReader *o, Theory *t, CeTree *part) {
+    CeTree *token=child(part,0);
+    if (tag(o,part,"PName")) token=child(token,0);
+    return constructor(t,name_of(o,token));
 }
 
 static bool declaration(GsltReader *o, Theory *t, CeTree *row) {
@@ -377,15 +426,11 @@ static bool declaration(GsltReader *o, Theory *t, CeTree *row) {
         return true;
     }
     if (tag(o,row,"TLists") || tag(o,row,"TListsSep")) {
-        Constructor *pair[2];
-        for (size_t i=0;i<2;++i) {
-            CeTree *part=child(row,i+2), *token=child(part,0);
-            if (tag(o,part,"PName")) token=child(token,0);
-            pair[i]=constructor(t,name_of(o,token));
-        }
-        return (ce_is(child(row,0)->spelling,"lists") && pair[0] && pair[1] &&
-                pair[0]->arity==2 && !pair[1]->arity && !pair[0]->args[1].levels &&
-                same(pair[0]->args[1].sort,pair[0]->sort) && same(pair[0]->sort,pair[1]->sort)) ||
+        Constructor *cons=list_head(o,t,child(row,2)), *nil=list_head(o,t,child(row,3));
+        size_t length;
+        return (ce_is(child(row,0)->spelling,"lists") && cons && nil && cons->arity==2 &&
+                !nil->arity && !cons->args[1].levels && same(cons->args[1].sort,cons->sort) &&
+                injection_path(o,t,nil->sort,cons->sort,NULL,&length)) ||
                ce_error(o->error,row->offset,"list notation needs a binary constructor and its empty value");
     }
     if (tag(o,row,"TToken")) {

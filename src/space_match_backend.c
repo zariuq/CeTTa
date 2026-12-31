@@ -1368,7 +1368,9 @@ static bool native_head_candidates(Space *s, Atom *pattern, CettaIndex **out, Ce
         if (length == capacity) {
             if (capacity > SIZE_MAX / sizeof(*rows) / 2u) { free(rows); return false; }
             capacity = capacity ? capacity * 2u : 16u;
-            rows = cetta_realloc(rows, (size_t)capacity * sizeof(*rows));
+            CettaIndex *grown = cetta_realloc(rows, (size_t)capacity * sizeof(*rows));
+            if (!grown) { free(rows); return false; }
+            rows = grown;
         }
         rows[length++] = row;
     }
@@ -1414,6 +1416,7 @@ static __attribute__((noinline)) CettaIndex native_candidates_marked(
         cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_MATCH_NATIVE_CANDIDATES,
                                 live);
         *out = cetta_malloc(sizeof(CettaIndex) * (live ? live : 1));
+        if (!*out) return 0u;
         for (CettaIndex i = 0; i < live; i++) (*out)[i] = i;
         return live;
     }
@@ -1477,6 +1480,7 @@ static CettaIndex native_candidates_atoms(Space *s, Atom *pattern,
         cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_MATCH_NATIVE_CANDIDATES,
                                 s->native.len);
         *out = cetta_malloc(sizeof(CettaIndex) * (s->native.len ? s->native.len : 1));
+        if (!*out) return 0u;
         for (CettaIndex i = 0; i < s->native.len; i++) (*out)[i] = i;
         return s->native.len;
     }
@@ -1884,9 +1888,11 @@ static bool native_count_flat_columns(
         }
         if (!header) {
             CETTA_FRAME_IDENTITY_SCOPE(frame_identity_scope);
-            Atom *candidate =
-                s->overlay_base ? space_match_backend_get_at64(s, logical_index)
-                                : space_get_at64(s, logical_index);
+            /* The count discards its bindings before leaving the row.
+             * Borrow opaque images and keep a decorated copy in scratch. */
+            Atom *candidate = s->overlay_base || !s->native.decorations
+                ? term_universe_peek_atom(s->native.universe, candidate_id)
+                : space_view_at64(s, logical_index, scratch);
             Bindings bindings;
             bindings_init(&bindings);
             bool matched = candidate &&
@@ -13795,7 +13801,11 @@ static bool cetta_join_closed_rows(const SpaceHeadSnapshot *input, Atom *pattern
     SpaceMatchScanStep step;
     while ((step = space_match_scan_next_occurrence(&scan, &occurrence)) ==
             SPACE_MATCH_SCAN_OCCURRENCE) {
-        Atom *row = space_match_scan_occurrence_stored(&scan, occurrence);
+        /* Only the projection test sees the row. The open scan holds it. */
+        if (occurrence.id == CETTA_ATOM_ID_NONE) break;
+        CETTA_LOOK_COVER(asked_when_opened);
+        CETTA_SCOPED_SPACE_OBSERVE(transition, space_match_scan_space(&scan));
+        Atom *row = term_universe_peek_atom(space_match_scan_universe(&scan), occurrence.id);
         if (!row || row->kind == ATOM_VAR) break;
         if (row->kind != ATOM_EXPR || row->expr.len != pattern->expr.len) continue;
         if (!cetta_flat_projectable(row, false)) break;

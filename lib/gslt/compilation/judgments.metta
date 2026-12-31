@@ -199,6 +199,7 @@
              (((UnderFacts $type $stack $test)
                (gslt:binary-form "prove" $test (gslt:inference-value $lang $context $scope $type $stack)))
               ($plain (gslt:unary-form "prove" $plain))))))
+      (search-cutoff (if (== $mode source) search-cutoff (token "...")))
       ((opening $hint $type $body)
        (if (gslt:all-member (gslt:base-sorts $type) (gslt:judgment-sort-names $lang))
            (let* (($used (gslt:append (gslt:inference-names $context) (gslt:opening-names $scope)))
@@ -427,9 +428,11 @@
            (case (gslt:known-after $formals (gslt:names-list (gslt:select-ports $inputs $arguments)) LNil $premises)
              (((Known $names) none) ((gslt:bad $why $unknown) (some (gslt:bad $why ($rests $unknown))))))))
       ($undeclared none))))
+; An inference whose premises are left open concludes nothing, so there is no value that they would have to supply.
 (= (gslt:check-inference $lang $declared $name $context $premises $conclusion)
-   (case (gslt:check-inference-rests $lang $declared $context $premises $conclusion)
-     ((none (gslt:check-absences $declared $name (gslt:inference-names $context) $premises $conclusion)) ($bad $bad))))
+   (if (== $premises (LCons search-cutoff LNil)) none
+       (case (gslt:check-inference-rests $lang $declared $context $premises $conclusion)
+         ((none (gslt:check-absences $declared $name (gslt:inference-names $context) $premises $conclusion)) ($bad $bad)))))
 
 ; A formal belongs to the enclosing rule even if it is only used under fresh.
 (= (gslt:read-goal $lang $declared (dinference $name $context $premises $conclusion))
@@ -621,7 +624,8 @@
 (= (gslt:asked-by (LCons $premise $rest))
    (let $more (gslt:asked-by $rest)
      (case $premise
-       (((judgment $name $arguments) (LCons $name $more))
+       ((search-cutoff $more)
+        ((judgment $name $arguments) (LCons $name $more))
         ((query $name2 $arguments2) (LCons $name2 $more))
         ((absent $call) (gslt:append (gslt:asked-by (LCons $call LNil)) $more))
         ((onceof $one) (gslt:append (gslt:asked-by (LCons $one LNil)) $more))
@@ -736,10 +740,227 @@
              (hyp:lower $layers $checked (gvalue $items $exports $origins $collections $notation) $observations)))
         ($bad $bad)))))
 
+; A question with a strategy of its own for first answers hides the others
+; from its caller, and a registry forks the search it confirms. How `once`
+; and `collect` watch such a search is not worked out.
+(= (gslt:unwatched $ports $items $ordinary)
+   (and (not (== (watch:roots (gslt:declaration-bodies $ordinary)) LNil))
+        (or (not (== (gslt:first-names $ports) LNil)) (not (== (gslt:items-of-kind registry $items) LNil)))))
+; ---- A search in which a clause fits in more ways than one ----
+; A goal takes one way in which a clause fits, and every way is an outcome of
+; its own. A search that `not`, `once` or `collect` watches has to see them
+; all. Its question goes with the clause that takes it, so all ways but one
+; are lost: `not` would hold beside a proof, and `collect` would miss answers.
+; Such a search has no transforms. The program of the definition answers it.
+; A clause fits in several ways if it meets an unknown member of a bag or a set,
+; or if it asks a relation of the host for a value: every row is one way.
+;
+; The calls of a clause in their order, (Call KIND JUDGMENT ARGUMENTS), and the
+; clause itself, (Clause NAME CONTEXT CALLS JUDGMENT INPUTS)
+(= (ways:calls LNil) LNil)
+(= (ways:calls (LCons $p $ps))
+   (let $more (ways:calls $ps)
+     (case $p
+       (((judgment $j $args) (LCons (Call goal $j $args) $more))
+        ((absent (judgment $j2 $args2)) (LCons (Call "not" $j2 $args2) $more))
+        ((query (absence $j3) $args3) (LCons (Call "not" $j3 $args3) $more))
+        ((onceof (judgment $j4 $args4)) (LCons (Call "once" $j4 $args4) $more))
+        ((collecting $_bag $_each (judgment $j5 $args5)) (LCons (Call "collect" $j5 $args5) $more))
+        ((query $relation $values) (LCons (Call row $relation $values) $more))
+        ((proving $sign $type $_other $l $r) (LCons (Call (compared $type) $sign (LCons $l (LCons $r LNil))) $more))
+        ((opening $_hint $_type $body) (gslt:append (ways:calls $body) $more))
+        ((assuming $_fact $body2) (gslt:append (ways:calls $body2) $more))
+        ((allof $_from $_member $body3) (gslt:append (ways:calls (LCons $body3 LNil)) $more))
+        ($_ $more)))))
+(= (ways:clauses $arities LNil) LNil)
+(= (ways:clauses $arities (LCons $declaration $rest))
+   (let $more (ways:clauses $arities $rest)
+     (case $declaration
+       (((dinference $n $c $ps (judgment $j $args))
+         (LCons (Clause $n (undeclared:formals $c) (ways:calls $ps) $j (ways:ports True $arities $j $args)) $more))
+        ((rewrite $n2 $c2 $ps2 $l2 $_r2 $_b2)
+         (LCons (Clause $n2 (undeclared:formals $c2) (ways:calls $ps2) "~>" (LCons $l2 LNil)) $more))
+        ((equation $n3 $c3 $ps3 $l3 $r3 $_b3)
+         (LCons (Clause $n3 (undeclared:formals $c3) (ways:calls $ps3) "=" (LCons $l3 LNil))
+           (LCons (Clause $n3 (undeclared:formals $c3) LNil "=" (LCons $r3 LNil)) $more)))))))
+(= (ways:arities LNil) (LCons ("~>" 1) (LCons ("~>*" 1) LNil)))
+(= (ways:arities (LCons (JudgmentPorts $j $_ $inputs $_2 $_3) $rest)) (LCons ($j (gslt:length $inputs)) (ways:arities $rest)))
+(= (ways:part $inputs $n LNil) LNil)
+(= (ways:part $inputs $n (LCons $x $xs))
+   (let $more (ways:part $inputs (- $n 1) $xs) (if (== $inputs (> $n 0)) (LCons $x $more) $more)))
+(= (ways:ports $inputs $arities $j $args)
+   (case (gslt:str-map-get $arities $j) (((LCons $n $_) (ways:part $inputs $n $args)) ($_ (if $inputs $args LNil)))))
+
+; The first bag or set that patterns can meet in more ways than one. One way is
+; left if the known names say all its members, or all but one when there is no
+; tail. With `none` for the known names it is the first with a member at all.
+(= (ways:unsaid $formals $known LNil) False)
+(= (ways:unsaid $formals $known (LCons $x $xs))
+   (if (or (gslt:member $x $known) (== (gslt:lookup-type $formals $x) none)) (ways:unsaid $formals $known $xs) True))
+(= (ways:open $formals $known LNil) 0)
+(= (ways:open $formals $known (LCons $x $xs))
+   (+ (if (ways:unsaid $formals $known (gslt:names $x)) 1 0) (ways:open $formals $known $xs)))
+(= (ways:met $formals $known LNil) none)
+(= (ways:met $formals $known (LCons $x $xs))
+   (case (case $x
+           (((coll $kind $members $tail)
+             (if (and (not (== $kind vec))
+                      (if (== $known none) (not (== $members LNil))
+                          (> (ways:open $formals $known $members) (if (== $tail none) 1 0))))
+                 (some $x) (ways:met $formals $known $members)))
+            ((apply $_label $fields) (ways:met $formals $known $fields))
+            ((lambda $_hint $body) (ways:met $formals $known (LCons $body LNil)))
+            ((mlambda $_n $_hints $inside) (ways:met $formals $known (LCons $inside LNil)))
+            ((spanned $inner $_span) (ways:met $formals $known (LCons $inner LNil)))
+            ($_ none)))
+     ((none (ways:met $formals $known $xs)) ($found $found))))
+; The names that a match settles without looking into a bag or a set
+(= (ways:settled $t)
+   (case $t
+     (((fvar $x) (LCons $x LNil))
+      ((coll vec $members $tail)
+       (gslt:append (gslt:collect-fields ways:settled $members) (case $tail ((none LNil) ((some $r) (LCons $r LNil))))))
+      ((apply invoke $_call) LNil)
+      ((apply $_label $fields) (gslt:collect-fields ways:settled $fields))
+      ((lambda $_hint $body) (ways:settled $body))
+      ((mlambda $_n $_hints $inside) (ways:settled $inside))
+      ((spanned $inner $_span) (ways:settled $inner))
+      ($_ LNil))))
+(= (ways:fit $formals $known $patterns)
+   (ways:met $formals (gslt:append (gslt:collect-fields ways:settled $patterns) $known) $patterns))
+; The head is matched first, then the answers of each call: (Way KIND JUDGMENT
+; PATTERN), and `once` and `collect` match their answers in their own search.
+(= (ways:answers $arities $formals $known LNil) none)
+(= (ways:answers $arities $formals $known (LCons (Call $kind $j $args) $calls))
+   (case (if (== $kind row)
+             (if (== (ways:open $formals $known $args) 0) none (some (apply $j $args)))
+             (ways:fit $formals $known (ways:ports False $arities $j $args)))
+     ((none (ways:answers $arities $formals (gslt:append (gslt:names-list $args) $known) $calls))
+      ((some $x) (some (Way $kind $j $x))))))
+(= (ways:several $arities (Clause $_name $formals $calls $j $inputs))
+   (case (ways:fit $formals LNil $inputs)
+     ((none (ways:answers $arities $formals (gslt:names-list $inputs) $calls))
+      ((some $x) (some (Way goal $j $x))))))
+
+; An equation converts a member of a collection, in one way for each member. A
+; clause can tell if it looks at members, or if it compares two terms with a
+; collection inside: by a premise, or by a name that it writes twice.
+(= (ways:holding $rules $sorts)
+   (let $more (ways:grown $rules $sorts)
+     (if (== (gslt:length $more) (gslt:length $sorts)) $sorts (ways:holding $rules $more))))
+(= (ways:grown LNil $sorts) $sorts)
+(= (ways:grown (LCons (grule $_label $sort $params $_syntax $_form) $rules) $sorts)
+   (ways:grown $rules (if (gslt:member $sort $sorts) $sorts (if (ways:any-holds $sorts $params) (LCons $sort $sorts) $sorts))))
+(= (ways:any-holds $sorts LNil) False)
+(= (ways:any-holds $sorts (LCons $param $more))
+   (if (ways:holds $sorts (gslt:param-type $param)) True (ways:any-holds $sorts $more)))
+(= (ways:holds $sorts $type)
+   (case $type
+     (((tcoll vec $e) (ways:holds $sorts $e))
+      ((tcoll $_kind $_e2) True)
+      ((tarrow $_d $c) (ways:holds $sorts $c))
+      ((tpi $_name $_d2 $c2) (ways:holds $sorts $c2))
+      ((tmulti $b) (ways:holds $sorts $b))
+      ($base (not (== (gslt:filter-out (gslt:base-sorts $base) (gslt:filter-out (gslt:base-sorts $base) $sorts)) LNil))))))
+(= (ways:held $sorts $formals LNil) LNil)
+(= (ways:held $sorts $formals (LCons $x $xs))
+   (let $more (ways:held $sorts $formals $xs)
+     (case (gslt:lookup-type $formals $x)
+       (((some $type) (if (ways:holds $sorts $type) (LCons $x $more) $more)) (none $more)))))
+(= (ways:twice LNil) LNil)
+(= (ways:twice (LCons $x $xs)) (if (gslt:member $x $xs) (LCons $x (ways:twice $xs)) (ways:twice $xs)))
+; A name written twice tells nothing if one of its places is an argument for
+; which every caller has a term without a collection, or its own argument.
+(= (ways:place $x LNil $i) none)
+(= (ways:place $x (LCons $y $ys) $i) (if (== $y (fvar $x)) (some $i) (ways:place $x $ys (+ $i 1))))
+(= (ways:supplied $sorts $j $i LNil) True)
+(= (ways:supplied $sorts $j $i (LCons (Clause $_name $formals $calls $own $inputs) $more))
+   (if (ways:supplies $sorts $formals $j $i (if (== $own $j) (gslt:nth $inputs $i) none) $calls)
+       (ways:supplied $sorts $j $i $more) False))
+(= (ways:supplies $sorts $formals $j $i $passed LNil) True)
+(= (ways:supplies $sorts $formals $j $i $passed (LCons (Call $_kind $called $args) $calls))
+   (if (if (== $called $j)
+           (case (gslt:nth $args $i)
+             ((none False)
+              ((some $x) (or (== (some $x) $passed)
+                             (and (== (ways:met $formals none (LCons $x LNil)) none)
+                                  (== (ways:held $sorts $formals (gslt:names $x)) LNil))))))
+           True)
+       (ways:supplies $sorts $formals $j $i $passed $calls) False))
+(= (ways:compares $sorts $all $j $inputs LNil) none)
+(= (ways:compares $sorts $all $j $inputs (LCons $x $xs))
+   (if (case (ways:place $x $inputs 0) ((none False) ((some $i) (ways:supplied $sorts $j $i $all))))
+       (ways:compares $sorts $all $j $inputs $xs) (some (Way goal $j (fvar $x)))))
+(= (ways:weighed $sorts $j LNil) none)
+(= (ways:weighed $sorts $j (LCons (Call $kind $sign $args) $calls))
+   (case $kind
+     (((compared $type)
+       (if (and (or (== $sign "=") (== $sign "/=")) (ways:holds $sorts $type))
+           (let (LCons $x $_) $args (some (Way goal $j $x))) (ways:weighed $sorts $j $calls)))
+      ($_ (ways:weighed $sorts $j $calls)))))
+(= (ways:outputs $arities LNil) LNil)
+(= (ways:outputs $arities (LCons (Call $_kind $j $args) $calls))
+   (gslt:append (ways:ports False $arities $j $args) (ways:outputs $arities $calls)))
+(= (ways:converted $arities none $all $clause) none)
+(= (ways:converted $arities (some $sorts) $all (Clause $_name $formals $calls $j $inputs))
+   (case (ways:met $formals none (gslt:append $inputs (ways:outputs $arities $calls)))
+     (((some $x) (some (Way goal $j $x)))
+      (none (case (ways:weighed $sorts $j $calls)
+              ((none (ways:compares $sorts $all $j $inputs (ways:twice (ways:held $sorts $formals (gslt:names-list $inputs)))))
+               ($found $found)))))))
+
+(= (ways:searches (Clause $_name $_formals $calls $_j $_inputs)) (ways:watched $calls))
+(= (ways:watched LNil) LNil)
+(= (ways:watched (LCons (Call $kind $j $_args) $calls))
+   (if (not (langdef:host-value? "string" $kind)) (ways:watched $calls) (LCons ($kind $j) (ways:watched $calls))))
+(= (ways:watching $edges $j LNil) none)
+(= (ways:watching $edges $j (LCons ($kind $root) $more))
+   (if (or (== $j "=") (gslt:member $j (gslt:leads-to $edges (LCons $root LNil) LNil))) (some ($kind $root))
+       (ways:watching $edges $j $more)))
+(= (ways:first $arities $edges $sorts $all $searches LNil) none)
+(= (ways:first $arities $edges $sorts $all $searches (LCons $clause $rest))
+   (case (case (ways:several $arities $clause) ((none (ways:converted $arities $sorts $all $clause)) ($found $found)))
+     ((none (ways:first $arities $edges $sorts $all $searches $rest))
+      ((some (Way $kind $j $x))
+       (case (if (or (== $kind "once") (== $kind "collect")) (some ($kind $j))
+                 (let (Clause $_name $_formals $_calls $own $_inputs) $clause (ways:watching $edges $own $searches)))
+         ((none (ways:first $arities $edges $sorts $all $searches $rest))
+          ((some $search)
+           (let (Clause $name $_formals2 $_calls2 $_own2 $_inputs2) $clause
+             (some (gslt:invalid "a search by transforms takes one way in which a clause fits, and here a clause has more: ask the definition as a program (gslt:to-metta)"
+                     ($search $name (ways:shown $x))))))))))))
+(= (ways:refused $ports $items $source (language $_name $_types $terms $equations $rules))
+   (let* (($arities (gslt:str-map-build (ways:arities $ports)))
+          ($all (gslt:append $source (gslt:append $rules $equations)))
+          ($clauses (ways:clauses $arities $all))
+          ($searches (gslt:collect-fields ways:searches $clauses)))
+     (if (== $searches LNil) none
+         (ways:first $arities (gslt:str-map-build (gslt:asked-edges $all (gslt:computed-edges $ports)))
+           (if (or (== $equations LNil) (not (gslt:has-collection-operation $terms))) none
+               (some (ways:holding (gslt:term-rules (gslt:items-of-kind term $items)) LNil)))
+           $clauses $searches $clauses))))
+; A pattern in a message: names, constructors and the tail of a collection
+(= (ways:shown $t)
+   (case $t
+     (((fvar $x) $x)
+      ((apply invoke $_call) "?")
+      ((apply $label LNil) $label)
+      ((apply $label2 $fields) (str:concat $label2 (str:concat "(" (str:concat (ways:listed $fields "") ")"))))
+      ((coll $_kind $members $tail)
+       (str:concat "{" (str:concat (ways:listed $members (case $tail ((none "") ((some $r) (str:concat "..." $r))))) "}")))
+      ($_ ".."))))
+(= (ways:listed LNil $tail) $tail)
+(= (ways:listed (LCons $x $xs) $tail)
+   (let $more (ways:listed $xs $tail) (if (== $more "") (ways:shown $x) (str:concat (ways:shown $x) (str:concat ", " $more)))))
+
 (= (gslt:compile-declarations $lang $value $observations)
    (case (gslt:goals-of layered $lang $value $observations)
      (((Goals $reading $ports $clauses $items $ordinary)
-       (gslt:step-program $reading $ports $clauses $items $ordinary))
+       (if (gslt:unwatched $ports $items $ordinary)
+           (gslt:invalid "once and collect have no transforms beside first answers or a registry" (gslt:first-names $ports))
+           (case (ways:refused $ports $items (gslt:declaration-bodies $ordinary) $reading)
+             ((none (gslt:step-program $reading $ports $clauses $items $ordinary))
+              ((some $refused) $refused)))))
       ($bad $bad))))
 
 ; The checked reading retains only structural equations. Each formed

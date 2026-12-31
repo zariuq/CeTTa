@@ -1,5 +1,6 @@
 /* Reopen each generated predicate module using only its bytes and
- * the public API. The catalogue is produced by tests/gslt/agreement.metta. */
+ * the public API. The catalogue is produced by tests/gslt/agreement.metta
+ * or linked.metta. A theory that only the library compiles has no module here. */
 #define _POSIX_C_SOURCE 200809L
 #include "oslf.h"
 #include <stdlib.h>
@@ -28,7 +29,7 @@ static bool reopen(const char *entry, CettaGsltLibrary library, size_t *construc
 int main(int argc, char **argv) {
     CettaGsltLibrary library={.directories=(const char *const *)(argv+1),.count=(size_t)(argc-1)};
     char *line=NULL;
-    size_t capacity=0, accepted=0, missing=0, declined=0, unresolved=0, constructors=0;
+    size_t capacity=0, accepted=0, missing=0, general=0, declined=0, unresolved=0, constructors=0;
     while (getline(&line,&capacity,stdin)>=0) {
         char *path=strchr(line,' '), *name=path?strchr(path+1,' '):NULL;
         if (!path || !name) {
@@ -39,6 +40,7 @@ int main(int argc, char **argv) {
         *path++=0;
         *name='#';
         path[strcspn(path,"\r\n")]=0;
+        if (!strcmp(line,"general")) { ++general; continue; }
         if (!strcmp(line,"declined")) { ++declined; continue; }
         if (!strcmp(line,"unresolved")) { ++unresolved; continue; }
         if (strcmp(line,"shared") || !reopen(path,library,&constructors)) {
@@ -49,7 +51,7 @@ int main(int argc, char **argv) {
         ++accepted;
     }
     free(line);
-    printf("Reopened %zu predicate modules with %zu constructors. %zu missing, %zu source refusals, %zu unresolved imports.\n",
-            accepted,constructors,missing,declined,unresolved);
+    printf("Reopened %zu predicate modules with %zu constructors. %zu missing, %zu left to the library, %zu source refusals, %zu unresolved imports.\n",
+            accepted,constructors,missing,general,declined,unresolved);
     return !accepted || missing || ferror(stdin) || fflush(stdout);
 }

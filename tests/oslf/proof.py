@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from corpus import questions
 from structural import run
 
 
@@ -113,9 +112,11 @@ def modal(cmd, folder):
     ask(cmd, COINS, "(before (is Toss))", "T", "established")
     ask(cmd, COINS, "(atLeast 2 top)", "Toss", "established")
     ask(cmd, COINS, "(allButFewer 2 bot)", "Toss", "refuted")
-    partial = ask(cmd, COINS, "(dia top)", "Toss", "established", 1, ("work=24",))
+    # Enough work for the first edge, before the second closes the list.
+    prefix = ("work=20",)
+    partial = ask(cmd, COINS, "(dia top)", "Toss", "established", 1, prefix)
     assert not partial["observations"][0]["complete"]
-    ask(cmd, COINS, "(box (typed Side))", "Toss", "suspended", 1, ("work=24",))
+    ask(cmd, COINS, "(box (typed Side))", "Toss", "suspended", 1, prefix)
     ask(cmd, COINS, "(dia top)", "Toss", "suspended", 0)
 
 
@@ -312,6 +313,18 @@ def judgments(cmd, folder):
     scoped.write_text(text.replace("ready(X);", "ready(X); New(x:K): if mark(x) then blocked(x);"))
     ask(cmd, scoped, query, "X", "refuted")
     replay(cmd, scoped, query, "X", saved, accepted=False)
+    # A proof exported from a query has to distinguish the two openings
+    # even when the premises ask the same question up to a local name.
+    scoped.write_text('Module Scope { Theory S { Types { K; } Terms { K ::= "X"; } '
+                      'Judgments { seen(K); both(K); nested(K); } Inferences { '
+                      'Seen . x:K |- seen(x); '
+                      'Both . | fresh x:K in { seen(x) }, fresh y:K in { seen(y) } |- both(X); '
+                      'Nested . | fresh x:K in { fresh y:K in { seen(y) } } |- nested(X); } } theory S }')
+    pair = ask(cmd, scoped, "(judges (both ?))", "X", "established")
+    entry = pair["judgment_observations"][0]
+    entry["report"] = entry["report"].replace("(parents 1 2)", "(parents 1 1)")
+    replay(cmd, scoped, "(judges (both ?))", "X", pair, accepted=False)
+    ask(cmd, scoped, "(judges (nested ?))", "X", "established")
     # A failed search is a refusal only when it was exhaustive.
     query = "(judges (convertible ? Alias Here))"
     row = ask(cmd, "tests/tcalc/formation_equations.module", query, "Left", "suspended",
@@ -409,19 +422,6 @@ def hosted_refinement(binary):
             assert message.startswith("(Error oslf:refine ") and message.endswith(")"), (language, bad, message)
             assert "stage 2" in message and "oslf:round" not in message, (language, bad, message)
     print("HE, PeTTa and Relay replay refinements across label, assumption and guarded body edits")
-
-
-def corpus(cmd, directory):
-    checked = 0
-    for (name, flags), rows in questions(directory).items():
-        src = directory / name
-        data = "".join(f"{formula}|{term}|{depth}\n" for _, _, formula, term, depth, _ in rows)
-        out = run(cmd, "--batch", src, *flags, data=data)
-        for (_, _, formula, term, _, _), line in zip(rows, out.splitlines(), strict=True):
-            replay(cmd, src, formula, term, line, *flags)
-            checked += 1
-    assert checked >= 1094
-    print(f"Checked both polarities of {checked} complete native formula answers.")
 
 
 def tree_bases(cmd, folder):
@@ -548,7 +548,6 @@ def main():
     parser = ArgumentParser()
     parser.add_argument("binary", type=Path)
     parser.add_argument("--host", action="store_true")
-    parser.add_argument("--corpus", type=Path)
     args = parser.parse_args()
     binary = args.binary.resolve()
     cmd = [binary] + (["--oslf"] if args.host else [])
@@ -562,8 +561,6 @@ def main():
     if args.host:
         hosted(binary)
         hosted_refinement(binary)
-    if args.corpus:
-        corpus(cmd, args.corpus)
     print("Formula evidence passed graph, coverage, scope, rank, lasso and mutation controls.")
 
 

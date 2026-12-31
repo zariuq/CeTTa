@@ -8,6 +8,7 @@
 #include "match_decision.h"
 #include "prepared_pure_native.h"
 #include "space.h"
+#include "space_match_scan.h"
 
 /*
  * Revision-pinned machine for the deterministic, effect-free equation
@@ -145,9 +146,12 @@ typedef enum {
     CETTA_PREPARED_PURE_COMPILE_STABLE_REFUSED,
 } CettaPreparedPureCompileStatus;
 
+/* The demands a refusal can hold for: one answer, all answers, and at most
+ * one answer. */
 enum {
     CETTA_PREPARED_PURE_REFUSE_SCALAR = 1u,
     CETTA_PREPARED_PURE_REFUSE_ANSWERS = 2u,
+    CETTA_PREPARED_PURE_REFUSE_OPTIONAL = 4u,
 };
 
 /* Preparation metadata, never an evaluation outcome. A failure can certify
@@ -161,10 +165,8 @@ typedef struct {
 } CettaPreparedPureCompileReport;
 
 static inline bool cetta_prepared_pure_compile_refused(
-        const CettaPreparedPureCompileReport *report, Space *space, bool answers) {
-    return report &&
-        (report->refusals & (answers ? CETTA_PREPARED_PURE_REFUSE_ANSWERS
-                                   : CETTA_PREPARED_PURE_REFUSE_SCALAR)) != 0u &&
+        const CettaPreparedPureCompileReport *report, Space *space, uint8_t demand) {
+    return report && (report->refusals & demand) != 0u &&
         space_theory_token_matches_live_space(report->source, space);
 }
 /* Whether an open caller can request a prepared entry without proving
@@ -298,7 +300,22 @@ typedef enum {
     /* The complete expression is syntax data. Substitute lexical slots and
      * build its fields without interpreting a head or demanding an operand. */
     CETTA_PREPARED_PURE_EXPRESSION_DATA,
+    /* A question to a space, which is a match or an expression around one
+     * that asks no more of it than CettaPreparedPureAsk says. */
+    CETTA_PREPARED_PURE_EXPRESSION_ASK,
+    /* A symbol that names the space the program runs in, and stands for it. */
+    CETTA_PREPARED_PURE_EXPRESSION_SELF,
 } CettaPreparedPureExpressionViewState;
+/* What a match is asked for. */
+typedef enum {
+    /* The match alone: the answer for the one atom that fits.  Without one
+     * there is no answer; several are the evaluator's. */
+    CETTA_PREPARED_PURE_ASK_ONE = 0,
+    /* The answer for the first atom that fits, as the dialect reads them. */
+    CETTA_PREPARED_PURE_ASK_FIRST,
+    /* A truth value: whether the match has an answer. */
+    CETTA_PREPARED_PURE_ASK_ANY,
+} CettaPreparedPureAsk;
 typedef enum {
     CETTA_PREPARED_PURE_PROJECT_SOURCE = 0,
     /* Dispatch the outer application; retain its children's source roles. */
@@ -314,10 +331,17 @@ typedef struct {
     Atom *projected;
     CettaPreparedPureProjectionMode projection_mode;
     CettaPreparedPureValueObservation observation;
+    /* ASK: the match, and the children that lead to it from the expression;
+     * ANY: the truth value of the expression where the match has an answer. */
+    CettaPreparedPureAsk ask;
+    Atom *match;
+    CettaExprIndex match_path[2];
+    uint8_t match_depth;
+    bool found;
 } CettaPreparedPureExpressionView;
 /* Classify dialect-owned expression forms before the generic constructor
  * fallback, and the symbols a dialect reserves for its own evaluator (only
- * canonical-only is read for a symbol).  A projection names the source child which is the form's value;
+ * canonical-only and self are read for a symbol).  A projection names the source child which is the form's value;
  * an observation names a pure outer-value discriminator whose operand is
  * data rather than an evaluation position.  Decline prevents an unhandled
  * form from falling through as inert syntax after shared prepared
@@ -335,6 +359,23 @@ typedef CettaPreparedPureExpressionViewState
 (*CettaPreparedPureExpressionViewFn)(
     Space *space, const Atom *expression, const CettaComputationPlan *computation,
     CettaPreparedPureExpressionView *view);
+
+/* The words of a dialect around a match M: (ONCE M) is its first answer, and
+ * (NONE (collapse M)) says whether it has none. Without a word NONE a comparison
+ * of the collected answers with () says so. */
+typedef struct {
+    SymbolId once;
+    SymbolId none[2];
+} CettaPreparedPureAskWords;
+
+/* Whether EXPRESSION is, by its shape, a question to a space: (match S P T),
+ * or such a match with WORDS around it, in VIEW as an ASK.  The dialect knows
+ * whether the words mean that. */
+bool cetta_prepared_pure_question(const Atom *expression, CettaPreparedPureAskWords words,
+                                  CettaPreparedPureExpressionView *view);
+
+/* Whether PROGRAM asks spaces: then its answer depends on their atoms too. */
+bool cetta_prepared_pure_program_asks(const CettaPreparedPureProgram *program);
 
 /* A closed single-result program cannot represent a branch whose selected
  * arm has no answer.  Detect that direct answer-effect boundary before
@@ -437,10 +478,26 @@ typedef struct {
     uint64_t words[11];
 } CettaPreparedPureOwnershipStamp;
 
+/* How a dialect's match reads a space. */
+typedef struct {
+    /* The space that NAMED, a word or a value, stands for in a program of
+     * SPACE, to be asked for atoms of HEAD; NULL where the evaluator has to
+     * read it. */
+    Space *(*space)(void *context, Space *space, Atom *named, SymbolId head);
+    /* The order in which it meets the atoms. */
+    SpaceMatchScanOrder order;
+    /* Whether VALUE, a part of a stored atom, is itself what a name bound to
+     * it gives: not where the dialect evaluates the answer of a match and
+     * something in it computes.  NULL: always. */
+    bool (*value)(void *context, Space *space, Atom *value);
+} CettaPreparedPureQuestions;
+
 typedef struct {
     void *context;
     const void *root;
     CettaCallResultPolicy result_policy;
+    /* NULL: this program asks no space, and an ASK is the evaluator's. */
+    const CettaPreparedPureQuestions *questions;
     /* Applying a symbol supplied as a value can enter an ordinary pure
      * equation on ready operands. Recheck live redirects on every reuse. */
     bool (*value_head_admitted)(Space *space, SymbolId head);
@@ -768,15 +825,12 @@ bool cetta_prepared_pure_program_has_multiple_calls(
 bool cetta_prepared_pure_program_returns_optional(
     const CettaPreparedPureProgram *program);
 
-/* A run that is given back to the host's evaluator has done its calls for
- * nothing, and the evaluator may come to a call of the same function at every
- * level of the same recursion.  So the host says when it takes a call back
- * after a run, because the run declined or its outcome is for the evaluator to
- * give; and it asks before a run whether to leave the call to the evaluator.
- * That is so for as many calls as the run given back was worth: the work for
- * nothing stays in proportion to the evaluator's own. */
-void cetta_prepared_pure_program_given_back(CettaPreparedPureProgram *program);
-bool cetta_prepared_pure_program_rests(CettaPreparedPureProgram *program);
+/* What the last run was worth, in calls of the ordinary evaluator.  A host
+ * that takes the call back after a run, because the run declined or its
+ * outcome is for the evaluator to give, has lost as much
+ * (cetta_prepared_retry_refused). */
+uint64_t cetta_prepared_pure_program_run_worth(
+    const CettaPreparedPureProgram *program);
 
 /* The compiled node graph only selects, constructs, or observes values.
  * It neither interprets argument syntax nor matches/binds caller variables.

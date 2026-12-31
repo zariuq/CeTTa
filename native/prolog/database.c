@@ -393,7 +393,7 @@ typedef union {
 } Part;
 
 static inline uint64_t deep_column(unsigned column) {
-    return (uint64_t)(column + PL_MAX_ARITY) << 32;
+    return PL_DEEP_KEY | (uint64_t)column << 32;
 }
 static inline uint64_t deep_key(Pl *p, uint64_t outer, Term *term, const Atom *atom,
                                 uint32_t *remaining) {
@@ -883,7 +883,7 @@ bool pl_assigned_before(const Pl *p, size_t known, Name name, uint64_t arity, bo
         return false;
     if (known == SIZE_MAX || (open && p->assigned.open_from && known >= p->assigned.open_from))
         /* No program sees the records of waiting goals. */
-        return *name != '$' || (strcmp(name, "$attribute") && strcmp(name, "$waits") && strcmp(name, "$clpfd"));
+        return *name != '$' || (strcmp(name, "$attribute") && strcmp(name, "$waits") && strcmp(name, "$law"));
     return noted(&p->assigned, known, name, (int64_t)arity);
 }
 bool pl_assigned(const Pl *p, Name name, uint64_t arity) {
@@ -1894,8 +1894,6 @@ static Term *body_goal(Pl *p, Term *t, PlInside *in, void *data) {
         t = pl_named(p, pl_name(t), 0);
     if (!pl_callable(t))
         return no_body(p, b);
-    if (!pl_procedure_arity(p, pl_arity(t)))
-        return NULL;
     Op op = pl_name_opcode(p, pl_name(t), pl_arity(t));
     b->guards |= op == DETERMINE_REST;
     if (b->clause && op == UNIFY) {
@@ -2718,8 +2716,6 @@ Term *pl_owner_indicator(Pl *p, const Pred *pred) {
 /* Runtime updates follow the local import, even when the owner has
  * no remaining rows. Only a source definition overrides a weak import. */
 Pred *pl_writable_predicate(Pl *p, Name module, Name name, unsigned arity) {
-    if (!pl_procedure_arity(p, arity))
-        return NULL;
     Pred *pred = pl_effective_pred(pl_pred_in(p, module, name, arity, true));
     if (pred->protected || pred->system_link || (pred->defined && !pred->dynamic)) {
         pl_permission(p, "modify", "static_procedure", pl_owner_indicator(p, pred));
@@ -2938,8 +2934,6 @@ static bool add(Pl *p, Term *source, bool front, PlInsertion insertion, Moved *m
         head = pl_named(p, pl_name(head), 0);
     if (!pl_callable(head))
         return pl_type(p, "callable", head);
-    if (!pl_procedure_arity(p, pl_arity(head)))
-        return false;
     PlParts parts = {given.neck, head, head, p->fact.term, p->fact.term, false, 0, 0};
     Body goals = {.clause = source, .context = context, .whole = given.body};
     if (given.guard)

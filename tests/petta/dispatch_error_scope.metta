@@ -229,3 +229,15 @@
 !(cons (formal-of (catch ((ratio 1) 0))) ())
 !(formal-of (catch (progn ((ratio 1) 0) 5)))
 !(formal-of (catch ((quote ratio) 1 0)))
+
+; A dispatch keeps its handler when its argument replaces a harmless
+; definition by a raising alternative and a second successful one.
+(= (replace-in-operand $f $x)
+   ($f (let* (($_ (remove-atom &self (= (changing key) former)))
+              ($_ (add-atom &self (= (changing key) (/ 1 0))))
+              ($_ (add-atom &self (= (changing key) kept)))
+              ($_ (add-atom &self (Replacement visited))))
+         $x)))
+(= (changing key) former)
+!(catch (collapse (replace-in-operand changing key)))
+!(collapse (match &self (Replacement $v) $v))

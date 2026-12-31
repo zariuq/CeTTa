@@ -99,8 +99,8 @@
     {
       "source": "gslt_execution_contracts.metta",
       "output": "gslt_execution_contracts.metta",
-      "source_sha256": "6d54a0745bc7d7bc75237cafd8724b513b3390580650b954ccf6205c39ecb1a6",
-      "output_sha256": "67b989cefba8645c056e344533db9a93192e31e3eae3a15af66701dcc529e41c",
+      "source_sha256": "4f8215c963dfa407c0f5993b145746f4b46a0599a734e3605c3851b8d2baa0ba",
+      "output_sha256": "42b809e577597304728e77d6a0236f6712d522845afbfdb8237be29dcc084af5",
       "edits": 4,
       "code_diagnostics": 0
     },
@@ -209,7 +209,7 @@
     {
       "source": "lang.metta",
       "output": "lang.metta",
-      "source_sha256": "c6d765d5cde7bcfd82fb7a7aa79745b738bb8b9640291cdd2541bc7d98e76800",
+      "source_sha256": "bed57412bb8df954106fb49446f63b637e332a41f28a5bdfea326a7be523f38d",
       "output_sha256": "c95cc94f088a4cbafd1eb2fd922e44300461eedebd9ca52b81cdf74316613bc6",
       "authored": true
     },
@@ -782,7 +782,7 @@
     {
       "source": "host_io.metta",
       "generator": "library_spelling.py",
-      "output_sha256": "f49f697503759f5df0333590e8f60a363852a7e5068c2f4f4b47faabf0e2806d"
+      "output_sha256": "abb89183650ca93eca87ce8017e36b0eeb412bf680b3c4f822e7551c6918ffa3"
     },
     {
       "source": "lib_tensor.metta",
@@ -802,7 +802,7 @@
     {
       "source": "oslf.metta",
       "generator": "library_spelling.py",
-      "output_sha256": "a1f69442d0dfc0493cf5435e55751eece89c9fa323e8b025012da4f312a95ded"
+      "output_sha256": "94832bb684db59ac2df6de2d88b31bd9d55f552dbf5e372eab1382bd4982891c"
     },
     {
       "source": "outcome_compile.metta",
@@ -822,7 +822,7 @@
     {
       "source": "syntax.metta",
       "generator": "library_spelling.py",
-      "output_sha256": "eaa374c278ca694f918cc8069cb608701dec6dc7248d81aaa2c11ec29fd5c62c"
+      "output_sha256": "92466502057d5a43bdbbac643dff857f59aea86e2323bd0322f4dc2cf29ca399"
     },
     {
       "source": "tar.metta",
@@ -832,7 +832,7 @@
     {
       "source": "tcalc.metta",
       "generator": "library_spelling.py",
-      "output_sha256": "7d89fe921e5223469a8a33b4ad3d0f91cae420651d0b8dc7b4fb0875125b56ba"
+      "output_sha256": "b63e6c5531513d5efa862fe4479a76a11ff72be83b029687fe1b760b56d6792a"
     },
     {
       "source": "toml.metta",

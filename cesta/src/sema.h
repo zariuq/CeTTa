@@ -203,6 +203,10 @@ typedef struct {
     unsigned kind;
 } CeFieldUse;
 
+/* A later declaration of a function, with the type written there: the entity's
+   own type keeps the typedef names of the first. */
+typedef struct { CeEntity *entity; const CeTree *node; CeType *type; } CeRedeclaration;
+
 typedef struct CeSema {
     CeArena arena;
     const CeGrammar *grammar;
@@ -210,6 +214,8 @@ typedef struct CeSema {
     unsigned *kinds;              /* production -> CE_K_* */
     CeEntity **entities;
     size_t nentities, entity_capacity;
+    CeRedeclaration *redeclarations;
+    size_t nredeclarations, redeclaration_capacity;
     CeUse *uses;
     size_t nuses, use_capacity;
     CePointerMap use_of;          /* node -> CeUse index+1 */

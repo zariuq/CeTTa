@@ -46,28 +46,59 @@ static MgPf *pf_tlam(MgElab *e, MgTp *a, MgPf *p) { return pck(e, mg_pf_tlam(e->
 static MgTm *tmsubst(MgElab *e, MgTm *m, uint32_t j, MgTm *n) {
     if (m->fv <= j)
         return m;
+    bool use_memo = m->height >= 3u;
+    const void *key_n = n;
+    if (use_memo) {
+        /* When exact free-index bitmask proves DB(j) does not occur free in m,
+         * substitution only shifts indices > j down by 1 and is independent of n. */
+        if ((m->dbmask & UINT64_C(0x8000000000000000)) && j < 63u &&
+            (((m->dbmask >> j) & 1u) == 0u))
+            key_n = NULL;
+        MgTm *hit = mg_store_memo_get(e->s, MG_MEMO_MGE_SUBST, m, key_n, j, 0);
+        if (hit)
+            return hit;
+    }
+    MgTm *r;
     switch (m->tag) {
     case MG_TM_DB:
         if (m->n == j)
-            return j == 0 ? n : mge_tmshift(e, 0u, (int32_t)j, n);
-        return m->n > j ? mge_tm_db(e, m->n - 1u) : m;
-    case MG_TM_TAP:
-        return mge_tm_tap(e, tmsubst(e, m->f, j, n), m->tp);
+            r = j == 0 ? n : mge_tmshift(e, 0u, (int32_t)j, n);
+        else
+            r = m->n > j ? mge_tm_db(e, m->n - 1u) : m;
+        break;
+    case MG_TM_TAP: {
+        MgTm *f = tmsubst(e, m->f, j, n);
+        r = f == m->f ? m : mge_tm_tap(e, f, m->tp);
+        break;
+    }
     case MG_TM_AP: {
         MgTm *x = tmsubst(e, m->x, j, n);
-        return mge_tm_ap(e, tmsubst(e, m->f, j, n), x);
+        MgTm *f = tmsubst(e, m->f, j, n);
+        r = (f == m->f && x == m->x) ? m : mge_tm_ap(e, f, x);
+        break;
     }
     case MG_TM_IMP: {
         MgTm *x = tmsubst(e, m->x, j, n);
-        return mge_tm_imp(e, tmsubst(e, m->f, j, n), x);
+        MgTm *f = tmsubst(e, m->f, j, n);
+        r = (f == m->f && x == m->x) ? m : mge_tm_imp(e, f, x);
+        break;
     }
-    case MG_TM_LAM:
-        return mge_tm_lam(e, m->tp, tmsubst(e, m->f, j + 1u, n));
-    case MG_TM_ALL:
-        return mge_tm_all(e, m->tp, tmsubst(e, m->f, j + 1u, n));
+    case MG_TM_LAM: {
+        MgTm *b = tmsubst(e, m->f, j + 1u, n);
+        r = b == m->f ? m : mge_tm_lam(e, m->tp, b);
+        break;
+    }
+    case MG_TM_ALL: {
+        MgTm *b = tmsubst(e, m->f, j + 1u, n);
+        r = b == m->f ? m : mge_tm_all(e, m->tp, b);
+        break;
+    }
     default:
         return m;
     }
+    if (use_memo)
+        mg_store_memo_put(e->s, MG_MEMO_MGE_SUBST, m, key_n, j, 0, r);
+    return r;
 }
 
 /* syntax.ml tmtpsubst m cl */
@@ -1215,17 +1246,25 @@ struct Mt {
     const Mt *x, *y;       /* TPAP x; AP x y; LAM/ALL body x; IMP x y */
     const Mt **sigma;      /* VAR */
     uint32_t sigma_len;
+    MgTm *orig;            /* non-NULL iff metavariable-free and equal to this MgTm */
 };
 
 static const Mt *mt(MgElab *e, uint8_t tag, uint32_t n, MgTp *a, const Mt *x, const Mt *y) {
     Mt *m = TMP(e, Mt);
-    *m = (Mt){tag, n, a, x, y, NULL, 0u};
+    *m = (Mt){tag, n, a, x, y, NULL, 0u, NULL};
+    return m;
+}
+
+static const Mt *mt_ground(MgElab *e, uint8_t tag, uint32_t n, MgTp *a,
+                           const Mt *x, const Mt *y, MgTm *orig) {
+    Mt *m = TMP(e, Mt);
+    *m = (Mt){tag, n, a, x, y, NULL, 0u, orig};
     return m;
 }
 
 static const Mt *mt_var(MgElab *e, uint32_t n, const Mt **sigma, uint32_t len) {
     Mt *m = TMP(e, Mt);
-    *m = (Mt){M_VAR, n, NULL, NULL, NULL, sigma, len};
+    *m = (Mt){M_VAR, n, NULL, NULL, NULL, sigma, len, NULL};
     return m;
 }
 
@@ -1234,6 +1273,8 @@ static const Mt *mt_db(MgElab *e, uint32_t i) { return mt(e, M_DB, i, NULL, NULL
 static bool mt_eq(const Mt *p, const Mt *q) {
     if (p == q)
         return true;
+    if (p->orig && q->orig)
+        return p->orig == q->orig;
     if (p->tag != q->tag || p->n != q->n || p->a != q->a)
         return false;
     switch (p->tag) {
@@ -1255,26 +1296,28 @@ static bool mt_eq(const Mt *p, const Mt *q) {
 
 static const Mt *tm_to_mtm(MgElab *e, MgTm *q) {
     switch (q->tag) {
-    case MG_TM_DB: return mt_db(e, q->n);
-    case MG_TM_NAME: return mt(e, M_TMH, q->n, NULL, NULL, NULL);
-    case MG_TM_PRIM: return mt(e, M_PRIM, q->n, NULL, NULL, NULL);
-    case MG_TM_TAP: return mt(e, M_TPAP, 0, q->tp, tm_to_mtm(e, q->f), NULL);
+    case MG_TM_DB: return mt_ground(e, M_DB, q->n, NULL, NULL, NULL, q);
+    case MG_TM_NAME: return mt_ground(e, M_TMH, q->n, NULL, NULL, NULL, q);
+    case MG_TM_PRIM: return mt_ground(e, M_PRIM, q->n, NULL, NULL, NULL, q);
+    case MG_TM_TAP: return mt_ground(e, M_TPAP, 0, q->tp, tm_to_mtm(e, q->f), NULL, q);
     case MG_TM_AP: {
         const Mt *y = tm_to_mtm(e, q->x);
-        return mt(e, M_AP, 0, NULL, tm_to_mtm(e, q->f), y);
+        return mt_ground(e, M_AP, 0, NULL, tm_to_mtm(e, q->f), y, q);
     }
     case MG_TM_IMP: {
         const Mt *y = tm_to_mtm(e, q->x);
-        return mt(e, M_IMP, 0, NULL, tm_to_mtm(e, q->f), y);
+        return mt_ground(e, M_IMP, 0, NULL, tm_to_mtm(e, q->f), y, q);
     }
-    case MG_TM_LAM: return mt(e, M_LAM, 0, q->tp, tm_to_mtm(e, q->f), NULL);
-    case MG_TM_ALL: return mt(e, M_ALL, 0, q->tp, tm_to_mtm(e, q->f), NULL);
+    case MG_TM_LAM: return mt_ground(e, M_LAM, 0, q->tp, tm_to_mtm(e, q->f), NULL, q);
+    case MG_TM_ALL: return mt_ground(e, M_ALL, 0, q->tp, tm_to_mtm(e, q->f), NULL, q);
     default: mge_fail(e, "Ill-formed term");
     }
 }
 
 /* mtm_to_tm; NULL where a metavariable remains (Not_found). */
 static MgTm *mtm_to_tm(MgElab *e, const Mt *q) {
+    if (q->orig)
+        return q->orig;
     switch (q->tag) {
     case M_VAR: return NULL;
     case M_DB: return mge_tm_db(e, q->n);
@@ -1331,6 +1374,8 @@ static const Mt *shift_in(MgElab *e, const Mt *m, void *ctx) {
 }
 
 static const Mt *mtm_shift(MgElab *e, uint32_t i, int32_t j, const Mt *m) {
+    if (j == 0 || (m->orig && m->orig->fv <= i))
+        return m;
     switch (m->tag) {
     case M_VAR: {
         ShiftArgs a = {i, j};
@@ -1344,12 +1389,19 @@ static const Mt *mtm_shift(MgElab *e, uint32_t i, int32_t j, const Mt *m) {
             mge_raise_kind(e, RAISE_NEGDB);
         return mt_db(e, (uint32_t)l);
     }
-    case M_TPAP: return mt(e, M_TPAP, 0, m->a, mtm_shift(e, i, j, m->x), NULL);
+    case M_TPAP: {
+        const Mt *x = mtm_shift(e, i, j, m->x);
+        return x == m->x ? m : mt(e, M_TPAP, 0, m->a, x, NULL);
+    }
     case M_AP: case M_IMP: {
         const Mt *x = mtm_shift(e, i, j, m->x);
-        return mt(e, m->tag, 0, NULL, x, mtm_shift(e, i, j, m->y));
+        const Mt *y = mtm_shift(e, i, j, m->y);
+        return (x == m->x && y == m->y) ? m : mt(e, m->tag, 0, NULL, x, y);
     }
-    case M_LAM: case M_ALL: return mt(e, m->tag, 0, m->a, mtm_shift(e, i + 1u, j, m->x), NULL);
+    case M_LAM: case M_ALL: {
+        const Mt *x = mtm_shift(e, i + 1u, j, m->x);
+        return x == m->x ? m : mt(e, m->tag, 0, m->a, x, NULL);
+    }
     default: return m;
     }
 }
@@ -1367,6 +1419,8 @@ static const Mt *subst_in(MgElab *e, const Mt *m, void *ctx) {
 }
 
 static const Mt *mtm_subst(MgElab *e, const Mt *m, uint32_t j, const Mt *n) {
+    if (m->orig && m->orig->fv <= j)
+        return m;
     switch (m->tag) {
     case M_VAR: {
         SubstArgs a = {j, n};
@@ -1376,12 +1430,19 @@ static const Mt *mtm_subst(MgElab *e, const Mt *m, uint32_t j, const Mt *n) {
         if (m->n == j)
             return j == 0 ? n : mtm_shift(e, 0u, (int32_t)j, n);
         return m->n > j ? mt_db(e, m->n - 1u) : m;
-    case M_TPAP: return mt(e, M_TPAP, 0, m->a, mtm_subst(e, m->x, j, n), NULL);
+    case M_TPAP: {
+        const Mt *x = mtm_subst(e, m->x, j, n);
+        return x == m->x ? m : mt(e, M_TPAP, 0, m->a, x, NULL);
+    }
     case M_AP: case M_IMP: {
         const Mt *x = mtm_subst(e, m->x, j, n);
-        return mt(e, m->tag, 0, NULL, x, mtm_subst(e, m->y, j, n));
+        const Mt *y = mtm_subst(e, m->y, j, n);
+        return (x == m->x && y == m->y) ? m : mt(e, m->tag, 0, NULL, x, y);
     }
-    case M_LAM: case M_ALL: return mt(e, m->tag, 0, m->a, mtm_subst(e, m->x, j + 1u, n), NULL);
+    case M_LAM: case M_ALL: {
+        const Mt *x = mtm_subst(e, m->x, j + 1u, n);
+        return x == m->x ? m : mt(e, m->tag, 0, m->a, x, NULL);
+    }
     default: return m;
     }
 }
@@ -1406,6 +1467,8 @@ static Tau tau_under_binder(MgElab *e, Tau tau) {
 }
 
 static const Mt *mtm_ssub(MgElab *e, Tau tau, const Mt *q) {
+    if (q->orig && q->orig->fv == 0u)
+        return q;
     switch (q->tag) {
     case M_VAR:
         return mt_var(e, q->n, sigma_map(e, q->sigma, q->sigma_len, ssub_in, &tau), q->sigma_len);
@@ -1413,13 +1476,19 @@ static const Mt *mtm_ssub(MgElab *e, Tau tau, const Mt *q) {
         if (q->n >= tau.len)
             mge_fail(e, "nth");
         return tau.tau[q->n];
-    case M_TPAP: return mt(e, M_TPAP, 0, q->a, mtm_ssub(e, tau, q->x), NULL);
+    case M_TPAP: {
+        const Mt *x = mtm_ssub(e, tau, q->x);
+        return x == q->x ? q : mt(e, M_TPAP, 0, q->a, x, NULL);
+    }
     case M_AP: case M_IMP: {
         const Mt *x = mtm_ssub(e, tau, q->x);
-        return mt(e, q->tag, 0, NULL, x, mtm_ssub(e, tau, q->y));
+        const Mt *y = mtm_ssub(e, tau, q->y);
+        return (x == q->x && y == q->y) ? q : mt(e, q->tag, 0, NULL, x, y);
     }
-    case M_LAM: case M_ALL:
-        return mt(e, q->tag, 0, q->a, mtm_ssub(e, tau_under_binder(e, tau), q->x), NULL);
+    case M_LAM: case M_ALL: {
+        const Mt *x = mtm_ssub(e, tau_under_binder(e, tau), q->x);
+        return x == q->x ? q : mt(e, q->tag, 0, q->a, x, NULL);
+    }
     default:
         return q;
     }
@@ -1448,6 +1517,8 @@ static const Mt *msub_in(MgElab *e, const Mt *m, void *ctx) {
 }
 
 static const Mt *mtm_msub(MgElab *e, const Theta *theta, const Mt *q) {
+    if (q->orig)
+        return q;
     switch (q->tag) {
     case M_VAR: {
         const Mt **ts = sigma_map(e, q->sigma, q->sigma_len, msub_in, (void *)theta);
@@ -1456,12 +1527,19 @@ static const Mt *mtm_msub(MgElab *e, const Theta *theta, const Mt *q) {
             return mtm_ssub(e, (Tau){ts, q->sigma_len}, m);
         return mt_var(e, q->n, ts, q->sigma_len);
     }
-    case M_TPAP: return mt(e, M_TPAP, 0, q->a, mtm_msub(e, theta, q->x), NULL);
+    case M_TPAP: {
+        const Mt *x = mtm_msub(e, theta, q->x);
+        return x == q->x ? q : mt(e, M_TPAP, 0, q->a, x, NULL);
+    }
     case M_AP: case M_IMP: {
         const Mt *x = mtm_msub(e, theta, q->x);
-        return mt(e, q->tag, 0, NULL, x, mtm_msub(e, theta, q->y));
+        const Mt *y = mtm_msub(e, theta, q->y);
+        return (x == q->x && y == q->y) ? q : mt(e, q->tag, 0, NULL, x, y);
     }
-    case M_LAM: case M_ALL: return mt(e, q->tag, 0, q->a, mtm_msub(e, theta, q->x), NULL);
+    case M_LAM: case M_ALL: {
+        const Mt *x = mtm_msub(e, theta, q->x);
+        return x == q->x ? q : mt(e, q->tag, 0, q->a, x, NULL);
+    }
     default: return q;
     }
 }
@@ -1471,6 +1549,8 @@ static const Mt *mtm_msub(MgElab *e, const Theta *theta, const Mt *q) {
 static int64_t op_min(int64_t r, int64_t z) { return r < 0 ? z : (r < z ? r : z); }
 
 static int64_t minap_r(const Mt *q, uint32_t j, int64_t z, int64_t r) {
+    if (q->orig && q->orig->fv <= j)
+        return r;
     switch (q->tag) {
     case M_VAR:
         for (uint32_t i = 0; i < q->sigma_len; ++i)

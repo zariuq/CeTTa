@@ -196,6 +196,24 @@ static inline void rc_atoms_set_source(const uint8_t *bytes, size_t len) {
 }
 static inline bool rc_atoms_is_cursor(const T *x) { return ((uintptr_t)x & 7u) == 2u; }
 static inline size_t rc_atoms_cursor_pos(const T *x) { return (size_t)((uintptr_t)x >> 3); }
+/* Inline fast path for atom equality: handles identical pointers (excluding floats/NaN),
+ * non-cursor immediate mismatches, and 1-child non-bytes/non-seq constructor applications
+ * whose child is an immediate (e.g. codepoint wrappers), falling back to rc_atoms_equal. */
+static inline bool rc_atoms_eq_inline(const T *a, const T *b) {
+    if (a == b) {
+        if (!RC_IS_HEAP(a) || !(a->flags & RC_FLAG_FLOAT)) return true;
+        return rc_atoms_equal(a, b);
+    }
+    if (!RC_IS_HEAP(a) || !RC_IS_HEAP(b)) {
+        if (rc_atoms_is_cursor(a) || rc_atoms_is_cursor(b)) return rc_atoms_equal(a, b);
+        return false;
+    }
+    if (!((a->flags | b->flags) & (RC_FLAG_BYTES | RC_FLAG_ATOM_SUBTYPE | RC_FLAG_SEQ)) &&
+        a->n == 1u && b->n == 1u && RC_IS_IMM(a->k[0])) {
+        return a->tag == b->tag && a->k[0] == b->k[0];
+    }
+    return rc_atoms_equal(a, b);
+}
 /* the suffix of the source from byte POS (a scalar's start): a cursor, or NIL at the end */
 T *rc_atoms_cursor(size_t pos);
 /* a cursor's first scalar, as (CP n), and the rest */

@@ -65,3 +65,34 @@
 !(sort-atom (collapse (alt 1)))
 !(deep 3)
 !(collapse (deep 9))
+
+; Through a variable the operands can install a first equation, change
+; the arity or remove the last matching width. Enter the function on the
+; values in the resulting space. A failed pattern still gives no answer.
+(= (pass-operand $v) $v)
+!(let $f fresh-path ($f (let $_ (add-atom &self (= (fresh-path seed) grown)) seed)))
+!(let $f via-path
+   ($f (pass-operand (let $_ (add-atom &self (= (via-path seed) nested)) seed))))
+!(let $f fresh-pair
+   ($f (let $_ (add-atom &self (OperandVisit left)) key)
+       (let* (($_ (add-atom &self (OperandVisit right)))
+              ($_ (add-atom &self (= (fresh-pair key more) both))))
+         more)))
+!(collapse (match &self (OperandVisit $tag) $tag))
+!(let $f just-one
+   (collapse ($f (let $_ (add-atom &self (= (just-one seed) grown)) miss))))
+!(let $f two-ways
+   (collapse ($f (let* (($_ (add-atom &self (= (two-ways seed) first)))
+                         ($_ (add-atom &self (= (two-ways seed) second))))
+                   (superpose (seed miss seed))))))
+!(let $f needs-two ($f (let $_ (add-atom &self (= (needs-two seed next) both)) seed)))
+
+; A specialized caller must make the same decision at the same time.
+(= (new-width key more) later)
+(= (add-width $f $x) ($f (let $_ (add-atom &self (= (new-width key) now)) $x)))
+!(add-width new-width key)
+(= (lose-width key) old)
+(= (lose-width key more) later)
+(= (drop-width $f $x) ($f (let $_ (remove-atom &self (= (lose-width key) old)) $x)))
+!(collapse (drop-width lose-width key))
+!(collapse (lose-width key))

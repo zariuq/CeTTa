@@ -55,13 +55,13 @@ def main():
     }
     heads = " ".join(f'("{name}" {json.dumps(body)})' for name, body in templates.items())
     refuses_calls(binary, work / "path-call.metta", f'''{opening}
-(= (mapping) (gslt:check-transform-path-map ({module_path} "Source") ({module_path} "Target") LNil
+(= (mapping) (gslt:check-inference-path-map ({module_path} "Source") ({module_path} "Target") LNil
    (interpret (sorts) (operators {heads}) (judgments)) "budget=6000"))''',
                   '(gslt:transport-theory-path (mapping) $record "budget=6000")', root, '("Seed")')
     driver = work / "transport-paths.metta"
     driver.write_text(f'''{opening}
 (= (mapping $from $to $heads)
-   (gslt:check-transform-path-map ({module_path} $from) ({module_path} $to) LNil
+   (gslt:check-inference-path-map ({module_path} $from) ({module_path} $to) LNil
      (interpret (sorts) $heads (judgments)) "budget=6000"))
 (= (interpretation) (operators {heads}))
 (= (mapped $claim)
@@ -79,9 +79,9 @@ def main():
      (alpha-equal (gslt:alpha-eq $path $again))))
 !(let (Transported $path) (mapped (parse {json.dumps(under)}))
    (gslt:transport-transform-proof
-     (gslt:compile-transform-route {module_path} "Target" "ExtendTarget" LNil) $path "budget=6000"))
+     (gslt:compile-inference-route {module_path} "Target" "ExtendTarget" LNil) $path "budget=6000"))
 !(mapping "Source" "First" (interpretation))
-!(gslt:check-transform-map ({module_path} "TypedSource") ({module_path} "TypedTarget") LNil
+!(gslt:check-inference-map ({module_path} "TypedSource") ({module_path} "TypedTarget") LNil
      (interpret (sorts) (operators) (judgments)) "budget=6000")
 ''')
     readings = run(binary, driver).splitlines()[1:]

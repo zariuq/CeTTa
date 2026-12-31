@@ -2,6 +2,37 @@ static CettaOslfVerdict verdict_of(Truth result) {
     return result==YES?CETTA_OSLF_ESTABLISHED:result==NO?CETTA_OSLF_REFUTED:CETTA_OSLF_SUSPENDED;
 }
 
+/* A dead branch and an empty quantifier still have to be well formed.
+ * The current subject is known up to the nearest change of state.
+ * A later firing can change sorts, so plugging also checks the actual
+ * subject at execution. No arbitrary inhabitant of a sort is needed. */
+static const char *context_input(const Formula *f, const Node *root) {
+    for (const Formula *p=f->parent;p;p=p->parent) {
+        if (p->quantifier || same(p->op,"everyOf") || same(p->op,"someOf"))
+            return p->index && p->index->parameter?NULL:p->name;
+        if (same(p->op,"at")) return p->targets[0]->parameter?NULL:p->targets[0]->sort;
+        if (!same(p->op,"not") && !same(p->op,"and") && !same(p->op,"or") &&
+            !same(p->op,"mu") && !same(p->op,"nu") && !same(p->op,"value")) return NULL;
+    }
+    return root->sort;
+}
+
+static bool check_contexts(Graph *g, Node *root) {
+    for (Formula *f=g->contexts;f;f=f->next_context) {
+        /* Checking syntax must not add free names to a queried domain
+         * or use any of the search's structural normalization allowance. */
+        Graph check={.o=g->o,.parameters=f->scope,.canonical=g->work,.work=g->work};
+        Quantifier parameter={.outer=f->scope};
+        Node slot={.parameter=&parameter,.sort=context_input(f,root)};
+        Hole hole={f->hole,&slot,0};
+        bool ok=*f->hole && read_term(&check,f->context,NULL,NULL,&hole,false) &&
+                hole.uses==1 && !check.failed;
+        ce_arena_free(&check.arena);
+        if (!ok) return fail(g,"a context must have one hole at the subject sort");
+    }
+    return true;
+}
+
 static Formula *read_query(Graph *g, const char *query, const char *subject, Node **root) {
     Oslf *o=g->o;
     CeAtom *src=NULL,*raw;
@@ -17,9 +48,19 @@ static Formula *read_query(Graph *g, const char *query, const char *subject, Nod
     else if (ok) {
         *root=query_subject(g,src,expected);
         if (!*root || (*root)->open) ok=fail(g,"subject is not a closed term of this signature");
+        else if (o->guest.control && !same((*root)->sort,o->guest.control->state)) {
+            const char *name=NULL;
+            for (size_t i=0;i<o->guest.control->count;++i) {
+                ControlPort *p=o->guest.control->ports+i;
+                if (same((*root)->sort,p->sort)) name=p->run;
+            }
+            ok=fail(g,name?ce_format(&g->arena,"a selected strategy needs a running state, use (%s TERM)",name):
+                           "a selected strategy needs a control state");
+        }
         if (ok && !sorted) q=formula(g,raw,NULL,false);
     }
     if (ok && !q) ok=fail(g,"malformed formula, unknown name, ill-typed term or non-positive recursion");
+    if (ok && g->contexts) ok=check_contexts(g,*root);
     return ok?q:NULL;
 }
 
@@ -39,7 +80,7 @@ static void result_fields(Graph *g, const char *query, const char *subject, Node
     fputs(",\"subject\":",out); oslf_json(out,subject);
     fputc('}',out);
     fputs(",\"sort\":",out); oslf_json(out,root->sort);
-    if (g->incomplete) fputs(",\"reason\":\"incomplete structural coverage\"",out);
+    if (g->incomplete && result==OPEN) fputs(",\"reason\":\"incomplete structural coverage\"",out);
     fprintf(out,",\"rounds\":%zu,\"answer\":\"%s\",\"visits\":%zu",rounds,
             cetta_oslf_verdict(verdict_of(result)),g->visits);
     oslf_print_assumptions(o,out);
@@ -62,7 +103,12 @@ static bool check_fields(Graph *g, OslfEvidence *s, const char *query, const cha
     return ok || fail(g,"the displayed query, answer or observations differ from the checked proof");
 }
 
-static CettaOslfVerdict check_record(Graph *g, OslfEvidence *s, const char *query, const char *term, size_t cap) {
+static CettaOslfVerdict check_record(Graph *g, OslfEvidence *s, const char *query, const char *term,
+                                     size_t cap, const size_t *rounds) {
+    if (g->o->guest.operations_only) {
+        fail(g,"an operation interface needs an interpretation before replay");
+        return CETTA_OSLF_ERROR;
+    }
     Proof *p=g->proof;
     Replay *r=p->reading;
     const char *header=ce_format(&g->arena,"{\"theory\":%s",quote(&g->arena,g->o->guest.name));
@@ -71,6 +117,11 @@ static CettaOslfVerdict check_record(Graph *g, OslfEvidence *s, const char *quer
         return CETTA_OSLF_ERROR;
     }
     if (g->work>cap) { fail(g,"proof requests more work than permitted"); return CETTA_OSLF_ERROR; }
+    size_t depth=p->rows[p->nrows-1].depth;
+    if (rounds && depth!=*rounds) {
+        fail(g,"proof has a different round count");
+        return CETTA_OSLF_ERROR;
+    }
     g->selected=r->selected;
     if ((g->o->guest.njudgments || g->selected) && !read_receipts(g,*s)) {
         fail(g,"malformed judgment or step evidence");
@@ -81,7 +132,6 @@ static CettaOslfVerdict check_record(Graph *g, OslfEvidence *s, const char *quer
     Formula *f=read_query(g,query,term,&root);
     if (!f) return CETTA_OSLF_ERROR;
     g->remaining=g->work;
-    size_t depth=p->rows[p->nrows-1].depth;
     Premises top;
     if (!enter_claim(g,f,root,depth,&top)) return CETTA_OSLF_ERROR;
     Truth v=verify_rule(g,f,root,NULL,depth,0);
@@ -99,7 +149,7 @@ static CettaOslfVerdict check_record(Graph *g, OslfEvidence *s, const char *quer
         fail(g,"selected steps must establish the question directly");
         return CETTA_OSLF_ERROR;
     }
-    if (v==OPEN || g->incomplete || g->failed) {
+    if (v==OPEN || g->failed) {
         fail(g,"proof does not settle the query");
         return CETTA_OSLF_ERROR;
     }
@@ -124,12 +174,12 @@ static CettaOslfVerdict check_record(Graph *g, OslfEvidence *s, const char *quer
 }
 
 CettaOslfVerdict oslf_replay(Oslf *o, const char *query, const char *term,
-                              const char *data, size_t bytes, size_t work) {
+                              const char *data, size_t bytes, size_t work, const size_t *rounds) {
     Replay reader={0};
     Proof certificate={.reading=&reader};
     Graph graph={.o=o,.proof=&certificate,.replay_work=work};
     OslfEvidence source={data,data+bytes};
-    CettaOslfVerdict answer=check_record(&graph,&source,query,term,work);
+    CettaOslfVerdict answer=check_record(&graph,&source,query,term,work,rounds);
     proof_free(&certificate);
     free(reader.ranks.v);
     free(reader.walk.v);
@@ -151,10 +201,11 @@ static CettaOslfVerdict round_answer(Oslf *o, const char *query, const char *sub
     CettaOslfVerdict verdict=CETTA_OSLF_ERROR;
     if (q) {
         g->remaining=work;
-        Truth result=evaluate(g,q,root,NULL,rounds,0);
-        if (g->incomplete) result=OPEN;
+        Truth result=o->guest.operations_only?
+            waiting_for(g,(ObligationSite){.why=LIMIT_INTERFACE,.op=q->op,.sort=root->sort}):
+            evaluate(g,q,root,NULL,rounds,0);
         Invariant proof={0};
-        if (result==OPEN && !g->selected && !g->failed && !g->incomplete && g->remaining)
+        if (result==OPEN && !o->guest.operations_only && !g->selected && !g->failed && !g->incomplete && g->remaining)
             result=induction(g,root,q,&proof);
         bool usable=!g->selected || (result==YES && advance->current.selected_sources &&
             !g->path && !g->ranked && advance->reuse.reused<=advance->old->count+advance->old->selected_sources);

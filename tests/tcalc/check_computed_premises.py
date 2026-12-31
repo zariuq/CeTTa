@@ -6,8 +6,10 @@ types. The compiler reads the inferences of Typing so that their premises
 ask for these computations. A reader written here from the inferences of
 Typing says which types a program has. The compiled page has to find them
 all, and give no type for an ill-typed program. A first-answer search
-can find fewer. Budget exhaustion must remain observable. Both dialects
-write the same Transform program."""
+can find fewer. Budget exhaustion must remain observable. A one-way
+computation alone cannot certify that list complete or refute a
+declarative judgment, so its inferences leave each question undecided.
+Both dialects write the same programs."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -18,7 +20,8 @@ import re
 
 from check_contextual_gslt import run
 from check_transform_allowances import run as observe
-from guest_derivations import display
+from fixture_jobs import fixture_jobs
+from guest_derivations import display, forms
 
 HERE = Path(__file__).resolve().parent
 
@@ -47,24 +50,21 @@ COMPILED = [
 
 
 def compile_page(binary, work, dialect, jobs, module="computed_premises.module"):
-    """Inspect candidate programs and check the exact missing premises for each."""
-    driver = work / f"compile-{dialect}.metta"
-    lines = [f"!(import! &self {json.dumps(str(HERE.parents[1] / 'lib/tcalc_gslt_computed.metta'))})"]
+    """Write both forms of each plan and return the exact missing premises for each."""
+    groups = {}
     for theory, strategy, _ in jobs:
-        target = work / f"{theory}-{strategy}-{dialect}.tcalc"
-        target.unlink(missing_ok=True)
-        call = f"(gslt:computing-plan {json.dumps(str(HERE / module))} {json.dumps(theory)} LNil {json.dumps(strategy)})"
-        lines.append(f"""!(case {call}
-          (((ComputingPlan (Compiled $rules $frames $text) $left)
-            (let () (fs:write {json.dumps(str(target))} $text) (plan "{theory}" "{strategy}" $left)))
-           ($invalid (invalid "{theory}" "{strategy}" $invalid))))""")
-    driver.write_text("\n".join(lines) + "\n")
+        groups.setdefault(theory, []).append(strategy)
+        for form in ("tcalc", "inferences"):
+            (work / f"{theory}-{strategy}-{dialect}.{form}").unlink(missing_ok=True)
+    entries = [",".join([theory, *names]) for theory, names in groups.items()]
+    driver = HERE / "compute_entries.metta"
     answers = {}
-    for line in run(binary, "--lang", dialect, driver).splitlines():
+    for line in run(binary, "--no-results", "--lang", dialect, driver, HERE / module, work, dialect, *entries).splitlines():
         found = re.search(r'\((plan|invalid) "(\w+)" "(\w+)" ', line)
         if found:
             reasons = r'\("(\w+)" \(gslt:bad "([^"]*)"' if found[1] == "plan" else r'\(gslt:invalid "([^"]*)"'
             given = re.findall(reasons, line)
+            assert found[1] == "plan" or given, line[:300]
             answers[found[2], found[3]] = dict(given) if found[1] == "plan" else given[0]
     return answers
 
@@ -162,6 +162,29 @@ def ask(command, work, name, programs, budget=800000):
         yield [unfolded(read(kind)) for kind in found], complete
 
 
+def queried(binary, path, text, questions):
+    """The answers and the verdict for each question to the inferences TEXT."""
+    path.write_text(text + "\n" + "\n".join(f"(query {question})" for question in questions) + "\n")
+    found, answers = [], []
+    for line in run(binary, "--lang", "tcalc", path).splitlines():
+        if line.startswith("(answer "):
+            [answer] = forms(line)
+            answers.append(answer[2][1:])
+        elif line.startswith("(queried "):
+            found.append((answers, line.rstrip(")").split()[-1]))
+            answers = []
+    assert len(found) == len(questions), (path.name, len(found), len(questions))
+    return found
+
+
+def query(binary, work, name, programs, budget=None):
+    """The unfolded types and the verdict that the inferences of a plan give for each program."""
+    text = (f"(budget {budget})\n" if budget else "") + (work / f"Kernel-{name}-petta.inferences").read_text()
+    questions = [f"runs {display(written(program))}" for program in programs]
+    return [([unfolded(read(kind)) for [kind] in answers], verdict)
+            for answers, verdict in queried(binary, work / f"{name}-questions.tcalc", text, questions)]
+
+
 def read(kind):
     return (json.loads(kind[0]), *map(read, kind[1:]))
 
@@ -212,11 +235,13 @@ def main():
         answers = compile_page(binary, work, dialect, jobs)
         assert answers == {job[:2]: job[2] for job in jobs}, (dialect, answers)
 
-    with ThreadPoolExecutor(2) as pool:
+    with ThreadPoolExecutor(fixture_jobs(2)) as pool:
         list(pool.map(compiled, ("petta", "he")))
     for name in ("Kernel-Answers", "Unassumed-Answers", "Backwards-Answers", "Applied-Answers", "Patience-Patient"):
-        texts = [(work / f"{name}-{dialect}.tcalc").read_bytes() for dialect in ("petta", "he")]
-        assert texts[0] == texts[1], name
+        for form in ("tcalc", "inferences"):
+            texts = [(work / f"{name}-{dialect}.{form}").read_bytes() for dialect in ("petta", "he")]
+            assert texts[0] == texts[1], (name, form)
+    run(binary, "--no-results", "--lang", "petta", HERE / "open_premises.metta", work / "Kernel-Answers-petta.inferences")
 
     absence(binary, command, work)
 
@@ -235,6 +260,11 @@ def main():
     assert [len(kinds) for kinds in expected[:9]] == [1, 2, 0, 1, 1, 0, 0, 1, 0], expected[:9]
     for program, kinds, (got, finished) in zip(programs, expected, ask(command, work, "Answers", programs)):
         assert finished and set(got) == kinds, (display(written(program)), got, kinds, finished)
+    for program, kinds, (got, verdict) in zip(programs, expected, query(binary, work, "Answers", programs)):
+        assert set(got) == kinds, (display(written(program)), got, kinds)
+        # All three program forms use a computation in place of typed.
+        # The independent model checks every value even for an open list.
+        assert verdict == "undecided", (display(written(program)), verdict)
 
     # A committed first type need not fit the caller. A miss there
     # cannot establish that the term has no type.
@@ -242,6 +272,11 @@ def main():
     for program, kinds, (got, finished) in zip(programs, expected, hasty):
         assert finished and set(got) <= kinds and len(got) <= 1, (display(written(program)), got, kinds, finished)
     assert hasty[0] == ([], True)
+    quick = query(binary, work, "Hasty", programs)
+    for program, kinds, (got, verdict) in zip(programs, expected, quick):
+        assert set(got) <= kinds and len(got) <= 1, (display(written(program)), got, kinds)
+        assert (verdict == "answered") == bool(got) and not (kinds and verdict == "refused"), (display(written(program)), verdict)
+    assert quick[0] == ([], "undecided")
 
     for name in ("Answers", "Hasty"):
         image = (work / f"Kernel-{name}-petta.tcalc").read_text()
@@ -259,6 +294,10 @@ def main():
             got = answers(command, image, call, 160000 if name == "Patient" else 10000)
             expected_reply = (["yes"], True) if name == "Patient" and i < 2 else ([], False)
             assert got == expected_reply, (name, call, got)
+        text = "(budget 100000)\n" + (work / f"Patience-{name}-petta.inferences").read_text()
+        questions = [f"alike {display(written(first))} {display(written(second))}" for first, second in alike]
+        verdicts = [verdict for _, verdict in queried(binary, work / f"{name}-alike.tcalc", text, questions)]
+        assert verdicts == (["answered", "answered", "incomplete"] if name == "Patient" else ["incomplete"] * 3), (name, verdicts)
 
     # More work preserves observed answers. Once a search finishes,
     # additional budget cannot change its result.
@@ -271,6 +310,15 @@ def main():
                 assert new[0] == kinds and budget > 1, (budget, new, kinds)
         last = current
     assert all(finished for _, finished in last)
+    # The same holds for the verdicts of the inferences.
+    last = [None] * 9
+    for budget in (1, *(16 << i for i in range(12))):
+        verdicts = [verdict for _, verdict in query(binary, work, "Answers", chosen, budget)]
+        assert all(new == old if old not in (None, "incomplete") else new in ("incomplete", "undecided")
+                   for new, old in zip(verdicts, last)), (budget, verdicts, last)
+        assert budget > 1 or set(verdicts) == {"incomplete"}, verdicts
+        last = verdicts
+    assert "incomplete" not in last, last
     print(f"{len(programs)} programs, {sum(map(bool, expected))} of them with a type and {sum(len(kinds) > 1 for kinds in expected)} with two, "
           f"{sum(bool(kinds) and not got for kinds, (got, _) in zip(expected, hasty))} need more than a first answer")
 

@@ -3,24 +3,54 @@
      (((stage $file $name) (Ok $file $name relations))
       ((stage $file $name $relations) (Ok $file $name $relations))
       ((stage-at $index $presentation) (gslt:stage-specification $presentation))
+      ((receipts $presentation) (gslt:stage-specification $presentation))
       ($other (gslt:invalid "expected a stage with a file and theory" $other)))))
 
 (= (gslt:compile-probe-stage $stage $library)
    (case (gslt:stage-reading $stage $library)
      (((Ok $program $_) (Ok $program)) ($bad $bad))))
 
+(= (gslt:compile-inference-stage $stage $library)
+   (case (gslt:stage-reading-in indexed $stage $library)
+     (((Ok $program $_) (Ok $program)) ($bad $bad))))
+
+; A receiver of citations needs the original declaration positions,
+; including those inside a provider. Preserve that reading on each hop.
+(= (gslt:stage-source indexed $lang $named) (gslt:inference-program $lang $named LNil))
+(= (gslt:stage-source tree $lang $named) (gslt:compile-declarations $lang $named LNil))
+(= (gslt:stage-program indexed $source $lang $named) $source)
+(= (gslt:stage-program tree $source $lang $named) (StageActions $source $lang $named ""))
+
 (= (gslt:stage-reading $stage $library)
+   (gslt:stage-reading-in tree $stage $library))
+; A literal carrier can have infinitely many values. Its declaration
+; contains the recognizer for a supplied value and the enumeration
+; that reports an open frontier for an unbounded sort.
+(= (gslt:stage-reader points (gvalue $items $_ $_1 $_2 $_3))
+   (if (== (gslt:literal-carriers $items) LNil) tree indexed))
+(= (gslt:stage-reader tree $_) tree)
+(= (gslt:stage-reader indexed $_) indexed)
+; (receipts (stage ...)) asks for the declared inferences, as in
+; --inferences. Keep the choice in the name of the stage so that a
+; probe cannot silently join two different readings of the same page.
+(= (gslt:stage-projection $stage $reader)
+   (case $stage
+     (((receipts $_) indexed)
+      ((stage-at $_1 $inner) (gslt:stage-projection $inner $reader))
+      ($_2 $reader))))
+(= (gslt:stage-reading-in $reader $stage $library)
    (case (gslt:stage-specification $stage)
      (((Ok $file $name $relations)
        (case (gslt:map-reading $file $name $library)
          (((MapReading (MapTheory $lang $named) $scope)
-           (case (gslt:compile-declarations $lang $named LNil)
-             (((Compiled $rules $frames $source)
-               (case (gslt:with-providers (StageActions $source $lang $named "")
-                          (gslt:receipt-fields relations $relations))
-                 (((Ok $linked) (Ok (StageProgram $stage (Presented $source $lang $named) $linked) $scope))
-                  ($problem $problem))))
-              ($bad $bad))))
+           (let $format (gslt:stage-reader (gslt:stage-projection $stage $reader) $named)
+             (case (gslt:stage-source $format $lang $named)
+               (((Compiled $rules $frames $source)
+                 (case (gslt:relation-environment (gslt:stage-program $format $source $lang $named) $relations)
+                   (((Ok $linked) (Ok (StageProgram $stage (Presented $source $lang $named) $linked) $scope))
+                    ((gslt:bad $reason $detail) (gslt:invalid $reason $detail))
+                    ($problem $problem))))
+                ($bad $bad)))))
           ($bad $bad))))
       ($bad $bad))))
 
@@ -62,16 +92,22 @@
             (none (TransportPending stage-point ($stage $sort)))))))
       (((canonical invalid (work $w)))
        (gslt:invalid "the endpoint is not formed at its stage" (at $stage $sort $value)))
+      (((canonical refused (work $w)))
+       (gslt:invalid "the endpoint is not formed at its stage" (at $stage $sort $value)))
       ($other $other))))
 
 (= (gslt:probe-point $endpoint $library $profile)
-   (case (gslt:point-reading $endpoint $library $profile)
+   (gslt:probe-point-in tree $endpoint $library $profile))
+(= (gslt:probe-point-in $format $endpoint $library $profile)
+   (case (gslt:point-reading-in $format $endpoint $library $profile)
      (((Ok $point $_) (Ok $point)) ($bad $bad))))
 
 (= (gslt:point-reading $endpoint $library $profile)
+   (gslt:point-reading-in tree $endpoint $library $profile))
+(= (gslt:point-reading-in $format $endpoint $library $profile)
    (case $endpoint
      (((at $stage $sort $term)
-       (case (gslt:stage-reading $stage $library)
+       (case (gslt:stage-reading-in $format $stage $library)
          (((Ok $program $scope)
            (case (gslt:form-probe-point $program $sort $term $profile)
              (((Ok $point) (Ok $point $scope)) ($bad $bad))))
@@ -312,17 +348,38 @@
 (= (gslt:checked-probe-action $source $dest $written $library $profile)
    (gslt:checked-probe-action-in paths $source $dest $written $library $profile))
 
-; A query about one step strengthens every sort. A provider names
-; just the relation its evidence uses.
+; A map can itself supply a derivation with numbered premises. Verify
+; those positions in the declared source and target of this arrow.
+(= (gslt:indexed-images LNil) False)
+(= (gslt:indexed-images (LCons $row $rest))
+   (case $row
+     ((($_ (by $_1 $proof)) (if (gslt:map-section derivation $proof) True (gslt:indexed-images $rest)))
+      ($other (gslt:indexed-images $rest)))))
+(= (gslt:indexed-arrow $written)
+   (case $written
+     (((interpret $_ $_1 $_2 $rules)
+       (if (gslt:map-section rewrites $rules) (gslt:indexed-images (gslt:receipt-fields rewrites $rules)) False))
+      ($other False))))
 (= (gslt:checked-probe-action-in $mode (StageProgram $stage (Presented $source $lang $named) $program)
                                 $dest $written $library $profile)
+   (let $indexed (== (get-type $program) String)
+     (if (and (not $indexed) (gslt:indexed-arrow $written))
+         (case (gslt:compile-inference-stage $stage $library)
+           (((Ok (StageProgram $_ (Presented $before $_1 $_2) $_3))
+             (gslt:checked-stage-action $mode $stage $before True $dest $written $library $profile))
+            ($bad $bad)))
+         (gslt:checked-stage-action $mode $stage $source $indexed $dest $written $library $profile))))
+; A query about one step strengthens every sort. A provider names
+; just the relation its evidence uses.
+(= (gslt:checked-stage-action $mode $stage $source $indexed $dest $written $library $profile)
    (case (Pair (gslt:stage-specification $stage) (gslt:stage-specification $dest))
      (((Pair (Ok $file $from $relations) (Ok $target-file $to $target-relations))
        (case (gslt:probe-map
                (gslt:probe-action ($file $from) ($target-file $to) $written $library $profile
-                 (if (== $mode steps) steps (gslt:probe-strength (gslt:receipt-fields relations $relations)))))
+                 (let $strength (if (== $mode steps) steps (gslt:probe-strength (gslt:receipt-fields relations $relations)))
+                   (if $indexed (receipts $strength) $strength))))
          (((Ok $map $before $after $action)
-           (case (gslt:compile-probe-stage $dest $library)
+           (case (if $indexed (gslt:compile-inference-stage $dest $library) (gslt:compile-probe-stage $dest $library))
              (((Ok (StageProgram $name (Presented $target $new-lang $new-named) $text))
                (if (and (gslt:same $source $before) (gslt:same $target $after))
                    (case (gslt:check-providers (gslt:provider-images $map (gslt:receipt-fields relations $relations))
@@ -543,7 +600,26 @@
 (: gslt:check-at-probe (-> %Undefined% %Undefined% %Undefined% Atom %Undefined% %Undefined% %Undefined%))
 (= (gslt:check-at-probe $left $right $probe $claim $library $profile)
    (case (gslt:prepare-stage-probe $left $right $probe $library $profile)
-     (((Ok $lang $goal) (gslt:check-probe-witness $goal (gslt:given-data $claim) $profile)) ($bad $bad))))
+     (((Ok $_ (StageGoal $program $goal))
+       (let $path (gslt:given-data $claim)
+         (case (gslt:proof-reader $probe $program $path $library)
+           (((Ok $reader) (gslt:check-probe-witness (StageGoal $reader $goal) $path $profile))
+            ($other $other)))))
+      ($bad $bad))))
+
+; A receipt selects a reader, never an authority. The receiver forms
+; the endpoints and chooses its own stage and relation environment.
+(= (gslt:proof-format $claim)
+   (case $claim
+     (((compatible $body) (gslt:proof-format $body))
+      ((prove $_ $_1 $_2 $_3 (recorded $_4)) tree)
+      ((derivation (conclusion $_5) (by $_6)) tree)
+      ($other indexed))))
+(= (gslt:proof-reader $probe $program $claim $library)
+   (if (== (gslt:proof-format $claim) tree) (Ok $program)
+       (let (some $stage) (gslt:probe-stage $probe)
+         (case (gslt:compile-inference-stage $stage $library)
+           (((Ok (StageProgram $_ $_1 $text)) (Ok $text)) ($bad $bad))))))
 
 (= (gslt:stage-replay-work $probe $original $work)
    (case (Pair (gslt:stage-work $original) (gslt:at-probe $probe $work))
@@ -606,6 +682,8 @@
        ((($witness (proof proved (work $w)))
          (gslt:check-probe-witness (StageGoal $program $goal)
            (gslt:share-computation (prove $sort $left ~>* $right $witness)) $profile))
+        ; The declaration reader reports a finished negative as refused.
+        (((proof refused (work $w))) (stage-path absent))
         (((proof absent (work $w))) (stage-path absent))
         (((proof unfinished (work $w))) (stage-path pending))
         (((proof undecided (work $w))) (stage-path pending))
@@ -893,10 +971,17 @@
 ; Only the proof value travels. Check it at all the original ports of
 ; the receiving language, independently of the search input positions.
 (: gslt:replay-claim (-> %Undefined% %Undefined% Atom %Undefined% %Undefined%))
-(= (gslt:replay-claim (StageActions $raw $lang $named $rows) $claim $submitted $profile)
+(= (gslt:replay-claim $program $claim $submitted $profile)
    (case (gslt:given-data $submitted)
      (((gslt:invalid $why $where) (gslt:invalid $why $where))
-      ($proof (stage:check-in $lang $named $rows $claim $proof $profile)))))
+      ($proof
+       (case $program
+         (((StageActions $_ $lang $named $rows) (stage:check-in $lang $named $rows $claim $proof $profile))
+          ($text
+           (case (gslt:run-written-goal $text (read-judgment $proof (conclusion $claim)) $profile)
+             ((((judgment-proof checked $root)) (Ok (gslt:claim-result $claim $root)))
+              (((judgment-proof invalid)) (gslt:invalid "the derivation does not establish this judgment" $claim))
+              ($other (TransportPending judgment-proof $claim)))))))))))
 
 ; Skip administrative events without interpreting their labels.
 (: gslt:find-derivation (-> Atom %Undefined%))
@@ -969,6 +1054,23 @@
        (((Ok $receipt) (Hit (judgment-at $point) $receipt))
         ($bad $bad)))))
 
+; An occurrence-sensitive client asks for the native derivation at
+; the visited stage. Check it with the original ports before sending.
+(= (gslt:try-probe (indexed-at $point) $visit $library $work)
+   (let* (((Ok $budget $mode) (gslt:stage-work $work))
+          ($profile (gslt:stage-profile $budget $mode)))
+     (case (gslt:visit-judgment $point $visit $library $profile)
+       (((Ok (StageProgram $stage $_ $_1) $claim)
+         (case (gslt:compile-inference-stage $stage $library)
+           (((Ok (StageProgram $_2 $_3 $text))
+             (let* (($events (gslt:run-written-goal $text (derive $claim) $profile))
+                    ($found (gslt:find-derivation $events)))
+               (case (gslt:publish-derivation $text $claim $found $profile)
+                 (((Ok $receipt) (Hit (judgment-at $point) $receipt))
+                  ($other $other)))))
+            ($issue $issue))))
+        ($bad $bad)))))
+
 (= (gslt:derive-transform-stages $visits $point $library $rounds)
    (gslt:derive-transform-stages $visits $point none $library $rounds))
 (= (gslt:derive-transform-stages $visits $point $supply $library $rounds)
@@ -979,7 +1081,9 @@
 (= (gslt:check-visited-judgment $point $visit $proof $library $profile)
    (case (gslt:visit-judgment $point $visit $library $profile)
      (((Ok (StageProgram $stage $source $declared) $claim)
-       (gslt:replay-claim $declared $claim $proof $profile))
+       (case (gslt:proof-reader $visit $declared (gslt:given-data $proof) $library)
+         (((Ok $reader) (gslt:replay-claim $reader $claim $proof $profile))
+          ($other $other))))
       ($bad $bad))))
 
 (: gslt:check-transform-derivation

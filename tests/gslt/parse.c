@@ -132,6 +132,8 @@ int main(void) {
     /* A surrogate in a quoted name, an overlong sequence in trivia,
      * a value above U+10FFFF and a truncated scalar all fail at ingress. */
     const char *invalid[] = {
+        "Module M { Theory T { Rewrites { {- \xc0\x80 -} R: X ~> Y; } } }",
+        "Module M { Theory T { Rewrites { {- \xf0\x9f -} R: X ~> Y; } } }",
         "Module M { Theory T() { Terms { «a\xed\xa0\x80z» . |- : A; } } }",
         "-- \xc0\xaf\nModule M { }", "/- \xf4\x90\x80\x80 -/ Module M { }", "Module M { } -- \xf0\x9f"
     };
@@ -140,6 +142,10 @@ int main(void) {
         CHECK(!cetta_gslt_parse(&g,&arena,text,&tree,&error) && !tree);
         CHECK(strstr(error.message,"UTF-8") && error.offset < text.len && text.data[error.offset] >= 128);
     }
+
+    const char embedded_zero[] = "Module M { Theory T { Rewrites { {- \0 -} R: X ~> Y; } } }";
+    text = (CeText){(unsigned char *)embedded_zero,sizeof(embedded_zero)-1};
+    CHECK(!cetta_gslt_parse(&g,&arena,text,&tree,&error) && !tree);
 
     /* A parsed tree owns its spellings even when the caller supplied a
      * temporary source. Contextual words can also name guest sorts. */

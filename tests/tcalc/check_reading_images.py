@@ -62,7 +62,7 @@ def programs(binary, module, probes, profile="budget=40000"):
     path = json.dumps(str(module))
     setup = f'''!(import! &self {json.dumps(str(library))})
 (= (mapping $mode $target)
-   (gslt:check-transform-map-in $mode ({path} "Source") ({path} $target)
+   (gslt:check-transform-map-in (receipts $mode) ({path} "Source") ({path} $target)
      LNil (interpret (sorts) (operators) (judgments)) {json.dumps(profile)}))
 '''
     source, target = module.with_suffix(".source.tcalc"), module.with_suffix(".target.tcalc")

@@ -1,0 +1,5 @@
+name = "project"
+defaultTargets = ["Project"]
+
+[[lean_lib]]
+name = "Project"

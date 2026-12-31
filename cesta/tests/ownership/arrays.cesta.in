@@ -1,0 +1,17 @@
+(cesta native-c/1 compact-c/2 (unit
+ (ownership (check-all)
+  (record Label (field text (static nullable)))
+  (record Reader (field item (borrow read nullable)))
+  (record Labels)
+  (record Owner (field item (owns heap nullable)))
+  (record Owners)
+  (capability Ticket effects)
+  (record Handles (field item (static nullable)))
+  (record ReadHandle (field item (borrow read nullable)))
+  (allocator heap malloc free (obligation "Allocates a fresh extent or null; release consumes its unique authority."))
+  CONTRACT)
+ (native "#include <stddef.h>
+#include <stdlib.h>
+")
+ (native "TYPES
+BODY")))

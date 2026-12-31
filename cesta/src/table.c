@@ -319,15 +319,15 @@ int ce_table_command(int argc, char **argv) {
         char *buffer = NULL; size_t length = 0; FILE *file = open_memstream(&buffer,&length);
         if (!file) ok = ce_error(&error,0,"cannot allocate header text");
         if (ok) {
-            fputs("/* Generated table rows. Expand with a caller-supplied row macro. */\n#include <stdint.h>\n\n",file);
+            fputs("/* Generated table rows. Expand with a caller-supplied row macro. */\n#include <stdint.h>\n",file);
             for (size_t i = 0; i < tables.len && ok; ++i) {
                 const CeTable *t = &tables.tables[i];
                 size_t *columns = ce_alloc(&arena,(t->ncolumns+1)*sizeof(*columns));
                 for (size_t c = 0; c < t->ncolumns; ++c) columns[c] = c;
                 char *name = ce_alloc(&arena,t->name.len+20);
                 snprintf(name,t->name.len+20,"CESTA_TABLE_%.*s_ROWS",(int)t->name.len,t->name.data);
-                ok = ce_table_xmacro(&tables,t,ce_cstr(&arena,name),columns,t->ncolumns,file,&error);
                 fputc('\n',file);
+                ok = ce_table_xmacro(&tables,t,ce_cstr(&arena,name),columns,t->ncolumns,file,&error);
             }
             if (fclose(file)) ok = ce_error(&error,0,"cannot finish header text");
             if (ok) {

@@ -2,6 +2,7 @@
 #include "ws.h"
 #include "crypto_primitives.h"
 #include "utf8.h"
+#include "thread_signals.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -255,7 +256,7 @@ static bool start_worker(CettaWsConnection *c, void *(*body)(void *)) {
     pthread_t thread;
     if (pthread_attr_init(&attributes)) return false;
     pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
-    bool started = !pthread_create(&thread, &attributes, body, c);
+    bool started = !cetta_thread_create(&thread, &attributes, body, c);
     pthread_attr_destroy(&attributes);
     return started;
 }

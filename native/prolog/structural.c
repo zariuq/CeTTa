@@ -81,8 +81,8 @@ bool pl_length(Pl *p, const PlCall *call) {
     Atom *length = pl_scan_resolve(p, call->args[1]);
     size_t size, before = 0;
     bool continued = call->signature->arity == 3;
-    if (!pl_natural(p, length, &size) ||
-        (continued && !pl_natural(p, pl_scan_resolve(p, call->args[2]), &before)))
+    if (!pl_count_argument(p, length, &size) ||
+        (continued && !pl_count_argument(p, pl_scan_resolve(p, call->args[2]), &before)))
         return false;
     PlListWalk walk = pl_walk_list(call->args[0]);
     PlListPart end = pl_list_end(p, &walk);
@@ -170,19 +170,21 @@ bool pl_compound_arity(Pl *p, const PlCall *call) {
     return n == PL_ANY_COUNT ? pl_instantiation(p) : composed(p, x, name, n, NULL);
 }
 
+/* START + N */
+static Atom *later(Pl *p, Atom *start, size_t n) {
+    int64_t sum;
+    if (pl_is_int64(start) && !__builtin_add_overflow(start->ground.ival, n, &sum))
+        return pl_integer_atom(p, sum);
+    return pl_evaluated(p, pl_term(p, "+", start, pl_size_atom(p, n)));
+}
 /* numbervars/3. In SWI-Prolog its errors are those of numbervars/4. */
 bool pl_number_variables(Pl *p, const PlCall *call) {
     Scan *s = p->run.scan;
     Atom *x = call->args[0], *start = pl_value(p, call->args[1]);
     p->context_arity = 4;
-    if (pl_is_bigint(start))
-        return pl_unrepresentable(p, "long", start);
-    if (!pl_is_int64(start))
+    if (!pl_is_int64(start) && !pl_is_bigint(start))
         return pl_atom_type(p, "integer", start);
     const PlFrame *vars = pl_variable_frame(s, pl_ordered_image(p, x));
-    int64_t next = start->ground.ival;
-    if (next > INT64_MAX - (int64_t)vars->count)
-        return pl_error(p, "representation_error", "max_integer", NULL);
     for (size_t i = 0; i < vars->count; ++i)
         if (pl_waits_for(p, vars->slots[i]))
             return pl_atom_type(p, "free_of_attvar", x);
@@ -190,11 +192,11 @@ bool pl_number_variables(Pl *p, const PlCall *call) {
     if (!name)
         pl_exhausted();
     for (size_t i = 0; i < vars->count; ++i) {
-        Atom *number = pl_integer_atom(p, next++);
+        Atom *number = later(p, start, i);
         if (!meet(p, vars->slots[i], pl_compose(p, name, &number, 1)))
             return false;
     }
-    return meet(p, call->args[2], pl_integer_atom(p, next));
+    return meet(p, call->args[2], later(p, start, vars->count));
 }
 
 /* What stands for the part X of a term each time it is met. A part of a closed
@@ -324,11 +326,8 @@ bool pl_term_hash(Pl *p, const PlCall *call) {
     int64_t depth = -1, range = 0;
     if (bounded) {
         Atom *v = pl_value(p, call->args[1]);
-        if (pl_is_bigint(v))
-            return pl_unrepresentable(p, "int64_t", v);
-        if (!pl_is_int64(v))
-            return pl_atom_type(p, "integer", v);
-        depth = v->ground.ival;
+        if (!pl_int_argument(p, v, &depth))
+            return false;
         if (depth < -1)
             return pl_atom_domain(p, "not_less_than_zero", v);
         if (!pl_int_argument(p, call->args[2], &range))
@@ -342,7 +341,7 @@ bool pl_term_hash(Pl *p, const PlCall *call) {
     if ((!bounded && atom_has_vars(image)) || !public_hash(p, image, bounded, depth, &hash))
         return true;
     return meet(p, call->args[bounded ? 3 : 1],
-                pl_integer_atom(p, bounded ? hash % (uint32_t)range : hash));
+                pl_integer_atom(p, bounded ? hash % (uint64_t)range : hash));
 }
 /* The cells of 64 bits that SWI-Prolog takes for a term without arguments. */
 static size_t leaf_cells(Pl *p, Atom *x) {

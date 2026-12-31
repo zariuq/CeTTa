@@ -83,3 +83,7 @@
 (= (tcalc:cite $frames $operand) (__cetta_lib_tcalc_guest_cite $frames $operand))
 (= (tcalc:return $frames) (__cetta_lib_tcalc_guest_return $frames))
 (= (tcalc:cancel $frames) (__cetta_lib_tcalc_guest_cancel $frames))
+(= (tcalc:kernel $text $kinds) (__cetta_lib_tcalc_kernel $text $kinds))
+(= (tcalc:kernel-holds $kernel $function $holds $since) (__cetta_lib_tcalc_kernel_holds $kernel $function $holds $since))
+(= (tcalc:term-word $term) (__cetta_lib_tcalc_term_word $term))
+(= (tcalc:kernel-call $kernel $arguments) (__cetta_lib_tcalc_kernel_call $kernel $arguments))

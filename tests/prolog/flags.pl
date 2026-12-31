@@ -215,9 +215,10 @@ law(( limited(1000000, findall(L, (between(1,3000,_), findall(Y,between(1,100,Y)
       var(All) ), E, [resource_error(stack)]).
 law(( limited(1000000, aggregate_all(count, between(1,500000,_), N), E), var(E) ),
     N, [500000]).
-law(( member(V, [foo, 1000, -5, 1180591620717411303424]), catch(set_prolog_flag(stack_limit, V), error(E, _), true) ), E,
-    [type_error(integer, foo), permission_error(limit, stacks, 1000), domain_error(not_less_than_zero, -5),
-     representation_error(int64_t(1180591620717411303424))]).
+law(( member(V, [foo, 1000, -5]), catch(set_prolog_flag(stack_limit, V), error(E, _), true) ), E,
+    [type_error(integer, foo), permission_error(limit, stacks, 1000), domain_error(not_less_than_zero, -5)]).
+law(( current_prolog_flag(stack_limit, Old), set_prolog_flag(stack_limit, 1180591620717411303424),
+      current_prolog_flag(stack_limit, New), set_prolog_flag(stack_limit, Old), New > Old ), x, [x]).
 law(( member(F, [qcompile, agc_margin, table_space, shared_table_space, epilog, trace_gc, packs, xdg, debugger_show_context]),
       current_prolog_flag(F, V) ), F-V,
     [qcompile-false, agc_margin-10000, table_space-1073741824, shared_table_space-1073741824, epilog-false, trace_gc-false,

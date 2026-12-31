@@ -12,7 +12,7 @@ units from the remaining budget. Set --retry-budget N to change this
 limit or use zero to disable the retry. Exhaustion leaves a question open.
 
 make proof-checkers builds ./cetta, the compiled logic in
-runtime/checkers/megalodon.tcalc, and its stored readers beside it.
+runtime/checkers/megalodon.inferences.tcalc, and its stored readers beside it.
 
 FILE is what Megalodon prints about a document with -sexprinfo. Each logical
 record occupies one line. These include definitions, axioms, and theorems
@@ -22,7 +22,7 @@ printed. If Megalodon does not end with status 0, FILE is only the beginning of
 a document, and the verdict speaks of this beginning.
 
 PROGRAM is the definition of Megalodon's logic, compiled to a program of
-Transform: runtime/checkers/megalodon.tcalc. The definition is a list of
+Transform: runtime/checkers/megalodon.inferences.tcalc. The definition is a list of
 inferences, langdef/megalodon/MegalodonComputation.module with the file that it
 imports. Every step of a proof is checked by this program. The machine that
 runs it has no rule of Megalodon, so another definition gives another checker.
@@ -32,8 +32,8 @@ What is asked
 
 lib/mg_source.metta reads the records by the grammar
 langdef/megalodon/MgSyntax.module. make proof-checkers stores it beside
-megalodon.tcalc as a Transform program (megalodon.reader) and as a parser
-(megalodon.parser). If the chosen reader is not beside PROGRAM, the command
+megalodon.inferences.tcalc as a Transform program (megalodon.reader) and as
+a parser (megalodon.parser). If the chosen reader is not beside PROGRAM, the command
 compiles the grammar itself, and begins later. --reader chooses how lines are
 read, and the verdicts are the same:
 
@@ -117,7 +117,7 @@ the worst line:
 
   0  (Accepted N)              all N records are right
 
-  1  (Refused LINE WHY)        the record on this line is wrong. WHY is
+  1  (Invalid LINE WHY)        the record on this line is wrong. WHY is
      (NotAdmitted (ProofOf NAME))
                                the proof does not show the theorem
      (NotAdmitted (DeclaredTwice LABEL))

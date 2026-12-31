@@ -413,9 +413,8 @@ static Term *import_leaf(Import *scope, const Atom *a) {
     if (a->kind == ATOM_SYMBOL)
         return import_symbol(p, atom_symbol_register_id(a), 0);
     if (a->kind == ATOM_GROUNDED) {
-        if (pl_is_opaque(a) ||
-            (pl_swi(p) && (a->ground.gkind == GV_BIGINT || a->ground.gkind == GV_RATIONAL ||
-                           a->ground.gkind == GV_FOREIGN)))
+        if (pl_is_opaque(a) || a->ground.gkind == GV_BIGINT ||
+            (pl_swi(p) && (a->ground.gkind == GV_RATIONAL || a->ground.gkind == GV_FOREIGN)))
             return pl_owned_leaf(p, atom_deep_copy(p->heap, (Atom *)a));
         if ((scope->petta || pl_swi(p)) && a->ground.gkind == GV_STRING &&
             cetta_scalar_trie_valid_utf8((const uint8_t *)a->ground.sval, atom_string_len(a)))
@@ -1589,7 +1588,7 @@ static PlImage image_of(Pl *p, Atom *call, bool text) {
         if (bytes)
             image.inputs = memcpy(arena_alloc(p->heap, bytes), scope.vars, bytes);
         for (size_t i = 0; p->run.delays.service && i < image.count; i++)
-            if (cetta_delay_watches(p->run.delays.service, image.inputs[i].source->var_id))
+            if (cetta_delay_concerns(p->run.delays.service, image.inputs[i].source->var_id))
                 image.inputs[i].term->watched = true;
     }
     release_import(&scope);

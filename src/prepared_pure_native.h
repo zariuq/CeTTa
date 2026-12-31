@@ -33,7 +33,9 @@ typedef enum {
 /* A term word: an integer of 63 bits (v << 1), a symbol (id << 3 | 1), a
  * truth value (b << 3 | 5), or an expression, the byte offset of its record
  * in the heap (a multiple of 8) | 3.  A record is its length n, then its n
- * elements' words.  An image that only carries expressions may also return
+ * elements' words.  A floating-point number is a record as well, whose header is
+ * the length that no expression has, PPN_RECORD_FLOAT: so no pattern of an
+ * expression or an atom takes it for one of these.  An image that only carries expressions may also return
  * a borrowed argument (its invocation-local index << 3 | 7).  Where the view
  * can open loans, the tag 7 marks a loan, the byte offset of its record | 7:
  * a term that the host keeps, see ppn_heap_loan. */
@@ -41,6 +43,7 @@ enum {
     PPN_WORD_SYMBOL = 1u, PPN_WORD_EXPRESSION = 3u, PPN_WORD_BOOL = 5u,
     PPN_WORD_BORROWED_ARGUMENT = 7u, PPN_WORD_LOAN = 7u,
 };
+#define PPN_RECORD_FLOAT (UINT64_C(1) << 62)
 #define PPN_INT_WORD_MIN (-(INT64_C(1) << 62))
 #define PPN_INT_WORD_MAX ((INT64_C(1) << 62) - 1)
 
@@ -106,20 +109,30 @@ typedef enum {
     PPN_RELEASE,      /* the value is there: the protection ends, and it
                          continues at target */
     PPN_OF_CLASS,     /* a value of the PpnClass op, or the run declines */
+    PPN_ASK,          /* the host answers question `callee` about args: match
+                         ops [first_op, +op_count) bind the words of its answer,
+                         register i being word i; without an answer it continues
+                         at target, or the run declines where target is
+                         PPN_NO_TARGET */
 } PpnKind;
 enum { PPN_MARK_SLOTS = 2 };
 #define PPN_NO_TARGET UINT32_MAX
 
 /* Arithmetic, then comparisons.  REM is the truncating remainder (sign of
- * the dividend), FMOD the floor modulo (sign of the divisor); a zero divisor
- * declines.  EQ and the orders compare integers; SAME compares any two
+ * the dividend), FMOD the floor modulo (sign of the divisor), QUOT the quotient
+ * rounded towards zero, DIV the quotient where it is an integer, and elsewhere it
+ * declines; a zero divisor declines.  MIN and MAX give one of a and b, ABS the
+ * absolute value of a.  EQ and the orders compare integers; SAME compares any two
  * values as atoms (two distinct expressions decline); SAME_TYPED is HE's
  * equality, which also checks that both values have one type: it is lowered
- * only over two integers or two truth values.  KIND asks whether a is of one
+ * only over two integers or two truth values, or where the host computes it.  AND,
+ * OR and XOR take two truth values, and NOT one, a.  KIND asks whether a is of one
  * of the kinds in b, an integer literal. */
 typedef enum {
-    PPN_ADD = 0, PPN_SUB, PPN_MUL, PPN_REM, PPN_FMOD,
+    PPN_ADD = 0, PPN_SUB, PPN_MUL, PPN_REM, PPN_FMOD, PPN_QUOT, PPN_DIV,
+    PPN_MIN, PPN_MAX, PPN_ABS,
     PPN_EQ, PPN_SAME, PPN_SAME_TYPED, PPN_LT, PPN_GT, PPN_LE, PPN_GE,
+    PPN_AND, PPN_OR, PPN_XOR, PPN_NOT,
     PPN_KIND_IN,
 } PpnOp;
 enum { PPN_KIND_INT = 1, PPN_KIND_SYMBOL = 2, PPN_KIND_EXPRESSION = 4, PPN_KIND_BOOL = 8 };
@@ -165,6 +178,10 @@ typedef struct {
     uint8_t kind;   /* PpnKind */
     uint8_t op;     /* PpnOp, for BINARY and BRANCH_BINARY */
     bool returns;   /* a value instruction that answers for its body */
+    /* BINARY, BRANCH_BINARY: where the code would decline at the operands or at
+     * their result, the host answers question `callee` about a and b instead: the
+     * value, or for a branch whether it is true (an answer). */
+    bool hosted;
     uint8_t position; /* zero-based result of EXTEND or slot of MARK */
     uint32_t dst;
     uint32_t target;
@@ -278,6 +295,9 @@ bool ppn_heap_expression(PpnHeap *heap, uint32_t length,
 /* An expression word's length and elements, or false. */
 bool ppn_heap_read(const PpnHeap *heap, uint64_t word, uint32_t *length_out,
                    const uint64_t **elements_out);
+/* A floating-point number's record, and the number of one, or false. */
+bool ppn_heap_float(PpnHeap *heap, double value, uint64_t *word_out);
+bool ppn_heap_floating(const PpnHeap *heap, uint64_t word, double *value_out);
 void ppn_heap_free(PpnHeap *heap);
 
 /* A term of the host by its NUMBER there, instead of a copy; its word.  The
@@ -290,6 +310,14 @@ void ppn_heap_open(PpnHeap *heap, uint64_t loan, uint64_t expression);
  * elements can be loans again.  False if the code must not see what it is:
  * then the run declines.  CONTEXT is that of the run's poll. */
 typedef bool PpnOpen(void *context, PpnHeap *heap, uint64_t number, uint64_t *word_out);
+
+/* The answer of the host to question NUMBER about OPERANDS, which are terms.  It
+ * gives RESULTS a word for each that the code binds, and HEAP their expressions.
+ * A run that has asked can still decline and then be made again in another way: a
+ * question changes nothing that somebody could tell. */
+typedef enum { PPN_ASKED_NONE = 0, PPN_ASKED_FOUND, PPN_ASKED_DECLINED } PpnAsked;
+typedef PpnAsked PpnAsk(void *asker, PpnHeap *heap, uint32_t number,
+                        const uint64_t *operands, uint64_t *results);
 
 /* At collection, a private result has one missing field. The host can
  * retain the path from FIRST up to that field in a separate buffer.
@@ -326,6 +354,12 @@ typedef struct {
      * again, so none may read a register that it has written over.  Each head
      * has one equation, which binds its arguments. */
     PpnOpen *open;
+    /* What answers the questions of the code, if it has some, for ASKER. */
+    PpnAsk *ask;
+    void *asker;
+    /* Some term can be a floating-point number.  Then SAME, which compares two numbers by
+     * their values, is hosted. */
+    bool floats;
     /* The most that the frames of a run may take, and its heap: with more it
      * declines.  0: a limit of this module. */
     size_t most_bytes;
@@ -378,6 +412,10 @@ uint64_t ppn_turns(const PpnImage *image);
 
 /* Whether the image's last run reached a MARK for this observation. */
 bool ppn_marked(const PpnImage *image, unsigned position);
+
+/* Whether the image's last run declined because an integer left its 64 bits: the next
+ * arguments may do. */
+bool ppn_overflowed(const PpnImage *image);
 
 /* Why the image's last run declined, for debugging. */
 const char *ppn_declined(const PpnImage *image);

@@ -81,7 +81,7 @@ def check_path_lifting(binary, work, opening):
     file = json.dumps(str(module))
     setup = f'''{opening}
 (= (example:move $a $b)
-   (gslt:check-transform-path-map ({file} $a) ({file} $b) LNil
+   (gslt:check-inference-path-map ({file} $a) ({file} $b) LNil
      (interpret (sorts) (operators) (judgments)) "budget=60000"))
 '''
 

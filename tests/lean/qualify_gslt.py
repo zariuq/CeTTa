@@ -15,7 +15,7 @@ import tempfile
 import time
 
 import conversion_paths
-from lean_test_support import GRAMMAR, Reader, require
+from lean_test_support import GRAMMAR, Reader, grammar_file, require
 
 
 def arena(directories):
@@ -213,10 +213,9 @@ def main():
         start = time.monotonic()
         reader = Reader(binary, tmp, reader=args.reader)
         print('Preparation seconds', round(time.monotonic() - start, 3), flush=True)
-        grammar = GRAMMAR[args.reader]
         identity.update(program=hashlib.sha256(reader.program.read_bytes()).hexdigest(),
-                        reader=hashlib.sha256(reader.program.with_suffix(grammar).read_bytes()).hexdigest()
-                        if grammar else None,
+                        reader=hashlib.sha256(grammar_file(reader.program, args.reader).read_bytes()).hexdigest()
+                        if GRAMMAR[args.reader] else None,
                         allowance=args.work, policy=args.policy)
         with args.output.open('x') as out, ThreadPoolExecutor(args.jobs) as pool:
             pending = [pool.submit(observe, reader, case, args) for case in cases]

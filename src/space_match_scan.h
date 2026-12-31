@@ -17,7 +17,8 @@
  * scan's matches are those of a scan of every occurrence.  The scan reads the space
  * as it stood when it opened: an occurrence added since is not read, an occurrence removed
  * since is still read, and a rewrite of the occurrences the scan cannot read past
- * ends it as invalidated.  A scan is confined to its reader.
+ * ends it as invalidated.  A scan that stops before its end for another cause names
+ * that cause.  A scan is confined to its reader.
  */
 
 /* The order a scan reads the occurrences in. */
@@ -42,6 +43,8 @@ typedef enum {
 typedef enum {
     SPACE_MATCH_SCAN_END = 0,
     SPACE_MATCH_SCAN_OCCURRENCE,
+    /* The space changed in a way that the scan cannot read past, or the scan
+     * is not open. */
     SPACE_MATCH_SCAN_INVALIDATED,
     /* The underlying cursor hit a capacity/memory bound. */
     SPACE_MATCH_SCAN_CAPACITY,

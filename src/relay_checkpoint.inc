@@ -81,7 +81,7 @@ static Atom *relay_cut_frame(TmMachine *m, Arena *a, TmBranch *b, TmContinuation
 }
 
 static Atom *relay_cut_task(TmMachine *m, Arena *a, TmBranch *b) {
-    if (b->collector != &m->root || b->provider || b->producer || b->census || b->delay || b->residual ||
+    if (b->collector != &m->root || b->provider || b->step || b->producer || b->census || b->delay || b->residual ||
         b->retry_constraints || b->world || b->bindings.prime_ext || b->bindings.eq_len)
         return NULL;
     size_t count = 2;

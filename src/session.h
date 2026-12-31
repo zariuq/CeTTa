@@ -76,13 +76,13 @@ typedef enum {
         CETTA_PROFILE_MASK_PETTA_BASE_FORMS
 } CettaProfileMask;
 
-/* Registered language contracts. A profile implements one version of its
- * language; PeTTa's default is the corrected stable contract,
- * and PeTTa 1.1 is the typed language PeTTa's main line adopted with its
- * checker.  PeTTa 1.1.c is CeTTa's own version of that typed line: its
- * declarations are call contracts whose failed checks raise on every route
- * a call takes.  HE has one version, 0.2.10: CeTTa develops one fork of
- * Hyperon Experimental 0.2.10, and its profiles are variants of that fork.
+/* Registered language versions. A profile implements one version of its
+ * language. PeTTa defaults to the corrected stable version.
+ * PeTTa 1.1 is the typed language PeTTa's main line adopted with its
+ * checker. In CeTTa's 1.1.c variant the declarations constrain calls.
+ * Failed checks raise on every route a call takes.
+ * CeTTa develops one HE fork based on Hyperon Experimental 0.2.10.
+ * The HE profiles are variants of that fork.
  * A version names the libraries its programs import first. */
 typedef struct {
     CettaLanguageVersionId id;

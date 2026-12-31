@@ -58,13 +58,13 @@ bool petta_libpl_delay_collect(PettaLibplDelay *, Arena *, const Bindings *, Ato
 bool petta_libpl_delay_packet(const PettaLibplDelay *, Arena *, Atom *, Atom **);
 /* Pure observation of a captured answer under a proposed extension.
  * A decision is true (1), refuted (0), still open (2) or interrupted
- * (-1). No effectful goal is called while testing a proposal. */
-Atom *petta_libpl_delay_checks(Arena *, Atom *components);
-/* A posted predicate on a new binding. 0 rejects the binding, 1
- * discharges it, 2 requires the provider, -1 is resource failure. */
-int petta_libpl_check_wake(Arena *, const Bindings *, Atom *);
-int petta_libpl_delay_refine(Arena *, BindingsBuilder *, Atom *checks,
-                             Atom *scope, bool publication, Atom **error);
+ * (-1). No effectful goal is called while testing a proposal, and
+ * nothing of a test is left in the checks. */
+typedef struct PettaChecks PettaChecks;
+PettaChecks *petta_libpl_checks_open(Atom *components);
+void petta_libpl_checks_close(PettaChecks *);
+int petta_libpl_checks_refine(PettaChecks *, Arena *, BindingsBuilder *,
+                              Atom *scope, bool publication);
 
 PeTTaNamedArity petta_libpl_named_arity(
     CettaLibPrologRuntime *runtime, SymbolId head,

@@ -23,6 +23,29 @@ typedef struct {
     } as;
 } CettaPlainScalar;
 
+/* An operation of the running language on such values, found once for a head and its
+ * number of operands, and then computed without a look at the head. */
+typedef enum {
+    CETTA_PLAIN_NONE = 0,
+    CETTA_PLAIN_ADD, CETTA_PLAIN_SUB, CETTA_PLAIN_MUL, CETTA_PLAIN_DIV,
+    CETTA_PLAIN_POW, CETTA_PLAIN_LOG, CETTA_PLAIN_MIN, CETTA_PLAIN_MAX, CETTA_PLAIN_CLAMP,
+    /* the pairs of the math library: towards zero, Euclidean, floored */
+    CETTA_PLAIN_QUOT, CETTA_PLAIN_REM, CETTA_PLAIN_EUCLID_DIV, CETTA_PLAIN_EUCLID_MOD,
+    CETTA_PLAIN_FLOOR_DIV, CETTA_PLAIN_FLOOR_MOD,
+    CETTA_PLAIN_ABS, CETTA_PLAIN_TRUNC, CETTA_PLAIN_CEIL, CETTA_PLAIN_FLOOR, CETTA_PLAIN_ROUND,
+    CETTA_PLAIN_SQRT, CETTA_PLAIN_EXP, CETTA_PLAIN_LN, CETTA_PLAIN_SIN, CETTA_PLAIN_COS,
+    CETTA_PLAIN_TAN, CETTA_PLAIN_ASIN, CETTA_PLAIN_ACOS, CETTA_PLAIN_ATAN,
+    CETTA_PLAIN_ISNAN, CETTA_PLAIN_ISINF,
+    CETTA_PLAIN_EQ, CETTA_PLAIN_LT, CETTA_PLAIN_GT, CETTA_PLAIN_LE, CETTA_PLAIN_GE,
+} CettaPlainOperation;
+CettaPlainOperation grounded_plain_operation(SymbolId head, uint32_t nargs);
+
+/* What grounded_dispatch gives for the operation on OPERANDS, where that is such a value
+ * too.  False where it is not, or where an error, a flag of the language or a constant
+ * has a say: then the dispatch decides. */
+bool grounded_plain_compute(CettaPlainOperation operation, const CettaPlainScalar *operands,
+                            CettaPlainScalar *value);
+
 /* Try to dispatch a grounded operation.
    If head is a known grounded op and args are valid, returns result atom.
    Otherwise returns NULL (not a grounded op). The argument vector is borrowed
@@ -48,6 +71,14 @@ bool grounded_inexact_quotient_is_float(void);
  * A library ABI operation may additionally have a core implementation. */
 bool grounded_op_is_library_native(SymbolId head);
 bool grounded_op_is_binary_numeric(SymbolId head);
+/* Whether the running language floors the remainder `%` of integers, so that it has
+ * the sign of the divisor: PeTTa does, and HE's extended profile, whose `%` pairs
+ * with `//`.  Elsewhere it has the sign of the dividend. */
+bool grounded_remainder_floors(void);
+/* Whether the running language rounds the quotient `/` of two integers towards zero,
+ * as HE does but for its extended profile.  Elsewhere `/` gives an integer only where
+ * the quotient is one. */
+bool grounded_quotient_rounds(void);
 /* Whether grounded_dispatch declines HEAD before it reads an argument: a
  * library's native operation that no core grounded operation shares, which
  * only the session's libraries serve. */

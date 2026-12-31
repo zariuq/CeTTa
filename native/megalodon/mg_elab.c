@@ -256,26 +256,61 @@ MgTm *mge_tm_h(MgElab *e, uint32_t id) { return mge_ck(e, mg_tm_name(e->s, id));
 MgTm *mge_tmshift(MgElab *e, uint32_t i, int32_t j, MgTm *m) {
     if (j == 0 || m->fv <= i)
         return m;
+    bool is_shift1 = i == 0u && j == 1 && (m->facts & MG_TM_PROTECTED);
+    if (is_shift1 && m->shift1)
+        return m->shift1;
+    bool use_memo = !is_shift1 && m->height >= 3u;
+    if (use_memo) {
+        MgTm *hit = mg_store_memo_get(e->s, MG_MEMO_MGE_SHIFT, m, NULL, i, j);
+        if (hit)
+            return hit;
+    }
+    MgTm *r;
     switch (m->tag) {
     case MG_TM_DB: {
         int64_t l = (int64_t)m->n + j;
         if (l < (int64_t)i)
             mge_raise_kind(e, RAISE_NEGDB);
-        return mge_tm_db(e, (uint32_t)l);
+        r = mge_tm_db(e, (uint32_t)l);
+        break;
     }
-    case MG_TM_TAP:
-        return mge_tm_tap(e, mge_tmshift(e, i, j, m->f), m->tp);
-    case MG_TM_AP:
-        return mge_tm_ap(e, mge_tmshift(e, i, j, m->f), mge_tmshift(e, i, j, m->x));
-    case MG_TM_IMP:
-        return mge_tm_imp(e, mge_tmshift(e, i, j, m->f), mge_tmshift(e, i, j, m->x));
-    case MG_TM_LAM:
-        return mge_tm_lam(e, m->tp, mge_tmshift(e, i + 1u, j, m->f));
-    case MG_TM_ALL:
-        return mge_tm_all(e, m->tp, mge_tmshift(e, i + 1u, j, m->f));
+    case MG_TM_TAP: {
+        MgTm *f = mge_tmshift(e, i, j, m->f);
+        r = f == m->f ? m : mge_tm_tap(e, f, m->tp);
+        break;
+    }
+    case MG_TM_AP: {
+        MgTm *f = mge_tmshift(e, i, j, m->f);
+        MgTm *x = mge_tmshift(e, i, j, m->x);
+        r = (f == m->f && x == m->x) ? m : mge_tm_ap(e, f, x);
+        break;
+    }
+    case MG_TM_IMP: {
+        MgTm *f = mge_tmshift(e, i, j, m->f);
+        MgTm *x = mge_tmshift(e, i, j, m->x);
+        r = (f == m->f && x == m->x) ? m : mge_tm_imp(e, f, x);
+        break;
+    }
+    case MG_TM_LAM: {
+        MgTm *b = mge_tmshift(e, i + 1u, j, m->f);
+        r = b == m->f ? m : mge_tm_lam(e, m->tp, b);
+        break;
+    }
+    case MG_TM_ALL: {
+        MgTm *b = mge_tmshift(e, i + 1u, j, m->f);
+        r = b == m->f ? m : mge_tm_all(e, m->tp, b);
+        break;
+    }
     default:
         return m;
     }
+    if (is_shift1) {
+        mg_store_cache_write(e->s, &m->shift1);
+        m->shift1 = r;
+    } else if (use_memo) {
+        mg_store_memo_put(e->s, MG_MEMO_MGE_SHIFT, m, NULL, i, j, r);
+    }
+    return r;
 }
 
 MgTm *mge_shift1(MgElab *e, MgTm *m) { return mge_tmshift(e, 0u, 1, m); }

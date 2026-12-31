@@ -40,8 +40,8 @@ eta**. The function `fun x => f x` is definitionally equal to `f`.
 check_lean_export() {
     ./cetta --no-results --lang petta tools/check_lean_export.metta --reader json "$@"
 }
-check_lean_export runtime/checkers/lean.tcalc examples/lean/proofs_are_equal.ndjson
-check_lean_export runtime/checkers/lean.tcalc examples/lean/functions_are_equal.ndjson
+check_lean_export runtime/checkers/lean.inferences.tcalc examples/lean/proofs_are_equal.ndjson
+check_lean_export runtime/checkers/lean.inferences.tcalc examples/lean/functions_are_equal.ndjson
 ```
 
 Both commands report `Stated` and exit with status 0.
@@ -62,13 +62,15 @@ sed '/^      AtProposition \. /,/|- differ(h, k, p);/d' \
 ### 3. Compile the edited definition
 
 ```bash
-./cetta --no-results --lang petta tools/compile_module.metta "$work/edited.tcalc" \
-    "$work/lean/LeanReduction.module" Checking \
+./cetta --no-results --lang petta tools/compile_module.metta \
+    --session lib/lean_session.module "$work/edited.inferences.tcalc" \
+    "$work/lean/LeanReduction.module" Checking --inferences \
     --strategy-from "$work/lean/LeanComputation.module" Kernel Answers
 ```
 
 `Checking` selects the theory to compile. `Answers` supplies the search
-strategy. The result is a new Transform program.
+strategy, and `lean_session.module` the questions that the reader of a
+file asks. The result is a new program of inferences.
 
 ### 4. Check the original exports again
 
@@ -76,8 +78,8 @@ The first command below is **expected to exit with status 1**. Run the
 two commands separately if your shell stops on errors.
 
 ```bash
-check_lean_export "$work/edited.tcalc" examples/lean/proofs_are_equal.ndjson
-check_lean_export "$work/edited.tcalc" examples/lean/functions_are_equal.ndjson
+check_lean_export "$work/edited.inferences.tcalc" examples/lean/proofs_are_equal.ndjson
+check_lean_export "$work/edited.inferences.tcalc" examples/lean/functions_are_equal.ndjson
 ```
 
 | Generated program | `proofs_are_equal` | `functions_are_equal` |
@@ -137,8 +139,9 @@ and check a recorded proof, run the following commands with a fresh output
 filename.
 
 ```bash
-./cetta --no-results --lang petta tools/compile_module.metta hol.tcalc \
-    langdef/hol_light/HOLLogic.module HOL --inferences
+./cetta --no-results --lang petta tools/compile_module.metta \
+    --signature hol.tcalc.signature hol.tcalc \
+    langdef/hol_light/HOLLogic.module HOL
 ./cetta --no-results --lang petta tools/check_hol_light.metta \
     hol.tcalc tests/hol_light/computed_kernel/small.txt
 ```

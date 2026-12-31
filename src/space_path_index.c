@@ -2304,38 +2304,79 @@ bool space_path_index_equal_candidates(Space *space, Atom *term, bool build,
     return path_lead_candidates(space, term, build, true, out, count);
 }
 
+/* The index that has the occurrences of READ's key alone in a posting, or in none:
+ * they are *posting, NULL for none. */
+static CettaSpacePathIndex *path_posting_find(Space *space, const CettaSpacePostingRead *read,
+                                              CettaSpacePathKeyKind *kind, uint64_t *key,
+                                              PathPosting **posting) {
+    if (!space || !read || !space->native.universe || space->overlay_base ||
+        space->native.marked || !path_generation_current(space))
+        return NULL;
+    if (!read->column || read->column >= read->length || read->head == SYMBOL_ID_NONE)
+        return NULL;
+    *kind = read->form == CETTA_SPACE_POSTING_INTEGER
+        ? CETTA_SPACE_PATH_NUMBER_KEY : CETTA_SPACE_PATH_SYMBOL_KEY;
+    *key = read->word;
+    if (read->form == CETTA_SPACE_POSTING_ATOM && !path_query_key(read->key, kind, key))
+        return NULL;
+    CettaSpacePathIndex *index = path_index_find(space, *kind, &read->column, 1u, true);
+    if (!index && (read->form != CETTA_SPACE_POSTING_ATOM || path_exact_atom(read->key))) {
+        const TermUniverse *universe = space->native.universe;
+        *kind = CETTA_SPACE_PATH_PREFIX_KEY;
+        index = path_index_find(space, *kind, &read->column, 1u, true);
+        if (index)
+            *key = path_prefix_mix(PATH_PREFIX_SEED,
+                read->form == CETTA_SPACE_POSTING_INTEGER
+                    ? tu_lookup_int(universe, (int64_t)read->word)
+                    : term_universe_lookup_atom_id(universe,
+                          read->form == CETTA_SPACE_POSTING_SYMBOL
+                              ? atom_symbol_canonical((SymbolId)read->word) : read->key));
+    }
+    if (!index) return NULL;
+    PathPosting *open;
+    CettaCount open_len;
+    CettaCount offer = path_offer(index, *key, read->head, read->length,
+                                  posting, &open, &open_len);
+    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_MATCH_POSITION_INDEX_LOOKUP);
+    if (offer != (*posting ? (*posting)->len : 0u)) return NULL;
+    path_budget_touch(index);
+    return index;
+}
+
 bool space_path_index_posting_open(Space *space, const CettaSpacePostingRead *read,
     CettaSpacePostingCursor *cursor) {
     SPACE_MAINTAIN(maintenance, space);
-    if (!space || !read || !cursor || !space->native.universe || space->overlay_base ||
-        space->native.marked || !path_generation_current(space))
-        return false;
+    if (!cursor) return false;
     CettaSpacePathKeyKind kind;
     uint64_t key;
-    if (!read->column || read->column >= read->length || read->head == SYMBOL_ID_NONE ||
-        !path_query_key(read->key, &kind, &key)) return false;
-    CettaSpacePathIndex *index = path_index_find(space, kind, &read->column, 1u, true);
-    if (!index && path_exact_atom(read->key)) {
-        kind = CETTA_SPACE_PATH_PREFIX_KEY;
-        index = path_index_find(space, kind, &read->column, 1u, true);
-        if (index)
-            key = path_prefix_mix(PATH_PREFIX_SEED,
-                term_universe_lookup_atom_id(space->native.universe, read->key));
-    }
+    PathPosting *posting;
+    CettaSpacePathIndex *index = path_posting_find(space, read, &kind, &key, &posting);
     if (!index) return false;
-    PathPosting *posting, *open;
-    CettaCount open_len;
-    CettaCount offer = path_offer(index, key, read->head, read->length,
-                                  &posting, &open, &open_len);
-    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_MATCH_POSITION_INDEX_LOOKUP);
-    if (offer != (posting ? posting->len : 0u)) return false;
-    path_budget_touch(index);
     *cursor = (CettaSpacePostingCursor){
         .placement = index->placement, .key = key,
         .head = read->head, .length = read->length, .column = read->column, .kind = kind,
-        .ceiling = read->ceiling, .upper = offer,
+        .ceiling = read->ceiling, .upper = posting ? posting->len : 0u,
     };
     return true;
+}
+
+uint32_t space_path_index_posting_few(Space *space, const CettaSpacePostingRead *read,
+                                      CettaIndex *out, uint32_t most) {
+    SPACE_MAINTAIN(maintenance, space);
+    CettaSpacePathKeyKind kind;
+    uint64_t key;
+    PathPosting *posting;
+    if (!path_posting_find(space, read, &kind, &key, &posting) ||
+        (posting && posting->len > most))
+        return UINT32_MAX;
+    uint32_t count = 0u;
+    while (posting && count < posting->len && posting_at(posting, count) < read->ceiling) {
+        out[count] = posting_at(posting, count);
+        count++;
+    }
+    cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_MATCH_POSITION_INDEX_CANDIDATE, count);
+    cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_MATCH_NATIVE_CANDIDATES, count);
+    return count;
 }
 
 static const PathPosting *path_posting_resume(Space *space, const CettaSpacePostingCursor *cursor) {
@@ -3531,6 +3572,20 @@ static inline CettaIndex head_posting_peek(const CettaSpaceHeadIndex *index,
     if (id == HEAD_NONE || next >= index->postings[id].len)
         return HEAD_OCCURRENCE_END;
     return index->postings[id].slots[next];
+}
+
+static inline CettaCount head_posting_left(const CettaSpaceHeadIndex *index,
+                                           uint32_t id, CettaCount next) {
+    return id == HEAD_NONE || next >= index->postings[id].len
+        ? 0u : index->postings[id].len - next;
+}
+
+CettaCount space_head_index_left(const CettaSpaceHeadCursor *cursor) {
+    const CettaSpaceHeadIndex *index = cursor->index;
+    return !index ? 0u
+        : head_posting_left(index, cursor->keyed, cursor->keyed_next) +
+          head_posting_left(index, cursor->open, cursor->open_next) +
+          head_posting_left(index, HEAD_EVERY, cursor->every_next);
 }
 
 void space_head_index_skip_checked_scalars(CettaSpaceHeadCursor *cursor) {

@@ -86,7 +86,7 @@ static bool tty_control(Pl *p, const PlCall *call) {
     CettaTerminalValue value;
     int64_t x, y;
     if (call->signature->variant) {
-        if (!pl_int_argument(p, call->args[0], &x) || !pl_int_argument(p, call->args[1], &y))
+        if (!pl_system_int(p, call->args[0], &x) || !pl_system_int(p, call->args[1], &y))
             return false;
         status = cetta_terminal_cursor(&p->scratch, terminal, (int)x, (int)y, &value);
         if (status == CETTA_TERMINAL_ABSENT)
@@ -100,7 +100,7 @@ static bool tty_control(Pl *p, const PlCall *call) {
             return false;
         if (memchr(bytes, 0, length))
             return pl_unrepresentable(p, "nul_terminated_string", call->args[0]);
-        if (!pl_int_argument(p, call->args[1], &x))
+        if (!pl_system_int(p, call->args[1], &x))
             return false;
         status = cetta_terminal_expand(&p->scratch, terminal, (const char *)bytes, (int)x, &value);
     }

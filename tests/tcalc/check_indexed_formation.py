@@ -134,6 +134,21 @@ def check_declaration_domains(binary, work, library):
             assert line.startswith("(gslt:invalid ") and fault in line, (name, line)
 
 
+def check_interface_domains(binary, work, library):
+    """In an interface of operations a later domain can name an earlier parameter, also below a binder."""
+    page = work / "interfaces.module"
+    page.write_text("Module Interfaces {\n" + "".join(
+        f"  Theory {name}() {{ Operations {{ Nat () : Type; Vec (n : Nat) : Type; P (n : Nat, v : Vec n) : Type;\n"
+        f"    Q (h : [n : Nat, v : Vec n] P {first} v) : Type; }} }}\n" for name, first in (("Right", "n"), ("Wrong", "v"))) + "}\n")
+    driver = work / "interfaces.metta"
+    driver.write_text("\n".join([f"!(import! &self {json.dumps(str(library))})", *(
+        f"""!(case (gslt:read-module-theory {json.dumps(str(page))} "{name}")
+  (((gslt:language $_) (accepted "{name}")) ((gslt:invalid $why $_1) (invalid "{name}" $why)) ($other $other)))"""
+        for name in ("Right", "Wrong")), ""]))
+    output = run(binary, driver).splitlines()
+    assert output[1:] == ['(accepted "Right")', '(invalid "Wrong" "incompatible sorts")'], output
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
@@ -148,6 +163,7 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     library = Path(__file__).resolve().parents[2] / "lib/tcalc_gslt_transform.metta"
     check_declaration_domains(binary, work, library)
+    check_interface_domains(binary, work, library)
     module = Path(__file__).with_name("indexed_formation.module").resolve(strict=True)
     compiler = work / "compile-indexed.metta"
     theories = {name: work / f"{name}.tcalc"
@@ -329,7 +345,7 @@ def main():
         joined = Path(__file__).with_name("indexed_append.module").resolve(strict=True)
         program_file = work / "append-with-signature.tcalc"
         compiler.write_text(f'''!(import! &self {json.dumps(str(library))})
-!(case (gslt:compile-transform {json.dumps(str(joined))} "" {imports})
+!(case (gslt:compile-inferences {json.dumps(str(joined))} "" {imports})
   (((Compiled $rules $frames $text)
     (let $written (fs:write {json.dumps(str(program_file))} $text) (compiled $rules $frames)))
    ($error $error)))

@@ -16,6 +16,7 @@ import random
 import re
 
 from check_contextual_gslt import run
+from fixture_jobs import fixture_jobs
 from guest_derivations import display, forms
 from direct_observations import Probe
 
@@ -449,7 +450,7 @@ def main():
                 assert len(recorded_fields(program)) + len(contractions) == expected, (
                     dialect, key, expected, recorded_fields(program))
 
-    with ThreadPoolExecutor(2) as pool:
+    with ThreadPoolExecutor(fixture_jobs(2)) as pool:
         list(pool.map(compiled, ("petta", "he")))
     for theory, call, result in COMPILED:
         if isinstance(result, int) and (theory, call) in HE:

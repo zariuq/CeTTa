@@ -82,6 +82,64 @@ The answer includes `("Other")`. When transporting such a receipt, use
 the receipt against its own declarations. A successful test on a fresh
 name alone cannot justify applying a rule to every name.
 
+For claims written in the source language, `gslt:compile-claims` builds
+Transform requests and `gslt:compile-inference-claims` builds declaration
+queries. Both take the file, theory, library and claims in that order.
+They infer the same sorts and keep the possible readings of each claim
+together. An open group may gain more readings when a sort is added.
+
+For a diagram, `gslt:derive-transform-image` records a proof tree.
+`gslt:derive-inference-image` returns the numbered premises of the
+same judgment. Both can be sent with `gslt:transport-transform-image`.
+The receiver checks the claim at its own stage and validates the whole
+provider table, including columns the interpretation drops.
+
+## Checking a file
+
+`make proof-checkers` builds two interfaces for the computed judgments
+of Lean, Dedukti and Megalodon. The files are in `runtime/checkers`.
+
+| Program | What runs |
+| --- | --- |
+| `NAME.tcalc` with `NAME.tcalc.signature` | Higher-order Transform clauses handle the request and its continuation. The table describes term constructors and judgment ports. |
+| `NAME.inferences.tcalc` | The judgment service searches the declarations and can use arithmetic operations specified in the theory's strategy. |
+
+For example, to check a Dedukti file and then exercise the typed images
+and their session controls, run
+
+```sh
+./cetta --no-results --lang petta tools/check_dedukti.metta \
+  runtime/checkers/dedukti.inferences.tcalc tests/dedukti/computed_kernel/first.dk
+make test-proof-checkers
+```
+
+The file name selects the interface. A missing signature is an error.
+`--reader transform` selects the grammar used to read the input text.
+It leaves the choice of proof program unchanged.
+
+With `--inferences STRATEGY` the compiler emits `(first supplied)` for a
+first-answer query. Its first pass uses inputs already available from
+the question and earlier premises. If a branch needs an unknown input,
+it remains open. A retry with `(budget N (again M))` can search for
+the missing values within the remaining budget. An unfinished branch
+cannot justify a proof of absence. Plain `(first)` keeps its usual order.
+
+### What the Lean checks cover
+
+The [computed kernel tests](../../tests/lean/computed_kernel/lean_computed_kernel.metta)
+check accepted declarations, changes to their inputs and the point at
+which a declaration becomes available. The [source comparison](../../tests/tcalc/check_lean_gslt.py)
+also takes declarations from Lean and replays proofs with altered types.
+
+These are finite checks. In particular, they do not prove that the
+arithmetic bounds in [LeanComputation](../../langdef/lean/LeanComputation.module)
+or the call, field and equality rules in [LeanReduction](../../langdef/lean/LeanReduction.module)
+preserve Lean typing for all inputs. A proof about these rules in
+isolation would still need a separate argument connecting the compiler
+and execution to their semantics.
+
+## Reading the result
+
 An unrecognized request remains unevaluated. A malformed declaration
 can return `(gslt:invalid REASON DETAIL)`. A bounded search can run out
 of work before reaching an answer. Keep these cases separate when
@@ -166,6 +224,19 @@ It has to be a term of the sort of proofs, which one more judgment decides.
 `not J`, `once J` and `collect(xs, x, J)` read the answers of one question. In
 PeTTa `once` stops at its answer. HE works out all of them first, so there a
 search that never ends keeps `once` from answering.
+
+As transforms the three watch the search of that question. `once` goes on with
+the first answer that fits and forgets the rest, `collect` puts an answer into
+its bag and lets the search go on, and `not` fails with the first answer. The
+question waits until its inputs are known. The order in which `once` meets the
+answers is left open, so a program and its transforms may take different ones.
+
+Such a search has to see every way in which a clause fits, and a transform takes one.
+A clause that matches a member of a bag or a set, as `{p, ...r}` with an unknown `p`,
+fits in as many ways as there are members, and one that asks a relation of the host for a
+value fits once for every row. The compiler refuses transforms for a search that reaches
+such a clause, also through a rewrite or an equation inside a collection, and names the
+search, the clause and the pattern. The program of the definition sees all ways.
 
 A constructor with laws is built in its normal form by a function of its own:
 one over a bag, which may join and have a unit, an equation whose right side
@@ -408,6 +479,51 @@ definition alone and compares the answers, and [the one for HE](../../tests/gslt
 compares them with those of HE itself. `make test-gslt-petta-programs` unfolds all
 files of [tests/petta](../../tests/petta) with their questions and compares what they
 print with the originals. It counts what stays as it is written.
+
+### The processor as the host
+
+A program over whole numbers and terms can go down to the processor. With
+[gslt_registers.metta](../gslt_registers.metta)
+
+```metta
+!(import! &self (library gslt_registers))
+(= (range $n) (if (== $n 0) Nil (Cons $n (range (- $n 1)))))
+(= (sum Nil $s) $s)
+(= (sum (Cons $x $l) $s) (sum $l (+ $s $x)))
+(= (total $n) (sum (range $n) 0))
+!(registers:native total 1)
+!(total 1000)
+```
+
+the function `total` of one parameter runs there from then on, called as before, together
+with `range` and `sum`. The equations, as the program has them at that moment, become one
+kernel (`registers:program`, `registers:text`), and `tcalc:kernel` makes machine code of it.
+How this comes about is a definition too, in three small modules:
+
+- [Registers.module](../../langdef/basis/Registers.module): the parameters stand in
+  registers. A call in last place, of the same function or of another one, changes them and
+  takes another turn. What is read behind a call whose value is needed waits on a stack.
+- [Division.module](../../langdef/basis/Division.module): what a quotient and a remainder are
+  differs from language to language. It has them all as inferences over the same steps, and
+  PeTTa takes its own: a quotient that comes out even, and a remainder with the sign of the
+  divisor.
+- [Records.module](../../langdef/basis/Records.module): a term is a word. What a pattern asks
+  of it becomes a choice, and a new expression is written at the end of a heap.
+
+What the processor does not know is not refused. A turn has no effect before it ends, so
+the program stops there, and the language goes on: with a number that has a point, with a
+result that is no signed 64-bit word, with a call of a word that is not known here. It comes
+back to the processor when it had come far enough before to be worth it, so a program is
+never much slower for having been put there. A program with a limit on its steps (`--fuel`)
+keeps all turns, so that they are counted. The first lines of gslt_registers.metta say what
+a run answers and what it leaves in its frame.
+
+[check_registers.py](../../tests/gslt/petta/check_registers.py) runs fixed and random functions
+of numbers on the processor and compares them with a model that evaluates the equation, and
+with PeTTa itself. [check_records.py](../../tests/gslt/petta/check_records.py) does so for random
+programs of several functions that take lists apart and build them. A call comes to the
+same, all its answers or its error, with `registers:native` and without it. `make
+test-gslt-registers` runs both.
 
 ## The layers
 

@@ -107,7 +107,7 @@ int main(int argc,char **argv) {
         CettaNativeQueryResult optimized_result;
         assert(cetta_native_query_run(&optimized,&answers,&optimized_result)==CETTA_NATIVE_QUERY_DECLINED);
         uint64_t optimized_count=999;
-        assert(!cetta_native_query_count(&source,&answers,&pattern,1,NULL,&optimized_count));
+        assert(!cetta_native_query_count(&source,&answers,&pattern,1,NULL,0,&optimized_count));
         assert(optimized_count==999);
         memset(prefix,'x',sizeof(prefix)-1); /* The adapter owns its prefix. */
         cetta_disk_store_view_close(view);view=NULL;cetta_disk_store_close(store);store=NULL;

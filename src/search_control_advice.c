@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "search_control_advice.h"
+#include "thread_signals.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -246,8 +247,8 @@ bool cetta_whistle_monitor_start(
     }
     monitor->running = true;
     monitor->initialized = true;
-    if (pthread_create(&monitor->thread, NULL,
-                       cetta_whistle_monitor_worker, monitor) != 0) {
+    if (cetta_thread_create(&monitor->thread, NULL,
+                            cetta_whistle_monitor_worker, monitor) != 0) {
         pthread_cond_destroy(&monitor->ready);
         pthread_mutex_destroy(&monitor->mutex);
         memset(monitor, 0, sizeof(*monitor));

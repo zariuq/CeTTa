@@ -907,6 +907,12 @@ Atom *space_match_candidate_at64(const Space *s, CettaIndex idx) {
     return NULL;
 }
 
+AtomId space_match_candidate_atom_id_at64(const Space *s, CettaIndex idx) {
+    (void)s;
+    (void)idx;
+    return CETTA_ATOM_ID_NONE;
+}
+
 bool space_match_backend_ground_exact_exists_frontier(
     Space *s, Atom *pattern, bool *out_found) {
     (void)s;

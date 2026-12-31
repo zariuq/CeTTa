@@ -208,24 +208,27 @@
 ; Reconstruct every allowed record from the declarations. An equation,
 ; guard, binding, executable query or extra operational option cannot
 ; grant an edge or enlarge the finite carrier.
-(= (edge-record $resume (Link $id (Point $x $a $_u $_i $_s) (Point $y $b $_v $_j $_t)))
+(= (constructor-records (Ctor $id $sort $args))
+   (let $cols (map-atom (range-atom 0 (size-atom $args)) $i
+          (let $domain (index-atom $args $i)
+             (quote (Record (congruence $id $i $domain)))))
+      (cons-atom (quote (Record (result-sort $id $sort))) $cols)))
+
+(= (edge-record (Link $id (Point $x $a $_u $_i $_s) (Point $y $b $_v $_j $_t)))
    (let* (($domain (if (== $a $b) $a (quote (sorts $a $b))))
           ($src (wire-term $x)) ($dst (wire-term $y)))
-     (quote (Record (transform $id (take (focus $domain (scope. $src) $resume))
-                         (make (* (@apply $resume (scope. $dst)))))))))
+     (quote (Record (rewrite $id (at $domain $src ~> $dst))))))
 
-(= (compiled-frame (Model $_name $_sorts $_points $links $_signature) (Compiled $count 0 $program))
+(= (compiled-frame (Model $_name $_sorts $_points $links $signature) (Compiled $count 0 $program))
    (let* ((True (== $count (size-atom $links)))
-          ((Source (Record (port $resume))) (source:read metta "(port $resume)"))
-          ($edges (map-atom $links $e (edge-record $resume $e)))
+          ($constructors (foldl-atom $signature () $records $c
+                            (union-atom $records (constructor-records $c))))
+          ($edges (map-atom $links $e (edge-record $e)))
           ($begin (quote ((Record (step one)) (Record (native-binder lam)))))
-          ($expected (cons-atom Source (union-atom $begin $edges)))
-          ($actual (source:read metta $program))
-          (True (== (size-atom $actual) (size-atom $expected))))
-     ; Each rule binds its own continuation. Compare repeated occurrences
-     ; within that rule, without equating slots belonging to other rules.
-     (foldl-atom (range-atom 0 (size-atom $expected)) True $ok $i
-       (and $ok (=alpha (index-atom $actual $i) (index-atom $expected $i))))))
+          ($end (quote ((Record (object-signature)))))
+          ($records (union-atom $begin (union-atom $constructors (union-atom $edges $end))))
+          ($expected (cons-atom Source $records)))
+     (== (source:read metta $program) $expected)))
 
 (= (read-page $select $entry $budget)
    (let* (((Typed String) (get-type $entry))

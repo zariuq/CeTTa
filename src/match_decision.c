@@ -1019,7 +1019,9 @@ decline:
  * key`.  A path guarantees pruning when that count is below the number of
  * equations; every other path can leave all of them, so observing it never
  * pays for itself in the worst case. */
-static bool match_decision_rank_discriminators(CettaMatchDecision *decision) {
+static bool match_decision_rank_discriminators(CettaMatchDecision *decision,
+                                                bool *combine) {
+    *combine = false;
     decision->discriminators = NULL;
     decision->discriminator_count = 0u;
     if (decision->path_count == 0u)
@@ -1055,6 +1057,10 @@ static bool match_decision_rank_discriminators(CettaMatchDecision *decision) {
         }
         ranked[at] = (uint32_t)index;
     }
+    /* A table keyed by a pair may have many equal first coordinates
+     * and many equal second coordinates. One path alone would then
+     * submit the whole row to the matcher for every call. */
+    *combine = count > 1u && worst[ranked[0]] > 1u;
     free(worst);
     if (count == 0u) {
         free(ranked);
@@ -1139,7 +1145,8 @@ static CettaMatchDecision *cetta_match_decision_compile_with_dependency(
              : !space_read_token_unmoved(read, read.space)) ||
         (mode != CETTA_MATCH_DECISION_LINEAR &&
          mode != CETTA_MATCH_DECISION_DEEP &&
-         mode != CETTA_MATCH_DECISION_CONJUNCTIVE)) {
+         mode != CETTA_MATCH_DECISION_CONJUNCTIVE &&
+         mode != CETTA_MATCH_DECISION_AUTO)) {
         return NULL;
     }
     if (max_depth == 0u)
@@ -1168,8 +1175,7 @@ static CettaMatchDecision *cetta_match_decision_compile_with_dependency(
     decision->equation_count = equation_count;
     decision->stats.compilations = 1u;
 
-    if (mode == CETTA_MATCH_DECISION_DEEP ||
-        mode == CETTA_MATCH_DECISION_CONJUNCTIVE) {
+    if (mode != CETTA_MATCH_DECISION_LINEAR) {
         if (!match_decision_gather_paths(
                 decision, classify, classify_context) ||
             !match_decision_compile_equalities(
@@ -1190,12 +1196,16 @@ static CettaMatchDecision *cetta_match_decision_compile_with_dependency(
             cetta_match_decision_free(decision);
             return NULL;
         }
-        if (mode == CETTA_MATCH_DECISION_CONJUNCTIVE &&
-            !match_decision_build_code_tree(decision)) {
+        bool combine;
+        if (!match_decision_rank_discriminators(decision, &combine)) {
             cetta_match_decision_free(decision);
             return NULL;
         }
-        if (!match_decision_rank_discriminators(decision)) {
+        if (mode == CETTA_MATCH_DECISION_AUTO)
+            decision->mode = combine ? CETTA_MATCH_DECISION_CONJUNCTIVE
+                                     : CETTA_MATCH_DECISION_DEEP;
+        if (decision->mode == CETTA_MATCH_DECISION_CONJUNCTIVE &&
+            !match_decision_build_code_tree(decision)) {
             cetta_match_decision_free(decision);
             return NULL;
         }

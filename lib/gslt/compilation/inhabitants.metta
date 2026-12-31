@@ -55,6 +55,9 @@
    (let $tail (inhabitant:used $ps)
      (case $p
        (((judgment $j $args) (gslt:append (gslt:names-list $args) $tail))
+        ((onceof $asked) (inhabitant:used (LCons $asked $ps)))
+        ((collecting $bag $each (judgment $j2 $args2))
+         (LCons $bag (gslt:append (gslt:filter-out (gslt:names-list $args2) (LCons $each LNil)) $tail)))
         ((opening $hint $type $inside) (gslt:append (inhabitant:used $inside) $tail))
         ((assuming $fact $inside) (gslt:append (inhabitant:used $inside) $tail))
         ((proving "/=" $_ $_1 $_2 $_3) $tail)
@@ -74,6 +77,8 @@
        (((judgment $j $args)
          (let (LCons (Positions $in $out) LNil) (gslt:str-map-get $ports $j)
            (gslt:append (gslt:collect-fields inhabitant:captured (gslt:select-ports $out $args)) $next)))
+        ((onceof $asked) (inhabitant:answers $ports (LCons $asked $ps)))
+        ((collecting $bag $_each $_asked) (LCons $bag $next))
         ((opening $hint $type $inside) (gslt:append (inhabitant:answers $ports $inside) $next))
         ($other $next)))))
 

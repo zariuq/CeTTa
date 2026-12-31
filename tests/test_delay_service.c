@@ -36,14 +36,14 @@ static bool count_live(void *context, const CettaDelayGoal *goal) {
     return true;
 }
 
-static const char *take_name(CettaDelayService *service, uint32_t mark) {
+static const char *take_name(CettaDelayService *service, CettaDelayMark mark) {
     CettaDelayGoal goal;
     if (!cetta_delay_take_woken(service, mark, &goal))
         return NULL;
     return atom_symbol_bytes(goal.goal);
 }
 
-static bool keep_version(void *context, uint32_t index, CettaDelayGoal *goal,
+static bool keep_version(void *context, size_t index, CettaDelayGoal *goal,
                          uint32_t first, uint32_t last) {
     (void)context; (void)index; (void)goal; (void)first; (void)last;
     return true;
@@ -88,7 +88,7 @@ static void proof_scope(Arena *arena) {
     CHECK(cetta_delay_goals_on(child, z, &b, 1) == 1 &&
           cetta_delay_revise(child, 3, z, b, goal_named(arena, "d")) &&
           proof_is(child, NULL, "adcc"), "a revised obligation belongs to the new proof");
-    uint32_t marks[] = {0, 1, 2, 3};
+    CettaDelayMark marks[] = {0, 1, 2, 3};
     CettaDelayService *moved = cetta_delay_service_project(child, marks, 4, keep_version, NULL);
     CHECK(proof_is(moved, NULL, "adcc"), "compaction keeps the last revision");
     cetta_delay_rollback(moved, 3);
@@ -142,7 +142,7 @@ static void revised_watches(Arena *arena) {
           !cetta_delay_revise(copy, 8, x, items[0], NULL),
           "a branch cannot edit another branch's occurrences");
     const uint32_t kept[] = {5, 6, 8};
-    CHECK(cetta_delay_bound(s, 8, x), "publish a batch behind the previous answer");
+    CHECK(cetta_delay_bound(s, 8, x, NULL), "publish a batch behind the previous answer");
     cetta_delay_rebase(s, kept, 3);
     const char *a = take_name(s, 3), *b = take_name(s, 3), *c = take_name(s, 3);
     CHECK(a && b && c && !strcmp(a, "ready") && !strcmp(b, "updated") &&
@@ -157,7 +157,7 @@ static void revised_watches(Arena *arena) {
           atom_symbol_equals_cstr(items[0]->goal, "updated"),
           "retry through detachment restores repeated occurrences");
     cetta_delay_rollback(s, 0);
-    CHECK(cetta_delay_bound(s, 1, y) && cetta_delay_bound(s, 1, x),
+    CHECK(cetta_delay_bound(s, 1, y, NULL) && cetta_delay_bound(s, 1, x, NULL),
           "wake from both dependencies after full rollback");
     a = take_name(s, 2);
     b = take_name(s, 2);
@@ -166,7 +166,7 @@ static void revised_watches(Arena *arena) {
     CHECK(a && b && c && d && !strcmp(a, "ready") && !strcmp(b, "first") &&
           !strcmp(c, "second") && !strcmp(d, "third") && !cetta_delay_has_woken(s),
           "full rollback restores all original occurrences exactly once");
-    CHECK(copy && cetta_delay_bound(copy, 1, x), "independent branch can still wake");
+    CHECK(copy && cetta_delay_bound(copy, 1, x, NULL), "independent branch can still wake");
     a = take_name(copy, 2);
     b = take_name(copy, 2);
     c = take_name(copy, 2);
@@ -220,7 +220,7 @@ static void repeated_watches(Arena *arena) {
                       "all other variable occurrences stay in the watch list");
                 CHECK(cetta_delay_unwatch(current, 91u, vars[1]), "drop a second watch");
                 cetta_delay_rollback(current, 91u);
-                CHECK(cetta_delay_bound(current, 92u, vars[1]), "another variable still wakes it");
+                CHECK(cetta_delay_bound(current, 92u, vars[1], NULL), "another variable still wakes it");
                 for (uint32_t copy = 0u; copy < copies; ++copy) {
                     CettaDelayGoal woke;
                     CHECK(cetta_delay_take_woken(current, 93u, &woke) &&
@@ -236,7 +236,7 @@ static void repeated_watches(Arena *arena) {
                     "withdrawal leaves no watch or counter residue");
                 cetta_delay_rollback(current, 100u);
             }
-            CHECK(cetta_delay_bound(current, 101u, vars[0]), "bind repeated watches");
+            CHECK(cetta_delay_bound(current, 101u, vars[0], NULL), "bind repeated watches");
             for (uint32_t copy = 0u; copy < copies; copy++) {
                 CettaDelayGoal goal;
                 bool taken = cetta_delay_take_woken(current, 102u, &goal);
@@ -273,18 +273,19 @@ static bool write_goal(void *context, const CettaDelayGoal *goal) {
 typedef struct { uint32_t mark; Waiting all; } State;
 typedef struct {
     Waiting *seen, *chosen;
-    uint32_t count, index, last;
+    size_t index;
+    uint32_t count, last;
     bool ordered;
 } Versions;
 /* Some goals stay, some go, and others go from a later version on. */
-static bool stays(uint32_t index, uint32_t first) {
+static bool stays(size_t index, uint32_t first) {
     return index % 3u == 0u || (index % 3u == 1u && first <= index % 7u);
 }
-static bool see_version(void *context, uint32_t index, const CettaDelayGoal *goal,
+static bool see_version(void *context, size_t index, const CettaDelayGoal *goal,
                         uint32_t first, uint32_t last) {
     Versions *v = context;
     v->ordered = v->ordered && first <= last && last < v->count &&
-                 (index != v->index ? index > v->index || v->index == UINT32_MAX
+                 (index != v->index ? index > v->index || v->index == SIZE_MAX
                                     : first == v->last + 1u);
     v->index = index;
     v->last = last;
@@ -295,7 +296,7 @@ static bool see_version(void *context, uint32_t index, const CettaDelayGoal *goa
     }
     return true;
 }
-static bool choose_version(void *context, uint32_t index, CettaDelayGoal *goal, uint32_t first,
+static bool choose_version(void *context, size_t index, CettaDelayGoal *goal, uint32_t first,
                            uint32_t last) {
     (void)last;
     for (uint32_t i = 0u; i < goal->var_len; i++)
@@ -348,7 +349,7 @@ static void projected_histories(Arena *arena) {
                 break;
             case 5u: ok = cetta_delay_unwatch(s, mark, var); break;
             case 6u:
-                ok = cetta_delay_bound(s, mark, var);
+                ok = cetta_delay_bound(s, mark, var, NULL);
                 while (take_name(s, mark))
                     ;
                 break;
@@ -379,13 +380,14 @@ static void projected_histories(Arena *arena) {
             continue;
         }
         compared++;
-        uint32_t marks[STATES], shift = 1000u;
+        CettaDelayMark marks[STATES];
+        uint32_t shift = 1000u;
         for (uint32_t i = 0u; i < count; i++) {
             marks[i] = states[i].mark;
             seen[i].text[0] = chosen[i].text[0] = 0;
             seen[i].len = seen[i].shift = chosen[i].len = chosen[i].shift = 0u;
         }
-        Versions v = {seen, chosen, count, UINT32_MAX, 0u, true};
+        Versions v = {seen, chosen, SIZE_MAX, count, 0u, true};
         CHECK(cetta_delay_visit_versions(s, marks, count, see_version, &v) && v.ordered,
               "visit the versions of each goal in order");
         for (uint32_t i = 0u; i < count; i++)
@@ -442,7 +444,7 @@ int main(void) {
     CHECK(!cetta_delay_watches(service, z), "z is not watched");
 
     /* An unwatched binding changes nothing (table_bind_unwatched). */
-    CHECK(cetta_delay_bound(service, 4u, z), "bind z");
+    CHECK(cetta_delay_bound(service, 4u, z, NULL), "bind z");
     CHECK(!cetta_delay_has_woken(service), "binding z wakes nothing");
 
     /* A refinement can matter to only some of the observers of x. */
@@ -454,7 +456,7 @@ int main(void) {
     CHECK(first && second && !strcmp(first, "first") && !strcmp(second, "second") &&
               !cetta_delay_has_woken(service),
           "each selected occurrence wakes once in order");
-    CHECK(cetta_delay_bound(service, 7u, y), "bind the other variable");
+    CHECK(cetta_delay_bound(service, 7u, y, NULL), "bind the other variable");
     const char *last = take_name(service, 8u);
     CHECK(last && !strcmp(last, "both") && !cetta_delay_has_woken(service),
           "an untouched observer still sees the binding");
@@ -462,7 +464,7 @@ int main(void) {
 
     /* Binding x wakes its three goals in suspension order
      * (table_bind_wakes); `both` leaves y's index too. */
-    CHECK(cetta_delay_bound(service, 5u, x), "bind x");
+    CHECK(cetta_delay_bound(service, 5u, x, NULL), "bind x");
     const char *a = take_name(service, 6u);
     const char *b = take_name(service, 6u);
     const char *c = take_name(service, 6u);
@@ -471,7 +473,7 @@ int main(void) {
           "x's goals wake in the order suspended");
     CHECK(!cetta_delay_has_woken(service), "each goal is queued once");
     CHECK(!cetta_delay_watches(service, y), "a woken goal leaves y's index");
-    CHECK(cetta_delay_bound(service, 7u, y), "bind y");
+    CHECK(cetta_delay_bound(service, 7u, y, NULL), "bind y");
     CHECK(!cetta_delay_has_woken(service),
           "binding y does not wake `both` again (table_bind_wf)");
 
@@ -484,7 +486,7 @@ int main(void) {
     cetta_delay_rollback(service, 2u);
     CHECK(cetta_delay_watches(service, x) && !cetta_delay_watches(service, y),
           "rollback to 2 keeps only `first`");
-    CHECK(cetta_delay_bound(service, 8u, x), "bind x again");
+    CHECK(cetta_delay_bound(service, 8u, x, NULL), "bind x again");
     a = take_name(service, 9u);
     CHECK(a && strcmp(a, "first") == 0 && !cetta_delay_has_woken(service),
           "only `first` wakes after the rollback");
@@ -508,7 +510,7 @@ int main(void) {
     CHECK(cetta_delay_watches(service, y), "rollback restores a withdrawal");
 
     /* A clone keeps the suspended goals and the queue. */
-    CHECK(cetta_delay_bound(service, 14u, y), "bind y");
+    CHECK(cetta_delay_bound(service, 14u, y, NULL), "bind y");
     CettaDelayService *copy = cetta_delay_service_clone(service);
     a = copy ? take_name(copy, 1u) : NULL;
     CHECK(a && strcmp(a, "kept") == 0, "the clone keeps the queue");
@@ -557,7 +559,7 @@ int main(void) {
                      "link") == 0,
           "q reaches link and, through p, old, in suspension order");
     free(reached);
-    CHECK(cetta_delay_bound(history, 32u, r), "bind r");
+    CHECK(cetta_delay_bound(history, 32u, r, NULL), "bind r");
     uint32_t live = 0u;
     CHECK(cetta_delay_visit_live(history, count_live, &live) && live == 3u,
           "live goals: old and link suspended, apart woken");
@@ -571,7 +573,7 @@ int main(void) {
                               goal_named(&arena, "a1"), &av, 1u, false) &&
               cetta_delay_suspend(indexed, 2u, CETTA_DELAY_CLIENT_PROLOG,
                                   goal_named(&arena, "a2"), &av, 1u, false) &&
-              cetta_delay_bound(indexed, 3u, av),
+              cetta_delay_bound(indexed, 3u, av, NULL),
           "suspend a1 and a2 on a, bind a");
     const CettaDelayGoal *on_a[4];
     CHECK(cetta_delay_goals_on(indexed, av, on_a, 4u) == 0u,
@@ -591,7 +593,7 @@ int main(void) {
               strcmp(atom_symbol_bytes(on_a[0]->goal), "a2") == 0 &&
               strcmp(atom_symbol_bytes(on_a[1]->goal), "a1") == 0,
           "after the rollback both wait on a again, newest first");
-    CHECK(cetta_delay_bound(indexed, 4u, av), "bind a again");
+    CHECK(cetta_delay_bound(indexed, 4u, av, NULL), "bind a again");
     {
         const char *first = take_name(indexed, 5u);
         const char *second = take_name(indexed, 5u);

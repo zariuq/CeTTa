@@ -365,7 +365,8 @@ def main():
     jobs = [(language, name, size) for language in LANGUAGES for name in chosen
             for size in sorted({*SIZES, KINDS[name][2][language]})
             if KINDS[name][1] <= size <= KINDS[name][2][language]]
-    with tempfile.TemporaryDirectory(prefix='program-sizes-') as place, ThreadPoolExecutor(min(6, os.cpu_count() or 1)) as pool:
+    workers = int(os.environ.get('CETTA_SUITE_FIXTURE_JOBS') or min(6, os.cpu_count() or 1))
+    with tempfile.TemporaryDirectory(prefix='program-sizes-') as place, ThreadPoolExecutor(workers) as pool:
         results = list(pool.map(lambda job: run(binary, place, *job), jobs))
     wrong = [(job, result) for job, result in zip(jobs, results) if result]
     for (language, name, size), result in wrong:

@@ -42,6 +42,7 @@ void cetta_host_fail(CettaHostFailure failure) {
     if (current && current->failure == CETTA_HOST_OK) current->failure = failure;
 }
 CettaHostFailure cetta_host_failure(void) { return current ? current->failure : CETTA_HOST_OK; }
+bool cetta_host_has_poll(void) { return current && current->services.poll; }
 bool cetta_host_poll_immediate(void) {
     if (!current) return false;
     if (current->failure != CETTA_HOST_OK) return true;

@@ -50,10 +50,10 @@ def fibres(cmd, folder):
     for malformed in ("(Push Bit Zero Zero (Empty Bit))", "(Push Bit (Succ Zero) On (Empty Bit))",
                       "(Push Bit Zero On (Empty Nat))", "(Signed Bit Zero (Empty Nat))",
                       "(Word Bit On)", "(Word Bit)", "(Diagonal Zero On)"):
-        assert "refused" in run(cmd, FAMILIES, "top", malformed, ok=False)
+        assert "at byte" in run(cmd, FAMILIES, "top", malformed, ok=False)
     for malformed in ("(inhabited Word top)", "(forall x (Word On Zero) top)",
                       "(exists x (Word Bit On) top)", "(countOf 1 w (Word Bit) top)"):
-        assert "refused" in run(cmd, "--ask", FAMILIES, malformed, ok=False)
+        assert "at byte" in run(cmd, "--ask", FAMILIES, malformed, ok=False)
     text = FAMILIES.read_text()
     edited = folder / "Edited.module"
     for old, new in (("Word A (Succ n)", "Word Bit (Succ n)"),
@@ -64,7 +64,7 @@ def fibres(cmd, folder):
                      ("symbol : A", "n : A"),
                      ("symbol : A", "Off : A")):
         edited.write_text(text.replace(old, new))
-        assert old in text and "refused" in run(cmd, "--ntt", edited, ok=False)
+        assert old in text and "at byte" in run(cmd, "--ntt", edited, ok=False)
     print(checked, "finite fibre and repeated-index laws agreed with the independent counts")
 
 
@@ -75,7 +75,7 @@ def scopes(cmd):
     ask(cmd, STEPS, "(dia (typed (Vector (Succ Zero))))", "(Make Zero)", "refuted")
     ask(cmd, STEPS, "(dia (under Go (rule Finish)) top)", "(Close (lam x (Make x)))", "established")
     for term in ("(Close (lam x (Make Zero)))", "(Close (lam x (Made (Succ x))))"):
-        assert "refused" in run(cmd, STEPS, "top", term, ok=False)
+        assert "at byte" in run(cmd, STEPS, "top", term, ok=False)
     cases = (
         ("Read", "(Pick Zero (lam i (Tag i)))", "(Tag Zero)"),
         ("ReadNested", "(PickNested Zero (lam i (lam v v)) (Tag Zero))", "(Tag Zero)"),
@@ -86,7 +86,7 @@ def scopes(cmd):
         assert '"TaggedValue"' in row["sort"]
     for term in ("(Pick Zero (lam i (Tag Zero)))", "(Retain Zero (lam i (lam v (Tag (Succ i)))))",
                  "(PickNested Zero (lam i (lam v v)) (Tag (Succ Zero)))"):
-        assert "refused" in run(cmd, OPERATIONS, "top", term, ok=False)
+        assert "at byte" in run(cmd, OPERATIONS, "top", term, ok=False)
     ask(cmd, TRAVERSAL, "(dia (rule MapVectorNil) (is (vnil Nat)))",
         "(MapVector Zero Nat Nat (lam i i) (vnil Nat))", "established")
     ask(cmd, TRAVERSAL, "(dia (rule MapVectorCons) top)",
@@ -110,7 +110,7 @@ def judgments(cmd):
                 "tests/tcalc/modules/gslt/refused_inductive_shadowing.module",
                 "tests/tcalc/refused_inductive_cross_block_shadow.module",
                 "tests/tcalc/modules/gslt/refused_inductives.module"):
-        assert "refused" in run(cmd, "--ntt", bad, ok=False)
+        assert "at byte" in run(cmd, "--ntt", bad, ok=False)
     print("Dependent judgment outputs and scoped sections preserve their declared dependencies")
 
 
@@ -137,14 +137,14 @@ def schemes(cmd, folder):
     ask(cmd, PRODUCTS, "(inhabited (Arrow Gate Gate) (body (bound 0)))", "", "established")
     ask(cmd, PRODUCTS, "(forall f (Arrow Gate Gate) (body (bound 0)))", "", "refuted")
     ask(cmd, PRODUCTS, "(countOf 3 f (Arrow Gate Gate) top)", "", "established")
-    ask(cmd, PRODUCTS, "(countOf 4 f (Arrow Gate Gate) top)", "", "suspended")
+    ask(cmd, PRODUCTS, "(countOf 4 f (Arrow Gate Gate) top)", "", "refuted")
     ask(cmd, PRODUCTS, "(countOf 8 p (Pair (HashSet Gate) Shade) top)", "", "established")
     ask(cmd, PRODUCTS, "(countOf 9 p (Pair (HashSet Gate) Shade) top)", "", "refuted")
     for sort, value in (("(HashSet Gate)", "(set Open Shut)"), ("(Arrow Gate Gate)", "(lam x x)"),
                         ("(Arrow Gate Shade)", "(lam x Sun)"),
                         ("(Arrow (Multi Gate) Gate)", "(@bind 2 (lam x (lam y x)))")):
         ask(cmd, PRODUCTS, f"(typed (Pair {sort} Shade))", f"(Pair {sort} Shade {value} Sun)", "established")
-    assert "refused" in run(cmd, PRODUCTS, "top", "(Pair (Arrow Gate Gate) Shade (lam x Sun) Sun)", ok=False)
+    assert "at byte" in run(cmd, PRODUCTS, "top", "(Pair (Arrow Gate Gate) Shade (lam x Sun) Sun)", ok=False)
     ask(cmd, PRODUCTS, "(everyOf Sort top)", "Sun", "suspended")
     ask(cmd, PRODUCTS, "(judges (agrees Shade ? Sun))", "Sun", "established")
     ask(cmd, PRODUCTS, "(judges (agrees Shade ? Sun))", "Moon", "refuted")
@@ -158,10 +158,10 @@ def schemes(cmd, folder):
     ask(cmd, INFERRED, "(judges (least (Succ Zero) ?))", "(First Zero)", "established")
     for bad in ("(Pair Shade Gate Shut Sun)", "(Turn Gate Shade (Pair Shade Gate Sun Shut))",
                 "(Pair Shade Sun Sun Sun)", "(Turn Shade (Pair Shade Gate Sun Shut))"):
-        assert "refused" in run(cmd, EXCHANGE, "top", bad, ok=False)
+        assert "at byte" in run(cmd, EXCHANGE, "top", bad, ok=False)
     for bad in ("(inhabited Pair top)", "(inhabited (Pair Gate) top)", "(inhabited (Pair Gate Shut) top)",
                 "(exists A Shade (exists v (var A) top))"):
-        assert "refused" in run(cmd, "--ask", PRODUCTS, bad, ok=False)
+        assert "at byte" in run(cmd, "--ask", PRODUCTS, bad, ok=False)
     text = FAMILIES.read_text()
     edited = folder / "Edited.module"
     for old, new in (("Pair(A,B);", "Pair(A,A);"), ("Flip[X,Y]", "Flip[X,X]"),
@@ -170,7 +170,7 @@ def schemes(cmd, folder):
                      ("agrees(x,y)", "agrees(x,Open)")):
         assert old in text
         edited.write_text(text.replace(old, new))
-        assert "refused" in run(cmd, "--ntt", f"{edited}#Exchange", ok=False)
+        assert "at byte" in run(cmd, "--ntt", f"{edited}#Exchange", ok=False)
     print("Fresh sort arguments, finite products, guarded firings and inferred indices checked")
 
 
@@ -189,9 +189,9 @@ def blocks(cmd):
     for bad in ("(Bind End)", "(Bind (lam x End))", "(Bind (@bind 2 (lam x End)))",
                 "(Bind (@bind 1 (lam x x)))", "(Bind (@bind -1 End))", "(Bind (@bind 99999999 End))",
                 "(Pairing (@bind 2 (lam x (lam y (Link x y)))))"):
-        assert "refused" in run(cmd, BLOCKS, "top", bad, ok=False)
+        assert "at byte" in run(cmd, BLOCKS, "top", bad, ok=False)
     for name in ("NestedInstead", "ExtraField", "MixedFields"):
-        assert "refused" in run(cmd, "--ntt", f"{MULTI}#{name}", ok=False)
+        assert "at byte" in run(cmd, "--ntt", f"{MULTI}#{name}", ok=False)
     print("Binder blocks preserve width, swaps and lexical positions under replay")
 
 
@@ -215,11 +215,11 @@ def declarations(cmd):
     }
     for module, names in refused.items():
         for name in names:
-            assert "refused" in run(cmd, "--ntt", f"tests/tcalc/{module}.module#{name}", ok=False)
+            assert "at byte" in run(cmd, "--ntt", f"tests/tcalc/{module}.module#{name}", ok=False)
     renamed = "tests/tcalc/judgment_telescopes.module#Relocated"
     ask(cmd, renamed, "(judges (view Origin ? (Cert Origin (Tag Origin))))", "(Tag Origin)", "established")
     ask(cmd, renamed, "(typed (Payload Origin))", "(Tag Origin)", "established")
-    assert "refused" in run(cmd, renamed, "(typed (TagValue Origin))", "(Tag Origin)", ok=False)
+    assert "at byte" in run(cmd, renamed, "(typed (TagValue Origin))", "(Tag Origin)", ok=False)
     print("Inferred scopes and shared parameters agree with fully written declarations")
 
 
@@ -228,7 +228,7 @@ def functions(cmd, folder):
     q = "(built:Samples (single:Samples (lam x (bound:T x))))"
     ask(cmd, source, q, "(Samples (bag (lam x x)))", "established")
     ask(cmd, source, q, "(Samples (bag (lam x A)))", "refuted")
-    assert "refused" in run(cmd, source, "top", "(Samples (bag A))", ok=False)
+    assert "at byte" in run(cmd, source, "top", "(Samples (bag A))", ok=False)
     path = folder / "Samples.module"
     path.write_text(run(cmd, "--ntt-module", source))
     assert json.loads(run(cmd, "--ntt", path))["theory"] == "Predicates"
@@ -248,7 +248,7 @@ def transport(cmd, folder):
     ask(cmd, source, "(typed (Box (Box A)))", "(Fixed (Box A) Seed)", "established")
     for bad in ("(Unpack A (Pack (Box A) Seed))", "(Any (Box A) Seed)",
                 "(Fixed (Box A) (Pack A Seed))"):
-        assert "refused" in run(cmd, source, "top", bad, ok=False)
+        assert "at byte" in run(cmd, source, "top", bad, ok=False)
     ask(cmd, f"{FAMILIES}#IndexAndBinder", "(typed n)", "(S Z)", "established")
     source = f"{FAMILIES}#NewSort"
     for code in ("E", "(Box E)", "(Arrow E E)", "(HashBag E)"):
@@ -260,7 +260,7 @@ def transport(cmd, folder):
                      ("x:E |-", "x:Box |-"), ("x : Box(A);", "x : Box;")):
         assert old in text
         edited.write_text(text.replace(old, new))
-        assert "refused" in run(cmd, "--ntt", f"{edited}#NewSort", ok=False)
+        assert "at byte" in run(cmd, "--ntt", f"{edited}#NewSort", ok=False)
     source = f"{FAMILIES}#ContextSteps"
     ask(cmd, source, "(atLeast 2 top)", "(Pair Start Start)", "established")
     ask(cmd, source, "(dia (under Pair:2 (rule Fire)) top)", "(Pair Start Start)", "established")
@@ -340,7 +340,7 @@ def vocabulary(cmd, folder):
     q = "(built:Push built:Bit built:Zero (as:Bit built:On) (built:Empty built:Bit))"
     ask(cmd, FAMILIES, q, term, "established")
     ask(cmd, FAMILIES, q.replace("(as:Bit built:On)", "(as:Nat built:Zero)"), term, "refuted")
-    assert "refused" in run(cmd, FAMILIES, q, "On", ok=False)
+    assert "at byte" in run(cmd, FAMILIES, q, "On", ok=False)
     print("Indexed predicate modules round-trip with the full term sorts in every proof")
 
 
@@ -366,7 +366,7 @@ def sentences(cmd, folder):
             ("(countOf:Pair_ 4 value:Shade value:Gate (lam p (equal:Pair_ p p)))", "established"),
             ("(at:AnySubject (valueAs:Gate value:Open) (typed:AnySubject value:Gate))", "established"),
             ("(countOf:AnySubject 3 (code:Arrow value:Gate value:Gate) (lam f (equal:AnySubject f f)))", "established"),
-            ("(countOf:AnySubject 4 (code:Arrow value:Gate value:Gate) (lam f (equal:AnySubject f f)))", "suspended"),
+            ("(countOf:AnySubject 4 (code:Arrow value:Gate value:Gate) (lam f (equal:AnySubject f f)))", "refuted"),
             ("(countOf:AnySubject 4 (code:HashSet value:Gate) (lam s (equal:AnySubject s s)))", "established"),
             ("(countOf:AnySubject 5 (code:HashSet value:Gate) (lam s (equal:AnySubject s s)))", "refuted"),
             ("(forall:Gate (lam g (rel:agrees value:Gate (valueAs:Gate g) (valueAs:Gate g))))", "established"),
@@ -404,7 +404,7 @@ def sentences(cmd, folder):
         (JUDGMENTS, "(rel:view value:Zero (value:Tag value:Zero) "
                     "(value:Cert value:Zero (value:OtherTag value:Zero)))"),
     ):
-        assert "refused" in run(cmd, "--ask", source, q, ok=False)
+        assert "at byte" in run(cmd, "--ask", source, q, ok=False)
     for spelling in ("Arrow", "arrow"):
         term = f"(as ({spelling} Gate Gate) (lam x x))"
         ask(cmd, PRODUCTS, "(typed:AnySubject (code:Arrow value:Gate value:Gate))", term, "established")

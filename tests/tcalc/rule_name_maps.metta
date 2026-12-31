@@ -9,7 +9,7 @@
 ; A theory of this page, or a page with one of its theories.
 (= (maps:theory $theory) (case $theory ((($page $name) $theory) ($_ ((maps:page) $theory)))))
 (= (maps:check $reading $from $to)
-   (gslt:check-transform-map (maps:theory $from) (maps:theory $to) LNil $reading "budget=32000"))
+   (gslt:check-inference-map (maps:theory $from) (maps:theory $to) LNil $reading "budget=32000"))
 (= (maps:claim (prove $sort $left $op $right) $proof) (prove $sort $left $op $right $proof))
 
 (= (maps:carried $map $from $to $claim)

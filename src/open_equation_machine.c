@@ -24,6 +24,7 @@
 #include "stats.h"
 #include "symbol.h"
 #include "var_index.h"
+#include "u64_index.h"
 
 #include <pthread.h>
 #include <stdatomic.h>
@@ -87,7 +88,8 @@ typedef struct {
  * destination before any body goal, and a call's destination is its output
  * hole, which an enclosing let or constructor may already have shaped.  A
  * list built by `cons` that names a let pattern's computed head meets its
- * place in the output after the let's body (OemNode.late_output). */
+ * place in the output after the let's body (OemNode.late_output).  Any other
+ * list does so only while nobody can tell (oem_list_waits). */
 typedef enum {
     OEM_S_RET = 0,   /* the activation's output is complete                */
     OEM_S_FAIL,
@@ -224,6 +226,13 @@ enum {
     OEM_NATIVE_ADMITTED = 4u,
 };
 
+enum {
+    OEM_BODY_UNCHECKED,
+    OEM_BODY_READY,
+    OEM_BODY_IDENTITY,
+    OEM_BODY_DISPATCH,
+};
+
 typedef struct {
     uint8_t kind;
     bool match_atom; /* an already-decomposed conjunction leg */
@@ -238,7 +247,7 @@ typedef struct {
      * body it enters, or by the step itself (oem_raised), fails that path
      * alone (DispatchErrorScope). */
     uint8_t recovers;
-    uint8_t checked_body;
+    uint8_t call_protocol;
     /* A literal `superpose` in a tail position: its alternatives return to
      * the equation's caller, as a tail call does.  Any other HOST step, or a
      * CALL, whose answer the activation returns with no goal after it: the
@@ -358,12 +367,23 @@ typedef struct {
      * then dispatches the pattern; the equation runs here only while such a
      * dispatch would keep the pattern as data (oem_destination_keeps_head). */
     uint32_t head_destination_arities;
+    /* One more than the place in the program's `known_equations` of this
+     * equation's version for a call whose result is already bound, or zero
+     * where one version serves every call (OemCompile.relies_on_open). */
+    uint32_t known;
 } OemEquation;
 
 typedef struct {
     uint32_t first;
     uint32_t count;
 } OemIndexPostings;
+
+/* Two one-based key numbers use the same frame space as a small
+ * relation's mask. Zero denotes a miss, UINT32_MAX an open path. */
+typedef struct {
+    uint32_t first;
+    uint32_t second;
+} OemWideSelection;
 
 /* A path from an argument into its structure, each step a child of an
  * expression of a given length, at which some equations' heads test a
@@ -466,6 +486,8 @@ typedef struct {
     bool cuts;
     uint32_t first_equation;
     uint32_t equation_count;
+    /* Slot plus one in the caller's retained image, or zero for local code. */
+    uint32_t shared_body;
     /* The relation's index: paths at which its equations' heads test
      * literals (at most 64 equations), none when it has no use.  The paths
      * at an argument and its first element may be decided by a switch on
@@ -475,6 +497,9 @@ typedef struct {
     uint32_t index_path_count;
     uint32_t first_switch;
     uint32_t switch_count;
+    /* Secondary key numbers and source ordinals after both path postings.
+     * Zero when a single observation is sufficient. */
+    uint32_t first_pair;
     bool indexed;
     bool wide_indexed;
     /* Some two equations differ in their heads' first structural tests,
@@ -507,6 +532,13 @@ typedef struct {
      * (oem_fold_relation). */
     bool local;
     bool failed;
+    /* A local relation belongs to an equation of the named relation `owner`,
+     * counted from one; zero where a lexical body has none.  It is compiled
+     * for a known result alone where that equation is. */
+    bool result_known;
+    uint32_t owner;
+    /* Of a named relation, once asked (oem_observable). */
+    uint8_t observable;
     SymbolId fold_step;
     uint32_t first_source;
     uint32_t source_count;
@@ -608,8 +640,8 @@ struct CettaOpenEquationProgram {
     bool assumes_value_callees;
     /* A known output keeps a data occurrence closed because the goals before
      * it were proved to leave the program unchanged (oem_may_change_program).
-     * The proof reads equations beyond `read_heads`, so any added equation
-     * ends this program's currency. */
+     * A proof can read equations beyond the immediate syntax. Without a
+     * closed set of those reads, any new equation requires a fresh proof. */
     bool assumes_unchanged_callees;
     /* A generic host goal's cached PettaPlanNode observed one or more already-
      * callable heads inside its arguments; append-only growth preserves their
@@ -639,9 +671,17 @@ struct CettaOpenEquationProgram {
      * program just as literals of stored equations lease their owner. */
     OemSource *lexical_source;
     OemRelation *relations;
+    /* A single, older, self-contained compilation. The cursor supplies
+     * the bindings, choice stack and continuation at each call. */
+    CettaOpenEquationProgram *shared_bodies;
     uint32_t relation_len, relation_cap;
     OemEquation *equations;
     uint32_t equation_len, equation_cap;
+    /* Versions of some of them (OemEquation.known). */
+    OemEquation *known_equations;
+    uint32_t known_equation_len, known_equation_cap;
+    /* While it is compiled: the relations read for oem_observable. */
+    PettaObservableRelations observable;
     OemMatchOp *ops;
     uint32_t op_len, op_cap;
     OemIndexPath *index_paths;
@@ -710,11 +750,25 @@ struct CettaOpenEquationProgram {
 };
 
 enum {
-    OEM_MAX_RELATIONS = 4096u,
-    OEM_MAX_EQUATION_SLOTS = 4096u,
-    OEM_MAX_REGISTERS = 4096u,
-    OEM_MAX_DEPTH = 512u,
+    /* What an index of 32 bits leaves room for. */
+    OEM_MAX_RELATIONS = 1u << 28,
+    OEM_MAX_EQUATION_SLOTS = 1u << 28,
+    OEM_MAX_REGISTERS = 1u << 28,
+    /* Registers that a head may take whatever it has, and beyond them how many
+     * for each of its parts (oem_head_registers). */
+    OEM_HEAD_REGISTERS = 4096u,
+    OEM_REGISTERS_PER_PART = 16u,
+    /* The depth from which on a walk asks what is left of the stack. */
+    OEM_ASKS_STACK = 128u,
 };
+
+/* Terms are read on the native stack, as deep as they are.  A walk stops where
+ * the thread's stack ends, and the search machine does what it would have
+ * done. */
+static inline bool oem_walk_stops(uint32_t depth) {
+    return __builtin_expect(depth > OEM_ASKS_STACK, 0) &&
+        (!eval_native_stack_low || eval_native_stack_low());
+}
 
 static bool oem_reserve(void **items, uint32_t *cap, uint32_t needed,
                         size_t size) {
@@ -768,6 +822,51 @@ void cetta_open_equation_program_retain(CettaOpenEquationProgram *program) {
         atomic_fetch_add_explicit(&program->refs, 1u, memory_order_relaxed);
 }
 
+/* A refusal needs its reads, including any expression the host observed
+ * in the arena. There is no cursor that could use its unfinished code. */
+static void oem_discard_code(CettaOpenEquationProgram *program) {
+#define OEM_DISCARD(name) do {                               \
+    free(program->name##s);                                  \
+    program->name##s = NULL;                                 \
+    program->name##_len = program->name##_cap = 0u;          \
+} while (0)
+    cetta_open_equation_program_release(program->shared_bodies);
+    program->shared_bodies = NULL;
+    for (uint32_t index = 0; index < program->relation_len; index++) {
+        oem_scalar_free(program->relations[index].scalar_sum);
+        free(program->relations[index].finite_scan);
+    }
+    OEM_DISCARD(relation);
+    OEM_DISCARD(equation);
+    OEM_DISCARD(known_equation);
+    OEM_DISCARD(op);
+    OEM_DISCARD(index_path);
+    OEM_DISCARD(index_step);
+    OEM_DISCARD(index_key);
+    OEM_DISCARD(index_table);
+    OEM_DISCARD(index_posting);
+    OEM_DISCARD(index_switch);
+    OEM_DISCARD(switch_length);
+    OEM_DISCARD(switch_entry);
+    OEM_DISCARD(switch_table);
+    OEM_DISCARD(step);
+    OEM_DISCARD(step_arg);
+    OEM_DISCARD(template);
+    free(program->template_children);
+    program->template_children = NULL;
+    program->template_child_len = program->template_child_cap = 0u;
+    OEM_DISCARD(host_plan);
+    free(program->host_written);
+    program->host_written = NULL;
+    program->host_written_len = program->host_written_cap = 0u;
+    OEM_DISCARD(match_fallback);
+    OEM_DISCARD(slot_store);
+    OEM_DISCARD(cell_slot);
+    OEM_DISCARD(source);
+    OEM_DISCARD(control);
+#undef OEM_DISCARD
+}
+
 void cetta_open_equation_program_release(
     CettaOpenEquationProgram *program) {
     if (!program ||
@@ -780,33 +879,7 @@ void cetta_open_equation_program_release(
             CETTA_RUNTIME_COUNTER_OPEN_EQUATION_PROGRAMS_LIVE_PEAK, -1);
     free(program->host_reads);
     free(program->read_heads);
-    for (uint32_t index = 0; index < program->relation_len; index++) {
-        oem_scalar_free(program->relations[index].scalar_sum);
-        free(program->relations[index].finite_scan);
-    }
-    free(program->relations);
-    free(program->equations);
-    free(program->ops);
-    free(program->index_paths);
-    free(program->index_steps);
-    free(program->index_keys);
-    free(program->index_tables);
-    free(program->index_postings);
-    free(program->index_switchs);
-    free(program->switch_lengths);
-    free(program->switch_entrys);
-    free(program->switch_tables);
-    free(program->steps);
-    free(program->step_args);
-    free(program->templates);
-    free(program->template_children);
-    free(program->host_plans);
-    free(program->host_written);
-    free(program->match_fallbacks);
-    free(program->slot_stores);
-    free(program->cell_slots);
-    free(program->sources);
-    free(program->controls);
+    oem_discard_code(program);
     if (program->atoms_ready)
         arena_free(&program->atoms);
     oem_source_release(program->lexical_source);
@@ -935,7 +1008,7 @@ bool cetta_open_equation_program_refresh(
             head_clock_eligible && read->head_stamp.active &&
             space_theory_head_set_clock_current(
                 space, program->read_heads, program->read_head_len,
-                &read->head_stamp);
+                &next_stamp);
         if (!head_clock_hit) {
             if ((space_has_dependencies(space) &&
                  read->atoms.base_dependency_epoch != atoms.base_dependency_epoch) ||
@@ -1290,7 +1363,17 @@ typedef enum {
     OEM_N_CUT,         /* `(cut)` in an equation's own body: the call
                           commits to the equation, and the cut's output,
                           the hole `exposed`, is the truth value */
+    OEM_N_LIST,        /* a `cons` whose list, the template `value`, meets
+                          the hole `exposed` after its operands' goals
+                          (oem_list_waits) */
 } OemNodeKind;
+
+/* What meets the value being built before its goals have run. */
+typedef enum {
+    OEM_MET_BY_RESULT = 0, /* what the caller wants, while the result is known */
+    OEM_MET_BY_PATTERN,    /* a let's pattern */
+    OEM_MET_BY_NOTHING,    /* it is an operand, taken once it is complete */
+} OemMeeting;
 
 typedef struct {
     uint8_t kind;
@@ -1363,6 +1446,17 @@ typedef struct {
     uint32_t pattern_source;
 } OemNode;
 
+/* A typed call enters a local relation which has already selected
+ * a signature. A dispatch through an untyped name only knows the
+ * operands at that point. Its live arity can still change. */
+static uint8_t oem_call_protocol(const OemNode *node) {
+    if (node->protocol_skipped || !(node->checked_body || node->check_entry))
+        return OEM_BODY_UNCHECKED;
+    if (node->identity_typed) return OEM_BODY_IDENTITY;
+    if (node->recovers && !node->checked_body) return OEM_BODY_DISPATCH;
+    return OEM_BODY_READY;
+}
+
 /* A conjunction's legs read its space as it stood at its call ([DIFF-20]).
  * Until a leg that another follows outlives an atom, every leg runs in one
  * chain from the call, before any answer of the conjunction may write, and
@@ -1382,6 +1476,16 @@ typedef struct OemInactiveBranch {
     const struct OemInactiveBranch *previous;
 } OemInactiveBranch;
 
+/* A call written in a let's pattern, and the slot that stands for its
+ * result there. */
+typedef struct {
+    Atom *call;
+    const PettaPlanNode *plan;
+    uint32_t result;
+    /* One more than the list that a `cons` makes of its operands. */
+    uint32_t list;
+} OemPatternGoal;
+
 typedef struct {
     CettaOpenEquationProgram *program;
     const CettaOpenEquationHost *host;
@@ -1397,10 +1501,14 @@ typedef struct {
     Atom *rhs;
     VarId *vars;
     uint32_t var_len, var_cap;
+    CettaVarIndex var_index;
+    /* How often each of them occurs in LHS and RHS, or NULL if that is not
+     * counted (oem_count_vars). */
+    uint64_t *occurs;
     /* Head compilation: whether a slot's variable has occurred yet. */
     bool *bound;
     uint32_t slot_count;
-    uint32_t register_count;
+    uint32_t register_count, register_most;
     OemPendingCall *pending;
     uint32_t pending_len, pending_cap;
     OemNode *nodes;
@@ -1438,6 +1546,34 @@ typedef struct {
     bool in_live_data;
     Atom *const *let_before;
     uint32_t let_before_len;
+    /* How often each variable occurs in the let* INSIDE_OF without the first
+     * INSIDE_FROM bindings, or NULL. */
+    uint64_t *inside;
+    const Atom *inside_of;
+    uint32_t inside_from;
+    /* The named relation the equation belongs to, counted from one (zero:
+     * none), whether it is compiled for a known result, what meets the value
+     * being built, and whether something in it is done in an order that only
+     * an open result leaves unnoticed (oem_list_waits, oem_let_meeting). */
+    uint32_t owner;
+    bool result_known;
+    OemMeeting meeting;
+    bool relies_on_open;
+    /* The output of the let's body plus one, once it is built, and whether
+     * the let is in tail position (oem_output_binds_head). */
+    uint32_t let_output;
+    bool let_tail;
+    /* The whole pattern, the first of its goals, and whether the part being
+     * lowered is an application that stays data (oem_pattern_part_stays). */
+    const Atom *let_pattern;
+    uint32_t let_goals;
+    bool let_part_stays;
+    /* The value that the pattern meets, where it is written as data. */
+    const Atom *let_value;
+    /* The calls written in patterns of lets, each let's above those of the
+     * lets around it (oem_pattern_goals). */
+    OemPatternGoal *pattern_goals;
+    uint32_t pattern_goal_len, pattern_goal_cap;
     const OemInactiveBranch *inactive;
     Atom *generic_host_inline[4];
     Atom **generic_host_exprs;
@@ -1451,33 +1587,37 @@ static bool oem_reject(OemCompile *compile, const char *reason) {
     return false;
 }
 
+/* The slot of a variable of the equation, or UINT32_MAX. */
+static uint32_t oem_known_slot(const OemCompile *compile, VarId id) {
+    size_t slot = cetta_var_index_find_records(
+        &compile->var_index, compile->vars, sizeof(*compile->vars),
+        compile->var_len, id);
+    return slot < compile->var_len ? (uint32_t)slot : UINT32_MAX;
+}
+
 static bool oem_slot_of(OemCompile *compile, VarId id, uint32_t *slot_out) {
-    for (uint32_t index = 0u; index < compile->var_len; index++) {
-        if (var_id_eq(compile->vars[index], id)) {
-            *slot_out = index;
-            return true;
-        }
-    }
-    return oem_reject(compile, "unregistered variable");
+    *slot_out = oem_known_slot(compile, id);
+    return *slot_out != UINT32_MAX ||
+        oem_reject(compile, "unregistered variable");
 }
 
 /* Every variable of the equation gets its slot, in first-occurrence order,
  * before any temporary. */
 static bool oem_register_vars(OemCompile *compile, Atom *atom,
                               uint32_t depth) {
-    if (!atom || depth > OEM_MAX_DEPTH)
+    if (!atom || oem_walk_stops(depth))
         return oem_reject(compile, "equation too deep");
     if (atom->kind == ATOM_VAR) {
-        for (uint32_t index = 0u; index < compile->var_len; index++) {
-            if (var_id_eq(compile->vars[index], atom->var_id))
-                return true;
-        }
+        if (oem_known_slot(compile, atom->var_id) != UINT32_MAX)
+            return true;
         if (compile->var_len >= OEM_MAX_EQUATION_SLOTS ||
             !oem_reserve((void **)&compile->vars, &compile->var_cap,
                          compile->var_len + 1u, sizeof(*compile->vars)))
             return oem_reject(compile, "too many variables");
         compile->vars[compile->var_len++] = atom->var_id;
-        return true;
+        return cetta_var_index_note_records(
+                   &compile->var_index, compile->vars, sizeof(*compile->vars),
+                   compile->var_len) || oem_reject(compile, "out of memory");
     }
     if (atom->kind != ATOM_EXPR || !atom_has_vars(atom))
         return true;
@@ -1485,6 +1625,27 @@ static bool oem_register_vars(OemCompile *compile, Atom *atom,
         if (!oem_register_vars(compile, atom->expr.elems[child], depth + 1u))
             return false;
     }
+    return true;
+}
+
+/* Adds to COUNTS how often each variable of the equation occurs in ATOM.
+ * False if the text is too deep or has a variable that is none of these. */
+static bool oem_count_vars(const OemCompile *compile, const Atom *atom,
+                           uint32_t depth, uint64_t *counts) {
+    if (!atom || oem_walk_stops(depth))
+        return false;
+    if (atom->kind == ATOM_VAR) {
+        uint32_t slot = oem_known_slot(compile, atom->var_id);
+        if (slot == UINT32_MAX)
+            return false;
+        counts[slot]++;
+        return true;
+    }
+    if (atom->kind != ATOM_EXPR || !atom_has_vars(atom))
+        return true;
+    for (CettaExprIndex child = 0u; child < atom->expr.len; child++)
+        if (!oem_count_vars(compile, atom->expr.elems[child], depth + 1u, counts))
+            return false;
     return true;
 }
 
@@ -1720,13 +1881,39 @@ static bool oem_part_callable(const Atom *atom, void *context) {
     return oem_head_callable(context, (Atom *)atom);
 }
 
+static bool oem_count_parts(const Atom *atom, void *parts) {
+    if (atom->kind == ATOM_EXPR)
+        *(uint64_t *)parts += atom->expr.len;
+    return false;
+}
+
+/* COUNT more registers for the head, from BASE on.  Written out, a head whose
+ * parts are shared again and again is far wider than it is.  Such a head is the
+ * search machine's, which meets a shared part once. */
+static bool oem_head_registers(OemCompile *compile, uint32_t count,
+                               uint32_t *base) {
+    if (count > compile->register_most - compile->register_count) {
+        uint64_t parts = 0u;
+        (void)atom_graph_any(compile->lhs, oem_count_parts, &parts);
+        uint64_t most = parts < OEM_MAX_REGISTERS / OEM_REGISTERS_PER_PART
+            ? parts * OEM_REGISTERS_PER_PART : OEM_MAX_REGISTERS;
+        if (most > compile->register_most)
+            compile->register_most = (uint32_t)most;
+        if (count > compile->register_most - compile->register_count)
+            return oem_reject(compile, "head pattern too wide");
+    }
+    *base = compile->register_count;
+    compile->register_count += count;
+    return true;
+}
+
 /* The head program for one parameter at `reg`. */
 static bool oem_compile_param(OemCompile *compile, Atom *param, uint32_t reg,
                               uint32_t depth) {
     if (atom_is_list_rest(param))
         return oem_reject(compile, "typed rest pattern");
     CettaOpenEquationProgram *program = compile->program;
-    if (!param || depth > OEM_MAX_DEPTH)
+    if (!param || oem_walk_stops(depth))
         return oem_reject(compile, "head pattern too deep");
     uint32_t index = 0u;
     if (param->kind == ATOM_EXPR && param->expr.len > 0u &&
@@ -1737,10 +1924,9 @@ static bool oem_compile_param(OemCompile *compile, Atom *param, uint32_t reg,
         /* A list pattern, which PeTTa reads before any relational
          * occurrence: its head and its tail match the list's first element
          * and its rest. */
-        if (compile->register_count > OEM_MAX_REGISTERS - 2u)
-            return oem_reject(compile, "head pattern too wide");
-        uint32_t base = compile->register_count;
-        compile->register_count += 2u;
+        uint32_t base = 0u;
+        if (!oem_head_registers(compile, 2u, &base))
+            return false;
         OemMatchOp op = {
             .kind = OEM_M_LIST, .reg = reg,
             .operand = base, .length = 2u,
@@ -1790,10 +1976,9 @@ static bool oem_compile_param(OemCompile *compile, Atom *param, uint32_t reg,
             oem_reject(compile, "out of memory");
     }
     uint32_t length = param->expr.len;
-    if (compile->register_count > OEM_MAX_REGISTERS - length)
-        return oem_reject(compile, "head pattern too wide");
-    uint32_t base = compile->register_count;
-    compile->register_count += length;
+    uint32_t base = 0u;
+    if (!oem_head_registers(compile, length, &base))
+        return false;
     OemMatchOp op = {
         .kind = OEM_M_EXPR, .reg = reg, .operand = base, .length = length,
         .literal = param,
@@ -1885,15 +2070,21 @@ static uint64_t oem_var_occurrences(const Atom *atom, VarId id,
 /* A count that says nothing: the text is too deep. */
 #define OEM_OCCURRENCES_UNKNOWN (UINT64_MAX / 4u)
 
-/* How often variable `id` occurs in the equation, without the branches that
- * exclude the place being compiled.  One branch of a selection runs, and what
- * it binds is undone before another one does, so an occurrence there binds
- * nothing here; the condition and the branch's own pattern stand before the
- * place and count.  Occurrences are subtracted, not skipped by their place:
+/* How often variable `id` occurs in the equation. */
+static uint64_t oem_equation_occurrences(const OemCompile *compile, VarId id) {
+    uint32_t slot = compile->occurs ? oem_known_slot(compile, id) : UINT32_MAX;
+    return slot != UINT32_MAX ? compile->occurs[slot]
+        : oem_var_occurrences(compile->lhs, id, 0u) +
+              oem_var_occurrences(compile->rhs, id, 0u);
+}
+
+/* The same without the branches that exclude the place being compiled.  One
+ * branch of a selection runs, and what it binds is undone before another one
+ * does, so an occurrence there binds nothing here; the condition and the
+ * branch's own pattern stand before the place and count.  Occurrences are subtracted, not skipped by their place:
  * two branches may share source nodes. */
 static uint64_t oem_path_occurrences(const OemCompile *compile, VarId id) {
-    uint64_t total = oem_var_occurrences(compile->lhs, id, 0u) +
-        oem_var_occurrences(compile->rhs, id, 0u);
+    uint64_t total = oem_equation_occurrences(compile, id);
     for (const OemInactiveBranch *branch = compile->inactive;
          branch && total < OEM_OCCURRENCES_UNKNOWN;
          branch = branch->previous) {
@@ -1915,6 +2106,12 @@ static bool oem_pattern_variable_fresh(const OemCompile *compile, VarId id) {
         return false;
     uint64_t deep = OEM_OCCURRENCES_UNKNOWN;
     uint64_t on_path = oem_path_occurrences(compile, id);
+    if (compile->inside && compile->inside_of == compile->let_scope &&
+        compile->inside_from == compile->let_before_len) {
+        uint32_t slot = oem_known_slot(compile, id);
+        if (slot != UINT32_MAX)
+            return on_path == compile->inside[slot];
+    }
     uint64_t in_scope = oem_var_occurrences(compile->let_scope, id, 0u);
     if (on_path >= deep || in_scope >= deep)
         return false;
@@ -1930,41 +2127,219 @@ static bool oem_pattern_variable_fresh(const OemCompile *compile, VarId id) {
 
 /* Whether a let pattern the plan calls is data after all.  PeTTa's let
  * evaluates its pattern first, and an application whose head is an unbound
- * variable evaluates to itself.  A bound head, as in
- * `(let $h f (let ($h 2) 3 ...))`, makes a call, and stays outside the
+ * variable evaluates to itself, and is no function: so an application with
+ * that one as its head does too, as `(($name $value) $rest)`.  A bound head,
+ * as in `(let $h f (let ($h 2) 3 ...))`, makes a call, and stays outside the
  * fragment. */
 static bool oem_pattern_head_fresh(const OemCompile *compile,
                                    const Atom *pattern) {
-    return pattern->kind == ATOM_EXPR && pattern->expr.len > 0u &&
-        pattern->expr.elems[0]->kind == ATOM_VAR &&
-        oem_pattern_variable_fresh(compile, pattern->expr.elems[0]->var_id);
+    while (pattern->kind == ATOM_EXPR && pattern->expr.len > 0u)
+        pattern = pattern->expr.elems[0];
+    return pattern->kind == ATOM_VAR &&
+        oem_pattern_variable_fresh(compile, pattern->var_id);
 }
 
-/* Whether PATTERN, one of compile->let_scope, is data, as a match reads its
- * pattern: nothing in it is a call. */
-static bool oem_pattern_is_data(const OemCompile *compile, const Atom *pattern,
+/* The variable that stands innermost in front of an application whose head
+ * is fresh (oem_pattern_head_fresh). */
+static VarId oem_pattern_head_variable(const Atom *pattern) {
+    while (pattern->kind == ATOM_EXPR)
+        pattern = pattern->expr.elems[0];
+    return pattern->var_id;
+}
+
+/* Whether PART of a pattern stays data. WHOLE is the pattern, one of
+ * compile->let_scope, and UNIT the outermost application around PART. The
+ * parts of a pattern that are no calls meet the value first, and then the
+ * applications run from left to right: a head that occurs outside its unit,
+ * or in a value written as data, can be bound by then, as $f in
+ * `(pair $f ($f $x))`. */
+static bool oem_pattern_is_data(const OemCompile *compile, const Atom *whole,
+                                const Atom *unit, const Atom *part,
                                 const PettaPlanNode *plan, uint32_t depth) {
-    if (pattern->kind != ATOM_EXPR || pattern->expr.len == 0u ||
+    if (part->kind != ATOM_EXPR || part->expr.len == 0u ||
         (plan && plan->role == PETTA_PLAN_VALUE))
         return true;
-    if (!plan || depth > OEM_MAX_DEPTH ||
-        plan->child_count != pattern->expr.len ||
-        (plan->role != PETTA_PLAN_DATA &&
-         plan->output != PETTA_PLAN_OUTPUT_CONSTRUCTOR &&
-         !oem_pattern_head_fresh(compile, pattern)))
+    if (!plan || oem_walk_stops(depth) || plan->child_count != part->expr.len)
         return false;
-    for (CettaExprIndex index = 0u; index < pattern->expr.len; index++) {
-        if (!oem_pattern_is_data(compile, pattern->expr.elems[index],
+    if (plan->role != PETTA_PLAN_DATA &&
+        plan->output != PETTA_PLAN_OUTPUT_CONSTRUCTOR) {
+        if (!oem_pattern_head_fresh(compile, part))
+            return false;
+        if (!unit)
+            unit = part;
+        VarId head = oem_pattern_head_variable(part);
+        uint64_t all = oem_var_occurrences(whole, head, 0u);
+        if (all >= OEM_OCCURRENCES_UNKNOWN ||
+            all != oem_var_occurrences(unit, head, 0u) ||
+            (compile->let_value &&
+             oem_var_occurrences(compile->let_value, head, 0u) != 0u))
+            return false;
+    }
+    for (CettaExprIndex index = 0u; index < part->expr.len; index++) {
+        if (!oem_pattern_is_data(compile, whole, unit, part->expr.elems[index],
                                  petta_plan_child(plan, index), depth + 1u))
             return false;
     }
     return true;
 }
 
+static bool oem_template_mentions_slot_directly(
+        const CettaOpenEquationProgram *program, uint32_t index,
+        uint32_t slot, uint32_t depth);
+
+/* Whether the output of a let's body names SLOT in data. PeTTa's translation
+ * exposes data in the clause's head, so the caller's destination can bind it
+ * before the pattern is read. In tail position an output that is the slot
+ * itself is the caller's destination and nothing else, and each call sees
+ * what it is (OemEquation.head_destination_arities). */
+static bool oem_output_binds_head(const OemCompile *compile, uint32_t output,
+                                  bool tail, uint32_t slot) {
+    const OemTemplate *whole = &compile->program->templates[output];
+    return !(tail && whole->kind == OEM_T_SLOT && whole->slot == slot) &&
+        oem_template_mentions_slot_directly(compile->program, output, slot, 0u);
+}
+
+/* Whether the output of the let's body names the head of an application in
+ * PART, so that the caller's destination can bind it. */
+static bool oem_output_names_a_head(OemCompile *compile, const Atom *part,
+                                    const PettaPlanNode *plan) {
+    if (!compile->let_output || !plan || part->kind != ATOM_EXPR ||
+        plan->role == PETTA_PLAN_VALUE || plan->child_count != part->expr.len)
+        return false;
+    uint32_t slot = 0u;
+    if (part->expr.len > 0u && plan->role != PETTA_PLAN_DATA &&
+        plan->output != PETTA_PLAN_OUTPUT_CONSTRUCTOR &&
+        (!oem_slot_of(compile, oem_pattern_head_variable(part), &slot) ||
+         oem_output_binds_head(compile, compile->let_output - 1u,
+                               compile->let_tail, slot)))
+        return true;
+    for (CettaExprIndex index = 0u; index < part->expr.len; index++) {
+        if (oem_output_names_a_head(compile, part->expr.elems[index],
+                                    petta_plan_child(plan, index)))
+            return true;
+    }
+    return false;
+}
+
+/* Whether an application in a let's pattern can meet the value directly. It
+ * stays data: nothing before the let binds its head, nor does the rest of
+ * the pattern (oem_pattern_is_data) or the caller's destination. And no goal
+ * of the pattern runs before it, which could see what the meeting binds. */
+static bool oem_pattern_part_stays(OemCompile *compile, const Atom *part,
+                                   const PettaPlanNode *plan) {
+    return compile->let_part_stays ||
+        (compile->pattern_goal_len == compile->let_goals &&
+         oem_pattern_is_data(compile, compile->let_pattern, NULL, part, plan,
+                             0u) &&
+         !oem_output_names_a_head(compile, part, plan));
+}
+
+static bool oem_hole(OemCompile *compile, uint32_t *out);
+
+/* Whether what the goals of the enclosing named relation do, or when they do
+ * it, could be noticed (petta_program_relation_is_observable).
+ * The proof that it could not holds while the equations it has read stay as
+ * they are, so their names join the program's reads. */
+static bool oem_observable(OemCompile *compile) {
+    enum { NO = 1u, YES };
+    CettaOpenEquationProgram *program = compile->program;
+    if (!compile->petta || compile->owner == 0u)
+        return true;
+    const uint32_t owner = compile->owner - 1u;
+    if (program->relations[owner].observable == 0u) {
+        size_t read = program->observable.len;
+        bool observable = petta_program_relation_is_observable(
+            compile->petta, program->space, program->relations[owner].head,
+            program->relations[owner].arity, &program->observable);
+        for (; read < program->observable.len; read++) {
+            PettaEquationCandidate *equations = NULL;
+            size_t count = 0u;
+            if (program->observable.items[read].observable ||
+                !program->read_heads_complete)
+                continue;
+            bool known = petta_program_candidate_snapshot(
+                compile->petta, program->space,
+                program->observable.items[read].head, &equations, &count);
+            for (size_t index = 0u; known && index < count; index++)
+                known = oem_record_read_names(program,
+                                              equations[index].equation);
+            program->read_heads_complete = known;
+            free(equations);
+        }
+        program->relations[owner].observable = observable ? YES : NO;
+    }
+    return program->relations[owner].observable == YES;
+}
+
+/* PeTTa makes a list by a call of its own, `cons`, at its place among the
+ * goals: what the caller wants, or a let's pattern, meets the list only
+ * there, and has not refused it before.  The region lets them meet at once,
+ * so that the last call below a `cons` stays one, where nobody can tell:
+ * the result is still open when the equation is entered, the list is an
+ * operand, or nothing that the relation does could be noticed.  An equation
+ * that relies on the open result has a second version (OemEquation.known). */
+static bool oem_list_waits(OemCompile *compile) {
+    if (!compile->petta || compile->meeting == OEM_MET_BY_NOTHING ||
+        !oem_observable(compile))
+        return false;
+    if (compile->meeting == OEM_MET_BY_PATTERN || compile->result_known)
+        return true;
+    compile->relies_on_open = true;
+    return false;
+}
+
+/* A call written in a let's pattern. The pattern meets the value as both are
+ * written, with a slot in the place of each call; then the pattern's calls
+ * run in their order, before those of the value (oem_pattern_goals). An
+ * application whose head is unbound then, or bound to data, gives itself. */
+static bool oem_pattern_goal(OemCompile *compile, Atom *call,
+                             const PettaPlanNode *plan, uint32_t *out) {
+    if (!compile->let_scope || !compile->petta)
+        return oem_reject(compile, "relational pattern");
+    if (!oem_reserve((void **)&compile->pattern_goals,
+                     &compile->pattern_goal_cap,
+                     compile->pattern_goal_len + 1u,
+                     sizeof(*compile->pattern_goals)))
+        return oem_reject(compile, "out of memory");
+    if (!oem_hole(compile, out))
+        return false;
+    compile->pattern_goals[compile->pattern_goal_len++] =
+        (OemPatternGoal){.call = call, .plan = plan, .result = *out};
+    return true;
+}
+
+/* The list that a `cons` in a let's pattern makes. It stands for itself
+ * unless a goal of the pattern runs before it: then a slot takes its place,
+ * and the list meets that slot in its turn (oem_list_waits). */
+static bool oem_pattern_list(OemCompile *compile, Atom *pattern,
+                             const PettaPlanNode *plan, uint32_t list,
+                             uint32_t *out) {
+    *out = list;
+    if (!compile->let_scope || !compile->let_pattern ||
+        compile->pattern_goal_len == compile->let_goals ||
+        !oem_observable(compile))
+        return true;
+    if (!oem_pattern_goal(compile, pattern, plan, out))
+        return false;
+    compile->pattern_goals[compile->pattern_goal_len - 1u].list = list + 1u;
+    return true;
+}
+
+/* The goal, from the one at FIRST on, that an occurrence in a pattern has
+ * become, or NULL. */
+static const OemPatternGoal *oem_goal_of_pattern(const OemCompile *compile,
+        uint32_t first, const Atom *occurrence, const PettaPlanNode *plan) {
+    for (uint32_t index = first; index < compile->pattern_goal_len; index++)
+        if (compile->pattern_goals[index].call == occurrence &&
+            compile->pattern_goals[index].plan == plan)
+            return &compile->pattern_goals[index];
+    return NULL;
+}
+
 static bool oem_lower_pattern(OemCompile *compile, Atom *pattern,
                               const PettaPlanNode *plan, uint32_t depth,
                               bool lists, uint32_t *out) {
-    if (!pattern || depth > OEM_MAX_DEPTH)
+    if (!pattern || oem_walk_stops(depth))
         return oem_reject(compile, "pattern too deep");
     if (atom_is_list_rest(pattern))
         return oem_reject(compile, "typed rest pattern");
@@ -1984,7 +2359,8 @@ static bool oem_lower_pattern(OemCompile *compile, Atom *pattern,
             oem_lower_pattern(compile, pattern->expr.elems[2],
                               plan ? petta_plan_child(plan, 2u) : NULL,
                               depth + 1u, true, &tail) &&
-            oem_template_list(compile, OEM_T_PATTERN_LIST, head, tail, out);
+            oem_template_list(compile, OEM_T_PATTERN_LIST, head, tail, out) &&
+            oem_pattern_list(compile, pattern, plan, *out, out);
     }
     /* A large constant is one literal where its text is only matched or
      * handed over.  A call keeps its parts, which a step reads by their
@@ -1997,10 +2373,19 @@ static bool oem_lower_pattern(OemCompile *compile, Atom *pattern,
             PETTA_VALUE_ORDINARY &&
         !(lists && petta_semantics_contains_cons_constraint(pattern)))
         return oem_template_literal(compile, pattern, out);
+    const bool within = compile->let_part_stays;
     if (plan && plan->role != PETTA_PLAN_DATA &&
-        plan->output != PETTA_PLAN_OUTPUT_CONSTRUCTOR &&
-        !oem_pattern_head_fresh(compile, pattern))
-        return oem_reject(compile, "relational pattern");
+        plan->output != PETTA_PLAN_OUTPUT_CONSTRUCTOR) {
+        const bool data = compile->let_scope && compile->host &&
+            compile->host->let_patterns_are_data;
+        if (!data &&
+            (compile->petta
+                 ? !compile->let_scope ||
+                       !oem_pattern_part_stays(compile, pattern, plan)
+                 : !oem_pattern_head_fresh(compile, pattern)))
+            return oem_pattern_goal(compile, pattern, plan, out);
+        compile->let_part_stays = true;
+    }
     uint32_t count = pattern->expr.len;
     uint32_t *children = malloc(sizeof(*children) * count);
     if (!children)
@@ -2010,6 +2395,7 @@ static bool oem_lower_pattern(OemCompile *compile, Atom *pattern,
         ok = oem_lower_pattern(compile, pattern->expr.elems[index],
                                plan ? petta_plan_child(plan, index) : NULL,
                                depth + 1u, lists, &children[index]);
+    compile->let_part_stays = within;
     ok = ok && oem_template_build(compile, children, count, out);
     free(children);
     return ok;
@@ -2020,7 +2406,7 @@ static bool oem_lower_pattern(OemCompile *compile, Atom *pattern,
  * result unification cannot reach it. */
 static bool oem_template_mentions_slot(const CettaOpenEquationProgram *program,
         uint32_t index, uint32_t slot, uint32_t depth) {
-    if (index >= program->template_len || depth > OEM_MAX_DEPTH)
+    if (index >= program->template_len || oem_walk_stops(depth))
         return true;
     const OemTemplate *item = &program->templates[index];
     if (item->kind == OEM_T_SLOT)
@@ -2040,7 +2426,7 @@ static bool oem_template_mentions_slot(const CettaOpenEquationProgram *program,
 static bool oem_template_mentions_slot_directly(
         const CettaOpenEquationProgram *program, uint32_t index,
         uint32_t slot, uint32_t depth) {
-    if (index >= program->template_len || depth > OEM_MAX_DEPTH)
+    if (index >= program->template_len || oem_walk_stops(depth))
         return true;
     const OemTemplate *item = &program->templates[index];
     if (item->kind == OEM_T_SLOT)
@@ -2059,33 +2445,36 @@ static bool oem_template_mentions_slot_directly(
 /* A let's output may name a computed head of its pattern, which the
  * destination would bind if the output met it before the pattern is read.
  * Named in data, it is: PeTTa's translation exposes data in the clause's
- * head, and the pattern then reads as a call, outside the fragment.  Named
- * only in lists the body builds by `cons`, which that translation computes
- * by a call after the pattern, the let gets a late output (*late). */
+ * head, and the pattern then reads as a call (*named), which has to be a
+ * goal (oem_pattern_goal).  Named only in lists the body builds by `cons`,
+ * which that translation computes by a call after the pattern, the let gets
+ * a late output (*late).  The calls that are goals already, from the one at
+ * GOALS on, are no part of the pattern. */
 static bool oem_pattern_output_independent(OemCompile *compile, Atom *pattern,
         const PettaPlanNode *plan, uint32_t output, uint32_t depth,
-        bool tail, bool *late) {
-    if (!pattern || depth > OEM_MAX_DEPTH)
+        bool tail, uint32_t goals, bool *late, bool *named) {
+    if (!pattern || oem_walk_stops(depth))
         return oem_reject(compile, "pattern proof is too deep");
-    if (pattern->kind != ATOM_EXPR || !atom_has_vars(pattern))
+    const OemPatternGoal *goal =
+        oem_goal_of_pattern(compile, goals, pattern, plan);
+    if (pattern->kind != ATOM_EXPR || !atom_has_vars(pattern) ||
+        (goal && !goal->list))
         return true;
     if (pattern->expr.len && plan && plan->role != PETTA_PLAN_DATA &&
         pattern->expr.elems[0]->kind == ATOM_VAR) {
         uint32_t slot = 0u;
         if (!oem_slot_of(compile, pattern->expr.elems[0]->var_id, &slot))
             return false;
+        if (oem_output_binds_head(compile, output, tail, slot)) {
+            *named = true;
+            return true;
+        }
         if (oem_template_mentions_slot_directly(compile->program, output,
                                                 slot, 0u)) {
-            /* In tail position the output is the caller's destination and
-             * nothing else.  Where the output is the head itself, each call
-             * sees what the head will be before the pattern is read
-             * (OemEquation.head_destination_arities).  A head inside built
-             * data takes its value from part of the destination, which the
-             * call does not inspect, so that pattern stays outside. */
+            /* In tail position the output is the head itself: each call sees
+             * what the head will be before the pattern is read. */
             CettaExprLen arity = pattern->expr.len - 1u;
-            const OemTemplate *whole = &compile->program->templates[output];
-            if (!tail || arity >= 32u || whole->kind != OEM_T_SLOT ||
-                whole->slot != slot)
+            if (arity >= 32u)
                 return oem_reject(compile,
                     "pattern head can be bound by the demanded result");
             compile->head_destination_arities |= UINT32_C(1) << arity;
@@ -2097,7 +2486,7 @@ static bool oem_pattern_output_independent(OemCompile *compile, Atom *pattern,
         if (!oem_pattern_output_independent(compile,
                 pattern->expr.elems[child],
                 plan ? petta_plan_child(plan, child) : NULL,
-                output, depth + 1u, tail, late))
+                output, depth + 1u, tail, goals, late, named))
             return false;
     }
     return true;
@@ -2108,7 +2497,7 @@ static bool oem_pattern_output_independent(OemCompile *compile, Atom *pattern,
  * does. */
 static bool oem_value_emittable(const OemCompile *compile, uint32_t index,
                                 uint32_t depth) {
-    if (depth > OEM_MAX_DEPTH)
+    if (oem_walk_stops(depth))
         return false;
     const OemNode *node = &compile->nodes[index];
     switch ((OemNodeKind)node->kind) {
@@ -2124,6 +2513,7 @@ static bool oem_value_emittable(const OemCompile *compile, uint32_t index,
             return false;
         /* fallthrough */
     case OEM_N_VALUE:
+    case OEM_N_LIST:
     case OEM_N_PRIM:
     case OEM_N_APPLY:
     case OEM_N_COLLECT:
@@ -2147,7 +2537,7 @@ static bool oem_hole(OemCompile *compile, uint32_t *out);
  * pairs (hole, list) in compile->late_binds. */
 static bool oem_template_late_lists(OemCompile *compile, uint32_t index,
                                     uint32_t depth, uint32_t *out) {
-    if (depth > OEM_MAX_DEPTH)
+    if (oem_walk_stops(depth))
         return oem_reject(compile, "pattern proof is too deep");
     const OemTemplate item = compile->program->templates[index];
     *out = index;
@@ -2311,7 +2701,7 @@ static bool oem_fold_relation(OemCompile *compile, SymbolId foldl,
     OemRelation relation = {
         .head = SYMBOL_ID_NONE, .arity = 2u, .local = true,
         .fold_step = step, .first_source = program->source_len,
-        .source_count = 2u,
+        .source_count = 2u, .owner = compile->owner,
     };
     uint32_t unused = 0u;
     if (!OEM_PUSH(program, source,
@@ -2378,11 +2768,23 @@ static bool oem_build_case(OemCompile *compile, Atom *expr,
                            const PettaPlanNode *plan, uint32_t depth,
                            uint32_t *out);
 
-/* The nodes of `expr`'s elements from `from` on, under their plans. */
-static bool oem_build_elements(OemCompile *compile, Atom *expr,
-                               const PettaPlanNode *plan, uint32_t depth,
-                               uint32_t from, uint32_t *first_out,
-                               uint32_t *count_out) {
+/* A value that MEETING says what meets it first. */
+static bool oem_build_met_value(OemCompile *compile, Atom *expr,
+                                const PettaPlanNode *plan, uint32_t depth,
+                                OemMeeting meeting, uint32_t *out) {
+    const OemMeeting around = compile->meeting;
+    compile->meeting = meeting;
+    bool ok = oem_build_value(compile, expr, plan, depth, out);
+    compile->meeting = around;
+    return ok;
+}
+
+/* The nodes of `expr`'s elements from `from` on, under their plans, as
+ * fields of data: what meets the data meets them. */
+static bool oem_build_fields(OemCompile *compile, Atom *expr,
+                             const PettaPlanNode *plan, uint32_t depth,
+                             uint32_t from, uint32_t *first_out,
+                             uint32_t *count_out) {
     uint32_t count = expr->expr.len - from;
     uint32_t *children = malloc(sizeof(*children) * (count ? count : 1u));
     if (!children)
@@ -2395,6 +2797,19 @@ static bool oem_build_elements(OemCompile *compile, Atom *expr,
     ok = ok && oem_node_children(compile, children, count, first_out);
     free(children);
     *count_out = count;
+    return ok;
+}
+
+/* The same as operands, which are taken once they are complete. */
+static bool oem_build_elements(OemCompile *compile, Atom *expr,
+                               const PettaPlanNode *plan, uint32_t depth,
+                               uint32_t from, uint32_t *first_out,
+                               uint32_t *count_out) {
+    const OemMeeting around = compile->meeting;
+    compile->meeting = OEM_MET_BY_NOTHING;
+    bool ok = oem_build_fields(compile, expr, plan, depth, from, first_out,
+                               count_out);
+    compile->meeting = around;
     return ok;
 }
 
@@ -2933,7 +3348,7 @@ static bool oem_build_host(OemCompile *compile, Atom *expr,
 /* How often variable `id` occurs in `atom`. */
 static uint64_t oem_var_occurrences(const Atom *atom, VarId id,
                                     uint32_t depth) {
-    if (!atom || depth > OEM_MAX_DEPTH)
+    if (!atom || oem_walk_stops(depth))
         return OEM_OCCURRENCES_UNKNOWN;
     if (atom->kind == ATOM_VAR)
         return var_id_eq(atom->var_id, id) ? 1u : 0u;
@@ -2992,9 +3407,7 @@ static bool oem_count_only_binder(OemCompile *compile, Atom *binder,
             oem_count_consumer, oem_argument_use, compile, &uses) ||
         uses == 0u)
         return false;
-    return oem_var_occurrences(compile->lhs, binder->var_id, 0u) +
-               oem_var_occurrences(compile->rhs, binder->var_id, 0u) ==
-           uses + 1u;
+    return oem_equation_occurrences(compile, binder->var_id) == uses + 1u;
 }
 
 /* Whether a node's output is a hole of its own, made for it alone. A failed
@@ -3004,7 +3417,7 @@ static bool oem_output_is_hole(const OemNode *node) {
         node->kind == OEM_N_HOST || node->kind == OEM_N_APPLY ||
         node->kind == OEM_N_COLLECT || node->kind == OEM_N_ALTERNATIVES ||
         node->kind == OEM_N_ONCE || node->kind == OEM_N_CUT ||
-        node->kind == OEM_N_FAIL;
+        node->kind == OEM_N_LIST || node->kind == OEM_N_FAIL;
 }
 
 /* A let whose pattern is one variable meets its value's output hole before
@@ -3042,15 +3455,58 @@ static void oem_let_fills_pattern(OemCompile *compile, uint32_t pattern,
         node->exposed = pattern;
 }
 
+/* Whether what an occurrence's plan fixes of its output names a variable. */
+static bool oem_output_names(const Atom *expr, const PettaPlanNode *plan,
+                             VarId id, uint32_t depth) {
+    if (oem_walk_stops(depth) || !plan || expr->kind != ATOM_EXPR ||
+        plan->child_count != expr->expr.len ||
+        plan->output == PETTA_PLAN_OUTPUT_VALUE ||
+        plan->output == PETTA_PLAN_OUTPUT_QUOTED_CHILD)
+        return oem_var_occurrences(expr, id, 0u) != 0u;
+    if (plan->output == PETTA_PLAN_OUTPUT_CHILD)
+        return plan->output_child < expr->expr.len &&
+            oem_output_names(expr->expr.elems[plan->output_child],
+                             petta_plan_child(plan, plan->output_child), id,
+                             depth + 1u);
+    if (plan->output != PETTA_PLAN_OUTPUT_CONSTRUCTOR)
+        return false;
+    for (CettaExprIndex index = 0u; index < expr->expr.len; index++) {
+        if (oem_output_names(expr->expr.elems[index],
+                             petta_plan_child(plan, index), id, depth + 1u))
+            return true;
+    }
+    return false;
+}
+
+/* What meets a let's producer before its goals have run: the let's pattern,
+ * but for a variable that nothing has bound (oem_pattern_variable_fresh).
+ * Such a one passes on what meets the let if the let's body gives it back. */
+static OemMeeting oem_let_meeting(OemCompile *compile, const Atom *scope,
+                                  Atom *const *before, uint32_t before_len,
+                                  const Atom *pattern, const Atom *body,
+                                  const PettaPlanNode *body_plan) {
+    if (pattern->kind != ATOM_VAR)
+        return OEM_MET_BY_PATTERN;
+    compile->let_scope = scope;
+    compile->let_before = before;
+    compile->let_before_len = before_len;
+    bool fresh = oem_pattern_variable_fresh(compile, pattern->var_id);
+    compile->let_scope = NULL;
+    return !fresh ? OEM_MET_BY_PATTERN
+        : oem_output_names(body, body_plan, pattern->var_id, 0u)
+        ? compile->meeting : OEM_MET_BY_NOTHING;
+}
+
 /* A let's producer: a counted host goal when its binder is count-only,
  * else a value. */
 static bool oem_build_producer(OemCompile *compile, Atom *expr,
                                const PettaPlanNode *plan, uint32_t depth,
-                               bool counted, uint32_t *out) {
+                               bool counted, OemMeeting meeting,
+                               uint32_t *out) {
     return counted
         ? oem_build_host_goal(compile, expr, plan, depth, true,
                               "counted producer", out)
-        : oem_build_value(compile, expr, plan, depth, out);
+        : oem_build_met_value(compile, expr, plan, depth, meeting, out);
 }
 
 /* A dynamic call whose head is itself an occurrence the plan calls, or a
@@ -3265,6 +3721,7 @@ static bool oem_local_relation(OemCompile *compile, Atom **params,
     OemRelation relation = {
         .head = SYMBOL_ID_NONE, .arity = param_count, .local = true,
         .first_source = program->source_len, .source_count = body_count,
+        .owner = compile->owner, .result_known = compile->result_known,
     };
     for (uint32_t index = 0u; index < body_count; index++) {
         uint32_t unused = 0u;
@@ -4001,7 +4458,7 @@ static bool oem_live_data_source(const Atom *expr, const PettaPlanNode *plan) {
 static bool oem_live_pattern(const Atom *pattern, const PettaPlanNode *plan,
                              uint32_t depth) {
     if (!pattern || !plan || pattern->kind != ATOM_EXPR ||
-        plan->role == PETTA_PLAN_VALUE || depth > OEM_MAX_DEPTH)
+        plan->role == PETTA_PLAN_VALUE || oem_walk_stops(depth))
         return false;
     if (oem_live_data_source(pattern, plan))
         return true;
@@ -4030,13 +4487,76 @@ static bool oem_guard_pattern(OemCompile *compile, uint32_t source,
     return true;
 }
 
+/* The pattern of a let as it is written, and its plan, with values in place
+ * of the calls that have run as goals: what is left for the host to run. */
+static bool oem_pattern_after_goals(OemCompile *compile, uint32_t goals,
+        Atom *pattern, const PettaPlanNode *plan, uint32_t depth,
+        uint32_t *source, const PettaPlanNode **rest) {
+    *rest = plan;
+    if (oem_walk_stops(depth))
+        return oem_reject(compile, "pattern too deep");
+    Arena *atoms = &compile->program->atoms;
+    if (!compile->program->atoms_ready) {
+        arena_init(atoms);
+        arena_set_hashcons(atoms, NULL);
+        compile->program->atoms_ready = true;
+    }
+    const OemPatternGoal *goal =
+        oem_goal_of_pattern(compile, goals, pattern, plan);
+    if (goal) {
+        PettaPlanNode *value = arena_alloc(atoms, sizeof(*value));
+        if (!value)
+            return oem_reject(compile, "out of memory");
+        *value = (PettaPlanNode){
+            .role = PETTA_PLAN_VALUE,
+            .computation.control = CETTA_CONTROL_RETURN_VALUE_PLAN,
+        };
+        *source = goal->result;
+        *rest = value;
+        return true;
+    }
+    if (!plan || pattern->kind != ATOM_EXPR || pattern->expr.len == 0u ||
+        plan->child_count != pattern->expr.len)
+        return oem_lower_pattern(compile, pattern, NULL, depth, false, source);
+    if (!cetta_expr_len_mul_fits_size(plan->child_count, sizeof(PettaPlanNode)))
+        return oem_reject(compile, "out of memory");
+    uint32_t count = (uint32_t)pattern->expr.len;
+    uint32_t *parts = malloc(sizeof(*parts) * count);
+    PettaPlanNode *children = arena_alloc(atoms, sizeof(*children) * count);
+    PettaPlanNode *copy = arena_alloc(atoms, sizeof(*copy));
+    bool ok = (parts && children && copy) || oem_reject(compile, "out of memory");
+    bool changed = false;
+    for (uint32_t index = 0u; ok && index < count; index++) {
+        const PettaPlanNode *child = petta_plan_child(plan, index), *left = NULL;
+        ok = oem_pattern_after_goals(compile, goals, pattern->expr.elems[index],
+                                     child, depth + 1u, &parts[index], &left);
+        if (ok)
+            children[index] = *left;
+        changed = changed || left != child;
+    }
+    ok = ok && oem_template_build(compile, parts, count, source);
+    free(parts);
+    if (ok && changed) {
+        *copy = *plan;
+        copy->children = children;
+        *rest = copy;
+    }
+    return ok;
+}
+
 static bool oem_guard_let_pattern(OemCompile *compile, Atom *pattern,
                                   const PettaPlanNode *plan, uint32_t depth,
-                                  OemNode *let) {
+                                  uint32_t goals, OemNode *let) {
+    if (!compile->petta || !oem_live_pattern(pattern, plan, 0u) ||
+        (compile->host && compile->host->let_patterns_are_data))
+        return true;
     uint32_t source = 0u;
-    return !compile->petta || !oem_live_pattern(pattern, plan, 0u) ||
-        (oem_lower_pattern(compile, pattern, NULL, depth, false, &source) &&
-         oem_guard_pattern(compile, source, plan, let));
+    const PettaPlanNode *rest = plan;
+    return (compile->pattern_goal_len == goals
+                ? oem_lower_pattern(compile, pattern, NULL, depth, false, &source)
+                : oem_pattern_after_goals(compile, goals, pattern, plan, depth,
+                                          &source, &rest)) &&
+        oem_guard_pattern(compile, source, rest, let);
 }
 
 /* A host operation the region applies to its fields' values (a fast path)
@@ -4238,7 +4758,7 @@ static bool oem_output_waits_for_call(const Atom *expr,
     if (plan && plan->data_names)
         return *called;
     if (!expr || !plan || expr->kind != ATOM_EXPR ||
-        expr->expr.len != plan->child_count || depth > OEM_MAX_DEPTH)
+        expr->expr.len != plan->child_count || oem_walk_stops(depth))
         return false;
     if (plan->output == PETTA_PLAN_OUTPUT_OPAQUE) {
         *called = *called || plan->contains_call;
@@ -4290,27 +4810,34 @@ static bool oem_project_known_output(OemCompile *compile, Atom *expr,
 }
 
 /* PeTTa's let: the pattern meets the value as it is written, a variable in
- * the place of each call, before any call of the value runs.  A pattern that
- * is a fresh variable demands nothing. */
-static bool oem_project_let_value(OemCompile *compile, const Atom *scope,
-                                  Atom *const *before, uint32_t before_len,
-                                  const Atom *pattern, Atom *expr,
-                                  const PettaPlanNode *plan, uint32_t depth,
-                                  uint32_t *out) {
+ * the place of each call, before any call of the value runs.  An open result
+ * demands nothing. */
+static bool oem_project_let_value(OemCompile *compile, OemMeeting meeting,
+                                  Atom *expr, const PettaPlanNode *plan,
+                                  uint32_t depth, uint32_t *out) {
     bool called = false;
-    if (!compile->petta || compile->nodes[*out].kind == OEM_N_FAIL ||
+    if (!compile->petta || meeting == OEM_MET_BY_NOTHING ||
+        compile->nodes[*out].kind == OEM_N_FAIL ||
         !oem_output_waits_for_call(expr, plan, depth, &called))
         return true;
-    if (pattern->kind == ATOM_VAR) {
-        compile->let_scope = scope;
-        compile->let_before = before;
-        compile->let_before_len = before_len;
-        bool fresh = oem_pattern_variable_fresh(compile, pattern->var_id);
-        compile->let_scope = NULL;
-        if (fresh)
-            return true;
+    if (meeting == OEM_MET_BY_RESULT && !compile->result_known) {
+        compile->relies_on_open = compile->relies_on_open ||
+            oem_observable(compile);
+        return true;
     }
     return oem_project_known_output(compile, expr, plan, depth, out);
+}
+
+/* Whether the value of a let fixes something of its result that the node
+ * built for it shows only when it is reached, as a quoted value does.  Calls
+ * in the let's pattern run before that. */
+static bool oem_value_shows_late(const OemCompile *compile, const Atom *expr,
+                                 const PettaPlanNode *plan, uint32_t depth,
+                                 uint32_t value) {
+    bool called = true;
+    return compile->program->templates[compile->nodes[value].exposed].kind ==
+            OEM_T_SLOT &&
+        oem_output_waits_for_call(expr, plan, depth, &called);
 }
 
 /* The branch `expr` of a selection.  The others are what occurs in `branches`
@@ -4347,7 +4874,7 @@ static bool oem_build_failure(OemCompile *compile, uint32_t *out) {
 static bool oem_build_value_native(OemCompile *compile, Atom *expr,
                             const PettaPlanNode *plan, uint32_t depth,
                             uint32_t *out) {
-    if (!expr || depth > OEM_MAX_DEPTH)
+    if (!expr || oem_walk_stops(depth))
         return oem_reject(compile, "expression too deep");
     OemNode node = {.kind = OEM_N_VALUE};
     if (expr->kind == ATOM_VAR) {
@@ -4409,11 +4936,18 @@ static bool oem_build_value_native(OemCompile *compile, Atom *expr,
                                 &node.count))
             return false;
         const uint32_t *fields = &compile->node_children[node.first];
-        return oem_template_list(compile, OEM_T_LIST,
-                                 compile->nodes[fields[0]].exposed,
-                                 compile->nodes[fields[1]].exposed,
-                                 &node.exposed) &&
-            oem_node(compile, node, out);
+        if (!oem_template_list(compile, OEM_T_LIST,
+                               compile->nodes[fields[0]].exposed,
+                               compile->nodes[fields[1]].exposed,
+                               &node.exposed))
+            return false;
+        if (oem_list_waits(compile)) {
+            node.kind = OEM_N_LIST;
+            node.value = node.exposed;
+            if (!oem_hole(compile, &node.exposed))
+                return false;
+        }
+        return oem_node(compile, node, out);
     }
     /* PeTTa's foldl over a relation the region may call runs as foldl/4's
      * clauses for that step (oem_fold_relation). */
@@ -4647,8 +5181,8 @@ static bool oem_build_value_native(OemCompile *compile, Atom *expr,
     if (!undefined && symbol_head && oem_head_callable(compile, expr))
         return oem_build_host(compile, expr, plan, depth,
                               "host-owned head absent from source plan", out);
-    if (!oem_build_elements(compile, expr, plan, depth, 0u,
-                            &node.first, &node.count))
+    if (!oem_build_fields(compile, expr, plan, depth, 0u,
+                          &node.first, &node.count))
         return false;
     uint32_t *children = malloc(sizeof(*children) * node.count);
     if (!children)
@@ -4690,7 +5224,7 @@ static bool oem_known_decides(const OemCompile *compile, const Atom *pattern,
     if (left->kind == OEM_T_LITERAL && right->kind == OEM_T_LITERAL)
         return !atom_eq(left->literal, right->literal);
     if (left->kind != OEM_T_BUILD || right->kind != OEM_T_BUILD ||
-        left->count != right->count || depth > OEM_MAX_DEPTH)
+        left->count != right->count || oem_walk_stops(depth))
         return true;
     for (uint32_t child = 0u; child < left->count; child++) {
         if (oem_known_decides(compile, pattern, producer,
@@ -4734,12 +5268,156 @@ static bool oem_let_known_value(OemCompile *compile, const Atom *pattern,
     return true;
 }
 
+/* Whether the value of a let is written as data, whose parts the pattern
+ * meets before anything runs. */
+static bool oem_written_data(const Atom *value, const PettaPlanNode *plan) {
+    return value->kind == ATOM_EXPR && value->expr.len > 0u &&
+        !(plan && (plan->role == PETTA_PLAN_STATIC_CALL ||
+                   (plan->role == PETTA_PLAN_DYNAMIC_CALL &&
+                    plan->output != PETTA_PLAN_OUTPUT_CONSTRUCTOR)));
+}
+
+static bool oem_may_change_program(OemCompile *compile, Atom *expr,
+                                   const PettaPlanNode *plan,
+                                   CettaExprIndex before_child,
+                                   bool *relied_unchanged);
+
+/* Whether PART of a pattern has data that a name heads after one of the
+ * pattern's goals that may change the program (*changed): it is decided when
+ * it is reached, and can be a call by then. */
+static bool oem_pattern_data_after_change(OemCompile *compile, uint32_t goals,
+        Atom *part, const PettaPlanNode *plan, uint32_t depth, bool *changed) {
+    if (part->kind != ATOM_EXPR || !plan || oem_walk_stops(depth))
+        return oem_walk_stops(depth);
+    if (oem_goal_of_pattern(compile, goals, part, plan)) {
+        *changed = *changed ||
+            oem_may_change_program(compile, part, plan, 0u, NULL);
+        return false;
+    }
+    if (*changed && oem_live_pattern(part, plan, 0u))
+        return true;
+    if (plan->child_count != part->expr.len)
+        return false;
+    for (CettaExprIndex index = 0u; index < part->expr.len; index++)
+        if (oem_pattern_data_after_change(compile, goals, part->expr.elems[index],
+                petta_plan_child(plan, index), depth + 1u, changed))
+            return true;
+    return false;
+}
+
+/* The pattern of a let whose value is PRODUCER, and the calls in it as goals
+ * from the one at GOALS on. DATA is the value if it is written as data, and
+ * OUTPUT what the let's body builds, UINT32_MAX while it is not built. */
+static bool oem_lower_let_pattern(OemCompile *compile, const Atom *scope,
+        Atom *const *before, uint32_t before_len, Atom *pattern,
+        const PettaPlanNode *plan, uint32_t depth, Atom *producer,
+        const PettaPlanNode *producer_plan, const Atom *data,
+        uint32_t output, bool tail, uint32_t goals, OemNode *let) {
+    compile->pattern_goal_len = goals;
+    compile->let_scope = scope;
+    compile->let_before = before;
+    compile->let_before_len = before_len;
+    compile->let_output = output + 1u;
+    compile->let_tail = tail;
+    compile->let_pattern = pattern;
+    compile->let_goals = goals;
+    compile->let_part_stays = false;
+    compile->let_value = data;
+    let->known = 0u;
+    bool lowered = oem_lower_pattern(compile, pattern, plan, depth, true,
+                                     &let->pattern) &&
+        oem_let_known_value(compile, pattern, producer, producer_plan, let);
+    compile->let_scope = NULL;
+    compile->let_output = 0u;
+    compile->let_value = NULL;
+    return lowered &&
+        oem_guard_let_pattern(compile, pattern, plan, depth, goals, let);
+}
+
+/* The value of a let after the goals written in its pattern, from the one at
+ * FIRST on: they run once the pattern has met the value's written form, in
+ * their order, and before the value's own goals. */
+static bool oem_pattern_goals(OemCompile *compile, uint32_t first,
+                              uint32_t depth, uint32_t *value) {
+    const uint32_t count = compile->pattern_goal_len - first;
+    if (count == 0u)
+        return true;
+    uint32_t *parts = malloc(sizeof(*parts) * ((size_t)count + 1u));
+    bool ok = parts || oem_reject(compile, "out of memory");
+    for (uint32_t index = 0u; ok && index < count; index++) {
+        const OemPatternGoal goal = compile->pattern_goals[first + index];
+        OemNode done = {.kind = OEM_N_VALUE, .exposed = goal.result};
+        OemNode let = {.kind = OEM_N_LET, .pattern = goal.result,
+                       .exposed = goal.result};
+        if (goal.list) {
+            let.pattern = goal.list - 1u;
+            ok = oem_node(compile, done, &let.value);
+        } else {
+            ok = oem_build_met_value(compile, goal.call, goal.plan, depth,
+                                     OEM_MET_BY_PATTERN, &let.value);
+            if (ok)
+                oem_let_fills_pattern(compile, let.pattern, let.value);
+        }
+        ok = ok && oem_node(compile, done, &let.body) &&
+            oem_node(compile, let, &parts[index]);
+    }
+    compile->pattern_goal_len = first;
+    if (ok) {
+        parts[count] = *value;
+        OemNode sequence = {.kind = OEM_N_SEQUENCE, .count = count + 1u,
+                            .exposed = compile->nodes[*value].exposed};
+        ok = oem_node_children(compile, parts, count + 1u, &sequence.first) &&
+            oem_node(compile, sequence, value);
+    }
+    free(parts);
+    return ok;
+}
+
+/* Whether a variable of PART occurs in OTHER, or more than can be counted. */
+static bool oem_atoms_share_variable(const Atom *part, const Atom *other,
+                                     uint32_t depth) {
+    if (part->kind == ATOM_VAR)
+        return oem_var_occurrences(other, part->var_id, 0u) != 0u;
+    if (part->kind != ATOM_EXPR || oem_walk_stops(depth))
+        return part->kind == ATOM_EXPR;
+    for (CettaExprIndex index = 0u; index < part->expr.len; index++)
+        if (oem_atoms_share_variable(part->expr.elems[index], other, depth + 1u))
+            return true;
+    return false;
+}
+
+/* Whether a let has calls beside data that is decided when it is reached:
+ * calls in the pattern, and the value is written as data (DATA) or the
+ * pattern has data after a call that may change the program; or calls in
+ * such a value (DATA_CALLS) that need what the pattern brings. */
+static bool oem_pattern_has_late_data(OemCompile *compile, uint32_t goals,
+        Atom *pattern, const PettaPlanNode *plan, const Atom *data,
+        const PettaPlanNode *data_plan) {
+    const bool data_calls = data_plan && data_plan->contains_call;
+    bool changed = false;
+    return compile->pattern_goal_len != goals
+        ? data || oem_pattern_data_after_change(compile, goals, pattern, plan,
+                                                0u, &changed)
+        : data && pattern->kind == ATOM_EXPR && data_calls &&
+            oem_atoms_share_variable(pattern, data, 0u);
+}
+
+/* Such a let, or a let* with one: what the pattern's calls see of that data
+ * is decided then too, so the host's machine runs the let. */
+static bool oem_pattern_beside_data(OemCompile *compile, Atom *expr,
+                                    const PettaPlanNode *plan, uint32_t depth,
+                                    uint32_t goals, uint32_t *out) {
+    compile->pattern_goal_len = goals;
+    return oem_build_host(compile, expr, plan, depth,
+                          "a pattern's call meets written data", out);
+}
+
 /* The same binding construction in tail and value positions: a producer
  * meets its pattern before its goals, and the body exposes its own value.
  * Only the body's continuation differs; neither position adds a cut scope. */
-static bool oem_build_bindings(OemCompile *compile, Atom *expr,
-                               const PettaPlanNode *plan, uint32_t depth,
-                               bool tail, uint32_t *out) {
+static bool oem_build_let(OemCompile *compile, Atom *expr,
+                          const PettaPlanNode *plan, uint32_t depth,
+                          bool tail, uint32_t *out) {
     if (compile->host && compile->host->preserve_collection_observer &&
         compile->host->preserve_collection_observer(
             compile->host->context, expr, plan))
@@ -4758,37 +5436,65 @@ static bool oem_build_bindings(OemCompile *compile, Atom *expr,
             compile, expr->expr.elems[pattern], expr->expr.elems[producer], NULL, 0u,
             expr->expr.elems[body],
             !body_plan || body_plan->contains_cardinality_call);
-        compile->let_scope = expr;
-        compile->let_before = NULL;
-        compile->let_before_len = 0u;
-        bool lowered = oem_lower_pattern(compile, expr->expr.elems[pattern],
-                                         petta_plan_child(plan, pattern),
-                                         depth + 1u, true, &node.pattern) &&
-            oem_let_known_value(compile, expr->expr.elems[pattern],
-                                expr->expr.elems[producer],
-                                petta_plan_child(plan, producer), &node);
-        compile->let_scope = NULL;
-        if (!lowered ||
-            !oem_guard_let_pattern(compile, expr->expr.elems[pattern],
-                                   petta_plan_child(plan, pattern),
-                                   depth + 1u, &node) ||
-            !oem_build_producer(compile, expr->expr.elems[producer],
+        const uint32_t goals = compile->pattern_goal_len;
+        const Atom *data = compile->petta &&
+                oem_written_data(expr->expr.elems[producer],
+                                 petta_plan_child(plan, producer))
+            ? expr->expr.elems[producer] : NULL;
+        if (!oem_lower_let_pattern(compile, expr, NULL, 0u,
+                expr->expr.elems[pattern], petta_plan_child(plan, pattern),
+                depth + 1u, expr->expr.elems[producer],
+                petta_plan_child(plan, producer), data, UINT32_MAX, tail,
+                goals, &node))
+            return false;
+        if (oem_pattern_has_late_data(compile, goals, expr->expr.elems[pattern],
+                                      petta_plan_child(plan, pattern), data,
+                                      petta_plan_child(plan, producer)))
+            return oem_pattern_beside_data(compile, expr, plan, depth, goals,
+                                           out);
+        const OemMeeting meeting = oem_let_meeting(compile, expr, NULL, 0u,
+            expr->expr.elems[pattern], expr->expr.elems[body], body_plan);
+        if (!oem_build_producer(compile, expr->expr.elems[producer],
                                 petta_plan_child(plan, producer), depth + 1u,
-                                counted, &node.value) ||
+                                counted, meeting, &node.value) ||
             (!counted &&
-             !oem_project_let_value(compile, expr, NULL, 0u,
-                 expr->expr.elems[pattern], expr->expr.elems[producer],
-                 petta_plan_child(plan, producer), depth + 1u,
-                 &node.value)) ||
-            !(tail ? oem_build_tail : oem_build_value)(
+             !oem_project_let_value(compile, meeting,
+                 expr->expr.elems[producer], petta_plan_child(plan, producer),
+                 depth + 1u, &node.value)))
+            return false;
+        if (compile->pattern_goal_len != goals &&
+            oem_value_shows_late(compile, expr->expr.elems[producer],
+                petta_plan_child(plan, producer), depth + 1u, node.value))
+            return oem_pattern_beside_data(compile, expr, plan, depth, goals,
+                                           out);
+        if (!(tail ? oem_build_tail : oem_build_value)(
                 compile, expr->expr.elems[body], petta_plan_child(plan, body),
                 depth + 1u, &node.body))
             return false;
-        bool late = false;
+        bool late = false, named = false;
+        const uint32_t output = oem_native_output(compile, node.body);
         if (!oem_pattern_output_independent(compile, expr->expr.elems[pattern],
-                petta_plan_child(plan, pattern),
-                oem_native_output(compile, node.body), 0u, tail, &late))
+                petta_plan_child(plan, pattern), output, 0u, tail, goals,
+                &late, &named))
             return false;
+        /* The body names a head of the pattern that a call can have bound. */
+        if (named) {
+            late = named = false;
+            if (!oem_lower_let_pattern(compile, expr, NULL, 0u,
+                    expr->expr.elems[pattern], petta_plan_child(plan, pattern),
+                    depth + 1u, expr->expr.elems[producer],
+                    petta_plan_child(plan, producer), data, output, tail,
+                    goals, &node) ||
+                !oem_pattern_output_independent(compile,
+                    expr->expr.elems[pattern], petta_plan_child(plan, pattern),
+                    output, 0u, tail, goals, &late, &named))
+                return false;
+            if (oem_pattern_has_late_data(compile, goals,
+                    expr->expr.elems[pattern], petta_plan_child(plan, pattern),
+                    data, petta_plan_child(plan, producer)))
+                return oem_pattern_beside_data(compile, expr, plan, depth,
+                                               goals, out);
+        }
         oem_let_fills_pattern(compile, node.pattern, node.value);
         node.exposed = compile->nodes[node.body].exposed;
         bool guarded = late &&
@@ -4796,7 +5502,8 @@ static bool oem_build_bindings(OemCompile *compile, Atom *expr,
         if (guarded ? !oem_guarded_late(compile, &node)
                     : late && !oem_late_output(compile, &node))
             return false;
-        if (!oem_node(compile, node, out))
+        if (!oem_pattern_goals(compile, goals, depth + 1u, &node.value) ||
+            !oem_node(compile, node, out))
             return false;
         if (guarded)
             compile->guarded_late_let = *out;
@@ -4816,8 +5523,23 @@ static bool oem_build_bindings(OemCompile *compile, Atom *expr,
         /* Whether a counting operation may occur after binding `index`,
          * in a later binding or the body. */
         bool may_count = !body_plan || body_plan->contains_cardinality_call;
+        uint64_t *inside = compile->occurs
+            ? calloc(compile->var_len + 1u, sizeof(*inside)) : NULL;
+        if (inside && !oem_count_vars(compile, expr->expr.elems[2], 0u, inside)) {
+            free(inside);
+            inside = NULL;
+        }
+        compile->inside = inside;
+        compile->inside_of = expr;
         for (uint32_t index = bindings->expr.len; index-- > 0u;) {
             Atom *pair = bindings->expr.elems[index];
+            /* What a binding adds is counted once, so all patterns together
+             * cost the length of the let*. */
+            compile->inside_from = index;
+            if (inside && !oem_count_vars(compile, pair, 0u, inside)) {
+                free(inside);
+                compile->inside = inside = NULL;
+            }
             const PettaPlanNode *pair_plan =
                 petta_plan_child(bindings_plan, index);
             if (!pair || pair->kind != ATOM_EXPR || pair->expr.len != 2u ||
@@ -4830,39 +5552,51 @@ static bool oem_build_bindings(OemCompile *compile, Atom *expr,
                 expr->expr.elems[2], may_count);
             may_count = may_count || pair_plan->contains_cardinality_call;
             OemNode let = {.kind = OEM_N_LET, .body = body};
-            compile->let_scope = expr;
-            compile->let_before = bindings->expr.elems;
-            compile->let_before_len = index;
-            bool lowered = oem_lower_pattern(compile, pair->expr.elems[0],
-                                             petta_plan_child(pair_plan, 0u),
-                                             depth + 1u, true, &let.pattern) &&
-                oem_let_known_value(compile, pair->expr.elems[0],
-                                    pair->expr.elems[1],
-                                    petta_plan_child(pair_plan, 1u), &let);
-            compile->let_scope = NULL;
-            bool late = false;
-            if (!lowered ||
-                !oem_guard_let_pattern(compile, pair->expr.elems[0],
-                                       petta_plan_child(pair_plan, 0u),
-                                       depth + 1u, &let) ||
-                !oem_pattern_output_independent(compile, pair->expr.elems[0],
-                    petta_plan_child(pair_plan, 0u),
-                    oem_native_output(compile, body), 0u, tail, &late) ||
+            const uint32_t goals = compile->pattern_goal_len;
+            const uint32_t output = oem_native_output(compile, body);
+            bool late = false, named = false;
+            const Atom *data = compile->petta &&
+                    oem_written_data(pair->expr.elems[1],
+                                     petta_plan_child(pair_plan, 1u))
+                ? pair->expr.elems[1] : NULL;
+            if (!oem_lower_let_pattern(compile, expr, bindings->expr.elems,
+                    index, pair->expr.elems[0], petta_plan_child(pair_plan, 0u),
+                    depth + 1u, pair->expr.elems[1],
+                    petta_plan_child(pair_plan, 1u), data, output, tail,
+                    goals, &let))
+                return false;
+            if (oem_pattern_has_late_data(compile, goals, pair->expr.elems[0],
+                                          petta_plan_child(pair_plan, 0u), data,
+                                          petta_plan_child(pair_plan, 1u)))
+                return oem_pattern_beside_data(compile, expr, plan, depth,
+                                               goals, out);
+            const OemMeeting meeting = oem_let_meeting(compile, expr,
+                bindings->expr.elems, index, pair->expr.elems[0],
+                expr->expr.elems[2], body_plan);
+            if (!oem_pattern_output_independent(compile, pair->expr.elems[0],
+                    petta_plan_child(pair_plan, 0u), output, 0u, tail, goals,
+                    &late, &named) ||
                 !oem_build_producer(compile, pair->expr.elems[1],
                                     petta_plan_child(pair_plan, 1u),
-                                    depth + 1u, counted, &let.value) ||
+                                    depth + 1u, counted, meeting,
+                                    &let.value) ||
                 (!counted &&
-                 !oem_project_let_value(compile, expr, bindings->expr.elems,
-                     index, pair->expr.elems[0], pair->expr.elems[1],
+                 !oem_project_let_value(compile, meeting, pair->expr.elems[1],
                      petta_plan_child(pair_plan, 1u), depth + 1u,
                      &let.value)))
                 return false;
+            if (compile->pattern_goal_len != goals &&
+                oem_value_shows_late(compile, pair->expr.elems[1],
+                    petta_plan_child(pair_plan, 1u), depth + 1u, let.value))
+                return oem_pattern_beside_data(compile, expr, plan, depth,
+                                               goals, out);
             oem_let_fills_pattern(compile, let.pattern, let.value);
             let.exposed = compile->nodes[body].exposed;
             bool guarded = late &&
                 compile->nodes[body].kind == OEM_N_BUILTIN_ENTRY;
             if ((guarded ? !oem_guarded_late(compile, &let)
                          : late && !oem_late_output(compile, &let)) ||
+                !oem_pattern_goals(compile, goals, depth + 1u, &let.value) ||
                 !oem_node(compile, let, &body))
                 return false;
             if (guarded)
@@ -4874,13 +5608,29 @@ static bool oem_build_bindings(OemCompile *compile, Atom *expr,
     return oem_reject(compile, "not a binding control");
 }
 
+/* A let or a let*, whose counts (OemCompile.inside) go with it. */
+static bool oem_build_bindings(OemCompile *compile, Atom *expr,
+                               const PettaPlanNode *plan, uint32_t depth,
+                               bool tail, uint32_t *out) {
+    uint64_t *const inside = compile->inside;
+    const Atom *const inside_of = compile->inside_of;
+    const uint32_t inside_from = compile->inside_from;
+    compile->inside = NULL;
+    bool ok = oem_build_let(compile, expr, plan, depth, tail, out);
+    free(compile->inside);
+    compile->inside = inside;
+    compile->inside_of = inside_of;
+    compile->inside_from = inside_from;
+    return ok;
+}
+
 static bool oem_snapshot_let(const Atom *expr);
 
 /* A tail position: the construct's output is the activation's output. */
 static bool oem_build_tail_native(OemCompile *compile, Atom *expr,
                            const PettaPlanNode *plan, uint32_t depth,
                            uint32_t *out) {
-    if (!expr || depth > OEM_MAX_DEPTH)
+    if (!expr || oem_walk_stops(depth))
         return oem_reject(compile, "expression too deep");
     if (!(expr->kind == ATOM_EXPR && expr->expr.len > 0u &&
           expr->expr.elems[0]->kind == ATOM_SYMBOL && plan))
@@ -5165,7 +5915,7 @@ static bool oem_build_case(OemCompile *compile, Atom *expr,
 /* A term as a template over the slots its variables already have. */
 static bool oem_lower_known(OemCompile *compile, Atom *atom, uint32_t depth,
                             uint32_t *out) {
-    if (depth > OEM_MAX_DEPTH)
+    if (oem_walk_stops(depth))
         return oem_reject(compile, "expression too deep");
     if (atom->kind == ATOM_VAR) {
         uint32_t slot = 0u;
@@ -5245,7 +5995,7 @@ static bool oem_build_match_leg(OemCompile *compile, Atom *space,
                                 const PettaPlanNode *template_plan,
                                 uint32_t depth, bool tail, bool match_atom,
                                 uint32_t point_slot, uint32_t *out) {
-    if (depth > OEM_MAX_DEPTH)
+    if (oem_walk_stops(depth))
         return oem_reject(compile, "expression too deep");
     OemNode node = {.kind = OEM_N_MATCH, .match_atom = match_atom};
     /* The first leg of a conjunction takes a slot for its point. */
@@ -5356,7 +6106,7 @@ static bool oem_snapshot_let(const Atom *expr) {
 /* The distinct variables of a pattern, added to `vars`. */
 static bool oem_leg_vars(Atom *atom, VarId **vars, uint32_t *len,
                          uint32_t *cap, uint32_t depth) {
-    if (depth > OEM_MAX_DEPTH)
+    if (oem_walk_stops(depth))
         return false;
     if (atom->kind == ATOM_VAR) {
         for (uint32_t index = 0u; index < *len; index++)
@@ -5486,8 +6236,8 @@ static bool oem_build_match(OemCompile *compile, Atom *expr,
         compile->let_scope = template;
         bool folds = oem_var_occurrences(pattern, var, 0u) == 1u &&
             oem_path_occurrences(compile, var) == 2u &&
-            oem_pattern_is_data(compile, template->expr.elems[1], bound_plan,
-                                0u) &&
+            oem_pattern_is_data(compile, template->expr.elems[1], NULL,
+                                template->expr.elems[1], bound_plan, 0u) &&
             !oem_live_pattern(template->expr.elems[1], bound_plan, 0u);
         compile->let_scope = NULL;
         Atom *refined = folds
@@ -5669,6 +6419,15 @@ static bool oem_emit_goals(OemCompile *compile, uint32_t index) {
                 return false;
         }
         return true;
+    case OEM_N_LIST:
+        for (uint32_t child = 0u; child < node.count; child++) {
+            if (!oem_emit_goals(compile,
+                                compile->node_children[node.first + child]))
+                return false;
+        }
+        return oem_emit(compile, (OemStep){.kind = OEM_S_BIND,
+                            .pattern = node.exposed, .value = node.value,
+                        }, NULL);
     case OEM_N_CALL:
     case OEM_N_PRIM: {
         uint32_t head = 0u;
@@ -5692,10 +6451,7 @@ static bool oem_emit_goals(OemCompile *compile, uint32_t index) {
                                 ? (node.tail ? OEM_S_TAIL : OEM_S_CALL)
                                 : OEM_S_PRIM,
                             .recovers = node.recovers,
-                            .checked_body =
-                                (node.checked_body || node.check_entry) &&
-                                        !node.protocol_skipped
-                                    ? (node.identity_typed ? 2u : 1u) : 0u,
+                            .call_protocol = oem_call_protocol(&node),
                             .op = node.op, .relation = node.relation,
                             .first_arg = first_arg, .arg_count = node.count,
                             .pattern = node.exposed, .value = head,
@@ -6063,6 +6819,7 @@ static bool oem_emit_tail(OemCompile *compile, uint32_t index) {
     case OEM_N_ALTERNATIVES:
     case OEM_N_ONCE:
     case OEM_N_CUT:
+    case OEM_N_LIST:
         return oem_emit_result_goals(compile, index, true) &&
             oem_emit(compile, (OemStep){.kind = OEM_S_RET,
                                         .value = compile->output}, NULL);
@@ -6129,9 +6886,8 @@ static bool oem_compile_relational_occurrences(OemCompile *compile) {
 }
 
 /* Whether running an occurrence may change the program.  A proof that it
- * cannot holds for the program it was made in; a compiled program relying on
- * one is not current after any equation is added
- * (cetta_open_equation_program_refresh). */
+ * cannot holds while its reads remain current. Named effect proofs
+ * collect their transitive reads when compilation finishes. */
 static bool oem_may_change_program(OemCompile *compile, Atom *expr,
                                    const PettaPlanNode *plan,
                                    CettaExprIndex before_child,
@@ -6140,11 +6896,19 @@ static bool oem_may_change_program(OemCompile *compile, Atom *expr,
         return true;
     if (!plan->contains_call)
         return false;
-    bool may = !compile->host || !compile->host->may_change_program ||
-        compile->host->may_change_program(compile->host->context,
-            compile->program->space, expr, plan, before_child);
-    if (!may && relied_unchanged)
+    bool named = compile->host && compile->host->named_program_effects;
+    bool may = named
+        ? petta_program_occurrence_may_change_program(compile->petta,
+              compile->program->space, expr, plan, before_child)
+        : !compile->host || !compile->host->may_change_program ||
+          compile->host->may_change_program(compile->host->context,
+              compile->program->space, expr, plan, before_child);
+    if (!may && relied_unchanged) {
         *relied_unchanged = true;
+        if (named && compile->program->read_heads_complete &&
+            !oem_record_read_names(compile->program, expr))
+            compile->program->read_heads_complete = false;
+    }
     return may;
 }
 
@@ -6160,7 +6924,7 @@ static bool oem_known_output(OemCompile *compile, Atom *expr,
                              const PettaPlanNode *plan, uint32_t depth,
                              bool root, bool preceded, uint8_t *kind_out,
                              uint32_t *template_out, bool *relied_unchanged) {
-    if (depth > OEM_MAX_DEPTH)
+    if (oem_walk_stops(depth))
         return oem_reject(compile, "expression too deep");
     while (plan && plan->output == PETTA_PLAN_OUTPUT_CHILD) {
         if (oem_builtin_output_open(compile, expr, plan, preceded)) {
@@ -6345,6 +7109,37 @@ static uint32_t oem_step_result_slot(const CettaOpenEquationProgram *program,
                                                   : UINT32_MAX;
 }
 
+/* The rows of the slot analysis, a byte for each slot. */
+typedef struct {
+    uint32_t slots;
+    uint8_t **of;   /* for each step, or NULL */
+    uint8_t **idle; /* those that serve again */
+    uint32_t idle_len, idle_cap;
+} OemSlotFlows;
+
+static uint8_t *oem_slot_flow_new(OemSlotFlows *flows) {
+    return flows->idle_len ? flows->idle[--flows->idle_len] : malloc(flows->slots);
+}
+
+static void oem_slot_flow_free(OemSlotFlows *flows, uint8_t *flow) {
+    if (!flow)
+        return;
+    if (oem_reserve((void **)&flows->idle, &flows->idle_cap,
+                    flows->idle_len + 1u, sizeof(*flows->idle)))
+        flows->idle[flows->idle_len++] = flow;
+    else
+        free(flow);
+}
+
+static void oem_slot_flows_free(OemSlotFlows *flows, size_t steps) {
+    for (size_t step = 0u; flows->of && step < steps; step++)
+        free(flows->of[step]);
+    while (flows->idle_len)
+        free(flows->idle[--flows->idle_len]);
+    free(flows->of);
+    free(flows->idle);
+}
+
 /* Mark the slots the body stores at their first occurrence on every path,
  * and the steps that store them. Tests and call-entry branches point
  * forwards; the ordinary and stale call-entry paths can rejoin. At each
@@ -6365,11 +7160,9 @@ static bool oem_mark_first_stores(OemCompile *compile, OemEquation *equation) {
     uint32_t first = equation->first_step;
     uint32_t end = program->step_len;
     size_t steps = end - first ? end - first : 1u;
-    if ((size_t)slots > SIZE_MAX / 5u ||
-        steps > (SIZE_MAX - (size_t)slots * 5u) / 2u ||
-        steps > (SIZE_MAX - (size_t)slots * 5u - steps * 2u) / slots)
+    if ((size_t)slots > SIZE_MAX / 16u || steps > SIZE_MAX / 16u - slots)
         return oem_reject(compile, "slot analysis too wide");
-    size_t bytes = (size_t)slots * 5u + steps * 2u + steps * slots;
+    size_t bytes = (size_t)slots * 5u + steps;
     uint8_t inline_analysis[512];
     uint8_t *analysis = bytes <= sizeof(inline_analysis)
         ? inline_analysis : malloc(bytes);
@@ -6384,10 +7177,13 @@ static bool oem_mark_first_stores(OemCompile *compile, OemEquation *equation) {
     uint8_t *mentioned = stored + slots;
     uint8_t *entry_flow = mentioned + slots;
     uint8_t *candidate = entry_flow + slots;
-    uint8_t *reached = candidate + steps;
-    uint8_t *slot_flow = reached + steps;
     uint32_t output = UINT32_MAX;
-    bool ok = true;
+    /* What is known before each step that something goes on to and that has not
+     * been looked at.  A step hands its own on to the one behind it, so there
+     * are as many as there are branches open at a time. */
+    OemSlotFlows flows = {.slots = slots, .of = calloc(steps, sizeof(*flows.of))};
+    uint8_t *flow = flows.of ? oem_slot_flow_new(&flows) : NULL;
+    bool ok = flow != NULL || oem_reject(compile, "out of memory");
     if (ok) {
         /* What the activation assigns: head variables and the output slot;
          * what it reads: the destination and the output template. */
@@ -6411,16 +7207,19 @@ static bool oem_mark_first_stores(OemCompile *compile, OemEquation *equation) {
             celled[slot] |= assigned[slot] && slot != output;
     }
     if (ok) {
-        reached[0] = 1u;
+        flows.of[0] = flow;
         for (uint32_t slot = 0u; slot < slots; slot++)
-            slot_flow[slot] = celled[slot]
+            flow[slot] = celled[slot]
                 ? OEM_SLOT_MUST_SEEN | OEM_SLOT_MAY_SEEN
                 : slot == output ? OEM_SLOT_OUTPUT : 0u;
     }
+    flow = NULL;
     for (uint32_t pc = first; ok && pc < end; pc++) {
-        if (!reached[pc - first])
+        oem_slot_flow_free(&flows, flow);
+        flow = flows.of[pc - first];
+        if (!flow)
             continue;
-        uint8_t *flow = &slot_flow[(size_t)(pc - first) * slots];
+        flows.of[pc - first] = NULL;
         const OemStep *step = &program->steps[pc];
         uint32_t result = oem_step_result_slot(program, step);
         if (step->kind == OEM_S_BUILTIN_ENTRY && step->first_arg) {
@@ -6525,10 +7324,17 @@ static bool oem_mark_first_stores(OemCompile *compile, OemEquation *equation) {
                     mentioned[slot] |= edge_flow[slot] &
                         (OEM_SLOT_MUST_SEEN | OEM_SLOT_MAY_SEEN);
             }
-            uint8_t *to_flow = &slot_flow[(size_t)(target - first) * slots];
-            if (!reached[target - first]) {
+            uint8_t *to_flow = flows.of[target - first];
+            if (!to_flow && edge_flow == flow && edge + 1u == (branch ? 2u : 1u)) {
+                flows.of[target - first] = flow;
+                flow = NULL;
+            } else if (!to_flow) {
+                to_flow = flows.of[target - first] = oem_slot_flow_new(&flows);
+                if (!to_flow) {
+                    ok = oem_reject(compile, "out of memory");
+                    break;
+                }
                 memcpy(to_flow, edge_flow, slots);
-                reached[target - first] = 1u;
             } else {
                 for (uint32_t slot = 0u; slot < slots; slot++)
                     to_flow[slot] =
@@ -6539,6 +7345,8 @@ static bool oem_mark_first_stores(OemCompile *compile, OemEquation *equation) {
             }
         }
     }
+    oem_slot_flow_free(&flows, flow);
+    oem_slot_flows_free(&flows, steps);
     uint32_t base = program->slot_store_len;
     ok = ok && oem_reserve((void **)&program->slot_stores,
                            &program->slot_store_cap, base + slots, 1u);
@@ -6652,8 +7460,9 @@ static bool oem_build_typed_protocol(OemCompile *compile,
                 NULL, 0u, false, &raw.exposed) &&
                 oem_node(compile, raw, &argument);
         } else {
-            ok = oem_build_value(compile, call->expr.elems[index + 1u],
-                petta_plan_child(local->plan, index + 1u), 0u, &argument);
+            ok = oem_build_met_value(compile, call->expr.elems[index + 1u],
+                petta_plan_child(local->plan, index + 1u), 0u,
+                OEM_MET_BY_NOTHING, &argument);
         }
         if (!ok)
             break;
@@ -6812,12 +7621,17 @@ static __attribute__((cold, noinline)) bool oem_record_rhs_read_names(
         const PettaPlanNode *rhs_plan,
         Atom *const *generic_host_exprs, uint32_t generic_host_len);
 
-static bool oem_compile_equation(CettaOpenEquationProgram *program,
+/* One version of an equation: for a known result (OemEquation.known), or for
+ * any where RELIES_ON_OPEN stays clear and else for an open one.  OWNER is
+ * the named relation it belongs to, as OemCompile counts it. */
+static bool oem_compile_equation_version(CettaOpenEquationProgram *program,
                                  PettaProgram *petta,
                                  const CettaOpenEquationHost *host,
                                  bool named, bool body_is_data, Atom *lhs,
                                  Atom *rhs, const PettaPlanNode *rhs_plan,
-                                 const OemLocalSource *typed,
+                                 const OemLocalSource *typed, uint32_t owner,
+                                 bool result_known, bool *relies_on_open,
+                                 OemEquation *equation_out,
                                  const char **reason) {
     if (program->read_heads_complete &&
         (!oem_record_read_names(program, lhs) ||
@@ -6836,17 +7650,26 @@ static bool oem_compile_equation(CettaOpenEquationProgram *program,
     }
     OemCompile compile = {.program = program, .host = host, .petta = petta,
                           .named = named,
-                          .lhs = lhs, .rhs = rhs};
+                          .lhs = lhs, .rhs = rhs,
+                          .owner = owner, .result_known = result_known};
     OemEquation equation = {
         .first_op = program->op_len,
         .first_step = program->step_len,
     };
     uint32_t arity = lhs->expr.len - 1u;
     compile.register_count = arity;
+    compile.register_most = arity + OEM_HEAD_REGISTERS;
     bool ok = oem_register_vars(&compile, lhs, 0u) &&
         oem_register_vars(&compile, rhs, 0u) &&
         (!typed || oem_register_vars(&compile, typed->contract.signature, 0u));
     if (ok) {
+        compile.occurs = calloc(compile.var_len + 1u, sizeof(*compile.occurs));
+        if (compile.occurs &&
+            !(oem_count_vars(&compile, lhs, 0u, compile.occurs) &&
+              oem_count_vars(&compile, rhs, 0u, compile.occurs))) {
+            free(compile.occurs);
+            compile.occurs = NULL;
+        }
         compile.slot_count = compile.var_len;
         compile.bound = calloc(compile.var_len ? compile.var_len : 1u,
                                sizeof(*compile.bound));
@@ -6948,9 +7771,8 @@ static bool oem_compile_equation(CettaOpenEquationProgram *program,
     if (ok)
         oem_note_entry_guard(&compile, &equation);
     ok = ok && oem_mark_first_stores(&compile, &equation);
-    uint32_t index = 0u;
-    ok = ok && (OEM_PUSH(program, equation, equation, &index) ||
-                oem_reject(&compile, "out of memory"));
+    *equation_out = equation;
+    *relies_on_open = compile.relies_on_open;
     if (!ok && reason && !*reason)
         *reason = compile.reason ? compile.reason : "equation compile";
     if (program->read_heads_complete) {
@@ -6967,13 +7789,54 @@ static bool oem_compile_equation(CettaOpenEquationProgram *program,
     }
     free(compile.generic_host_exprs);
     free(compile.vars);
+    cetta_var_index_free(&compile.var_index);
+    free(compile.occurs);
     free(compile.bound);
     free(compile.pending);
     free(compile.nodes);
     free(compile.node_children);
     free(compile.resumes);
     free(compile.late_binds);
+    free(compile.pattern_goals);
     return ok;
+}
+
+/* One equation of a relation, with a version for calls whose result is known
+ * where it relies on an open one. */
+static bool oem_compile_equation(CettaOpenEquationProgram *program,
+                                 PettaProgram *petta,
+                                 const CettaOpenEquationHost *host,
+                                 uint32_t relation_index, bool named,
+                                 bool body_is_data, Atom *lhs, Atom *rhs,
+                                 const PettaPlanNode *rhs_plan,
+                                 const OemLocalSource *typed,
+                                 const char **reason) {
+    const OemRelation *relation = &program->relations[relation_index];
+    const uint32_t owner = relation->local ? relation->owner
+                                           : relation_index + 1u;
+    OemEquation equation = {0};
+    bool relies_on_open = false;
+    if (!oem_compile_equation_version(program, petta, host, named,
+            body_is_data, lhs, rhs, rhs_plan, typed, owner,
+            relation->result_known, &relies_on_open, &equation, reason))
+        return false;
+    uint32_t index = 0u;
+    if (relies_on_open) {
+        OemEquation known = {0};
+        if (!oem_compile_equation_version(program, petta, host, named,
+                body_is_data, lhs, rhs, rhs_plan, typed, owner, true,
+                &relies_on_open, &known, reason))
+            return false;
+        if (!OEM_PUSH(program, known_equation, known, &index)) {
+            *reason = "out of memory";
+            return false;
+        }
+        equation.known = index + 1u;
+    }
+    if (OEM_PUSH(program, equation, equation, &index))
+        return true;
+    *reason = "out of memory";
+    return false;
 }
 
 static void oem_note_first_tests(CettaOpenEquationProgram *program,
@@ -7001,7 +7864,7 @@ static bool oem_compile_local_relation(CettaOpenEquationProgram *program,
     for (uint32_t index = 0u; ok && index < count; index++) {
         OemLocalSource local = program->sources[source + index];
         ok = oem_compile_equation(
-            program, petta, host,
+            program, petta, host, relation_index,
             false, false, local.lhs, local.rhs, local.plan,
             local.typed ? &local : NULL, &reason);
     }
@@ -7389,7 +8252,7 @@ static void oem_index_place_children(
     }
 }
 
-/* A large relation uses ordered postings at one selective path. The path
+/* A large relation uses ordered postings at selective paths. Each path
  * has the same justification as the small mask: it rejects only a rigid
  * test, and each clause without that test stays in the free stream. */
 typedef struct {
@@ -7479,14 +8342,14 @@ static bool oem_record_index_literals(const CettaOpenEquationProgram *program,
     return true;
 }
 
-/* Choose the path that rejects the most clauses even for its largest
- * bucket. Keep the first literal from each clause at that path. */
-static OemIndexPostings oem_select_index_path(OemIndexedLiteral *rows,
-                                               uint32_t count) {
-    OemIndexPostings best = {0};
-    uint32_t best_score = 0u;
+/* Rank paths by how many clauses even the largest key rejects.
+ * If one path can leave several candidates, a second independent
+ * observation can reject more without growing the call frame. */
+static uint32_t oem_select_index_paths(OemIndexedLiteral *rows, uint32_t count,
+        uint32_t equations, OemIndexPostings selected[2]) {
+    uint32_t best = 0u, second = 0u;
     if (count < 2u)
-        return best;
+        return 0u;
     qsort(rows, count, sizeof(*rows), oem_indexed_literals_by_place);
     for (uint32_t first = 0u; first < count;) {
         uint32_t end = first + 1u;
@@ -7508,29 +8371,28 @@ static OemIndexPostings oem_select_index_path(OemIndexedLiteral *rows,
             key = next;
         }
         uint32_t score = distinct - first - largest;
-        if (score > best_score) {
-            best = (OemIndexPostings){first, distinct - first};
-            best_score = score;
+        OemIndexPostings range = {first, distinct - first};
+        if (score > best) {
+            selected[1] = selected[0];
+            second = best;
+            selected[0] = range;
+            best = score;
+        } else if (score > second) {
+            selected[1] = range;
+            second = score;
         }
         first = end;
     }
-    return best;
+    if (!best)
+        return 0u;
+    return second && equations - best > 1u ? 2u : 1u;
 }
 
-static bool oem_build_wide_index(CettaOpenEquationProgram *program,
-                                 OemRelation *relation) {
-    OemIndexedLiteral *rows = NULL;
-    uint32_t used = 0u, capacity = 0u;
-    bool ok = oem_record_index_literals(program, relation, &rows, &used, &capacity);
-    OemIndexPostings selected = ok ? oem_select_index_path(rows, used)
-                                   : (OemIndexPostings){0};
-    if (!selected.count) {
-        free(rows);
-        return ok;
-    }
-    rows += selected.first;
+static bool oem_build_wide_path(CettaOpenEquationProgram *program,
+                                OemRelation *relation, OemIndexedLiteral *rows,
+                                uint32_t count) {
     unsigned char *tested = calloc(relation->equation_count, sizeof(*tested));
-    ok = tested != NULL;
+    bool ok = tested != NULL;
     OemIndexPath path = {
         .arg = rows->place.arg, .first_step = program->index_step_len,
         .step_count = rows->place.step_count, .first_key = program->index_key_len,
@@ -7538,7 +8400,7 @@ static bool oem_build_wide_index(CettaOpenEquationProgram *program,
     uint32_t added;
     for (uint32_t i = 0u; ok && i < 2u * path.step_count; i++)
         ok = OEM_PUSH(program, index_step, rows->place.steps[i], &added);
-    for (uint32_t key = 0u; ok && key < selected.count;) {
+    for (uint32_t key = 0u; ok && key < count;) {
         uint32_t next = key;
         OemIndexKey entry = {.literal = rows[key].literal,
             .postings = {.first = program->index_posting_len}};
@@ -7546,7 +8408,7 @@ static bool oem_build_wide_index(CettaOpenEquationProgram *program,
             uint32_t ordinal = rows[next++].equation;
             tested[ordinal] = 1u;
             ok = OEM_PUSH(program, index_posting, ordinal, &added);
-        } while (ok && next < selected.count && oem_key_eq(entry.literal, rows[next].literal));
+        } while (ok && next < count && oem_key_eq(entry.literal, rows[next].literal));
         entry.postings.count = next - key;
         ok = ok && OEM_PUSH(program, index_key, entry, &added);
         key = next;
@@ -7559,10 +8421,81 @@ static bool oem_build_wide_index(CettaOpenEquationProgram *program,
     path.unkeyed.count = program->index_posting_len - path.unkeyed.first;
     ok = ok && oem_build_index_table(program, &path) &&
         OEM_PUSH(program, index_path, path, &added);
-    if (ok)
-        relation->wide_indexed = true;
     free(tested);
-    free(rows - selected.first);
+    return ok;
+}
+
+static inline OemIndexPostings oem_wide_group(
+        const CettaOpenEquationProgram *program, const OemIndexPath *path, uint32_t key) {
+    return key ? program->index_keys[path->first_key + key - 1u].postings : path->unkeyed;
+}
+
+static int oem_compare_index_pair(const void *a, const void *b) {
+    return oem_compare_index_number(*(const uint64_t *)a, *(const uint64_t *)b);
+}
+
+/* Within every first key, including its untested group, order the
+ * occurrences by second key and then source ordinal. Zero stands for
+ * no test. Each one-path posting remains available for an open input. */
+static bool oem_build_index_pairs(CettaOpenEquationProgram *program,
+                                  OemRelation *relation) {
+    const OemIndexPath *a = &program->index_paths[relation->first_index_path];
+    const OemIndexPath *b = a + 1u;
+    uint32_t n = relation->equation_count;
+    uint32_t first = program->index_posting_len;
+    if ((UINT32_MAX - first) / 2u < n ||
+        !oem_reserve((void **)&program->index_postings, &program->index_posting_cap,
+                     first + 2u * n, sizeof(*program->index_postings)))
+        return false;
+    uint64_t *pairs = malloc(sizeof(*pairs) * n);
+    if (!pairs)
+        return false;
+    uint32_t *keys = program->index_postings + first;
+    for (uint32_t k = 0u; k <= b->key_count; ++k) {
+        OemIndexPostings rows = oem_wide_group(program, b, k);
+        for (uint32_t i = 0u; i < rows.count; ++i)
+            keys[program->index_postings[rows.first + i]] = k;
+    }
+    uint32_t start = program->index_keys[a->first_key].postings.first;
+    for (uint32_t k = 0u; k <= a->key_count; ++k) {
+        OemIndexPostings rows = oem_wide_group(program, a, k);
+        uint64_t *group = pairs + (rows.first - start);
+        for (uint32_t i = 0u; i < rows.count; ++i) {
+            uint32_t e = program->index_postings[rows.first + i];
+            group[i] = ((uint64_t)keys[e] << 32) | e;
+        }
+        if (rows.count > 1u)
+            qsort(group, rows.count, sizeof(*group), oem_compare_index_pair);
+    }
+    for (uint32_t i = 0u; i < n; ++i) {
+        keys[i] = (uint32_t)(pairs[i] >> 32);
+        keys[n + i] = (uint32_t)pairs[i];
+    }
+    free(pairs);
+    relation->first_pair = first;
+    program->index_posting_len += 2u * n;
+    return true;
+}
+
+static bool oem_build_wide_index(CettaOpenEquationProgram *program,
+                                 OemRelation *relation) {
+    OemIndexedLiteral *rows = NULL;
+    uint32_t used = 0u, capacity = 0u;
+    bool ok = oem_record_index_literals(program, relation, &rows, &used, &capacity);
+    OemIndexPostings selected[2] = {0};
+    uint32_t paths = ok ? oem_select_index_paths(rows, used,
+        relation->equation_count, selected) : 0u;
+    for (uint32_t i = 0u; ok && i < paths; i++)
+        ok = oem_build_wide_path(program, relation, rows + selected[i].first,
+                                  selected[i].count);
+    free(rows);
+    relation->first_pair = 0u;
+    if (ok && paths == 2u)
+        ok = oem_build_index_pairs(program, relation);
+    if (ok) {
+        relation->index_path_count = paths;
+        relation->wide_indexed = paths != 0u;
+    }
     return ok;
 }
 
@@ -8263,7 +9196,7 @@ oem_scalar_expression(OemScalarCompile *compile, Atom *source, Atom *parameter,
                       OemScalarBinding *bindings, uint32_t depth,
                       OemScalarLinear *out) {
     *out = (OemScalarLinear){0};
-    if (!source || depth > OEM_MAX_DEPTH)
+    if (!source || oem_walk_stops(depth))
         return false;
     if (source->kind == ATOM_GROUNDED && source->ground.gkind == GV_INT &&
         source->ground.ival >= 0) {
@@ -8490,6 +9423,43 @@ oem_scalar_compile(CettaOpenEquationProgram *program, PettaProgram *petta,
 #include "open_equation_measure.inc"
 #include "open_equation_finite_scan.inc"
 
+uint32_t cetta_open_equation_program_shareable_size(
+    const CettaOpenEquationProgram *program) {
+    return program && program->entry_kind == CETTA_OPEN_ENTRY_BODY_VALUE &&
+        !program->lexical_source && !program->shared_bodies &&
+        program->relation_len > 1u && cetta_open_equation_program_admitted(program)
+        ? program->relation_len : 0u;
+}
+
+/* A call by name can use the same body as a call from another root.
+ * The caller still performs its own argument and result protocol. Only
+ * ordinary bodies are shared. Captures and trusted entries stay local. */
+static bool oem_link_body(CettaOpenEquationProgram *program, uint32_t index,
+                          CettaOpenEquationProgram *source) {
+    OemRelation *r = &program->relations[index];
+    if (!source || !index || r->local || r->trusted_version ||
+        r->has_trusted || r->body_is_data ||
+        program->entry_kind != CETTA_OPEN_ENTRY_BODY_VALUE ||
+        program->lexical_source || program->space != source->space ||
+        program->token.instance_id != source->token.instance_id ||
+        !cetta_open_equation_program_shareable_size(source))
+        return false;
+    for (uint32_t slot = 0u; slot < source->relation_len; ++slot) {
+        const OemRelation *body = &source->relations[slot];
+        if (body->head != r->head || body->arity != r->arity ||
+            body->body_is_data || body->local || body->trusted_version ||
+            body->has_trusted || body->failed || body->equation_count == 0u)
+            continue;
+        if (!program->shared_bodies) {
+            cetta_open_equation_program_retain(source);
+            program->shared_bodies = source;
+        }
+        r->shared_body = slot + 1u;
+        return true;
+    }
+    return false;
+}
+
 static bool oem_compile_relation(CettaOpenEquationProgram *program,
                                  PettaProgram *petta, uint32_t relation_index,
                                  const CettaOpenEquationHost *host,
@@ -8504,6 +9474,8 @@ static bool oem_compile_relation(CettaOpenEquationProgram *program,
         *reason = "relation owned by the host";
         return false;
     }
+    if (host && oem_link_body(program, relation_index, host->shared_bodies))
+        return true;
     oem_attach_trusted_version(program, petta, relation_index);
     PettaEquationCandidate *candidates = NULL;
     size_t candidate_count = 0u;
@@ -8613,7 +9585,7 @@ static bool oem_compile_relation(CettaOpenEquationProgram *program,
             ok = false;
             break;
         }
-        ok = oem_compile_equation(program, petta, host, true,
+        ok = oem_compile_equation(program, petta, host, relation_index, true,
                                   body_is_data && !petta_semantics_held_body_runs(
                                       equation->expr.elems[2]),
                                   lhs, equation->expr.elems[2], rhs_plan,
@@ -8801,7 +9773,7 @@ static bool oem_compile_ready_entry(CettaOpenEquationProgram *program,
     const PettaPlanNode *plan = call
         ? petta_program_plan_current_in(petta, &program->atoms, call) : NULL;
     uint32_t first = program->equation_len;
-    bool ok = plan && oem_compile_equation(program, petta, host,
+    bool ok = plan && oem_compile_equation(program, petta, host, 0u,
         false, false, call, call, plan, NULL, reason);
     if (!ok)
         return false;
@@ -8856,6 +9828,52 @@ static bool oem_compile_body_entry(CettaOpenEquationProgram *program,
     if (!ok)
         *reason = compile.reason ? compile.reason : "lexical body plan";
     return ok;
+}
+
+/* The effect scan follows named calls, including ones whose bodies were
+ * prepared elsewhere. Close the set of syntax names under the candidate
+ * equations for each name. Missing definitions stay in the set. This is
+ * the conservative name cover of Reachable.Calls.of_closed. The existing
+ * whole-program guard remains in force on any incomplete observation. */
+static void oem_close_named_effects(CettaOpenEquationProgram *program,
+                                    PettaProgram *petta) {
+    if (!program->assumes_unchanged_callees ||
+        !program->read_heads_complete || program->space->overlay_base ||
+        program->space->renamed_view || program->space->module_own_view ||
+        program->space->match_backend.kind != SPACE_ENGINE_NATIVE ||
+        space_has_dependencies(program->space))
+        return;
+    CettaU64Index seen;
+    cetta_u64_index_init(&seen);
+    bool ok = true;
+    uint32_t distinct = 0u;
+    for (uint32_t i = 0u; ok && i < program->read_head_len; ++i) {
+        SymbolId head = program->read_heads[i];
+        if (head == SYMBOL_ID_NONE) {
+            ok = false;
+            break;
+        }
+        CettaGsltU32IndexInsertResultV1 status =
+            cetta_u64_index_insert(&seen, head, 0u);
+        if (status == CETTA_GSLT_U32_INDEX_DUPLICATE_V1)
+            continue;
+        program->read_heads[distinct++] = head;
+        PettaEquationCandidate *equations = NULL;
+        size_t count = 0u;
+        ok = status == CETTA_GSLT_U32_INDEX_INSERTED_V1 &&
+            petta_program_candidate_snapshot(petta, program->space, head,
+                                             &equations, &count);
+        for (size_t j = 0u; ok && j < count; ++j)
+            ok = oem_record_read_names(program, equations[j].equation);
+        free(equations);
+    }
+    cetta_u64_index_free(&seen);
+    if (ok) {
+        program->read_head_len = distinct;
+        program->assumes_unchanged_callees = false;
+    } else {
+        program->read_heads_complete = false;
+    }
 }
 
 static CettaOpenEquationProgram *oem_compile_certificate(
@@ -8923,6 +9941,11 @@ static CettaOpenEquationProgram *oem_compile_certificate(
             reason = "lexical entry or cut barrier";
     }
     oem_host_reads_finish(&recorder);
+    free(program->observable.items);
+    program->observable = (PettaObservableRelations){0};
+    if (host && host->named_program_effects &&
+        (ok || (reason && strcmp(reason, "out of memory") != 0)))
+        oem_close_named_effects(program, petta);
     if (!ok) {
         const char *rejection = reason ? reason : "compile";
         if (reason_out)
@@ -8937,11 +9960,17 @@ static CettaOpenEquationProgram *oem_compile_certificate(
             return NULL;
         }
         oem_read_heads_finish(program);
+        oem_discard_code(program);
+        oem_shrink((void **)&program->host_reads, &program->host_read_cap,
+                   program->host_read_len, sizeof(*program->host_reads));
+        oem_shrink((void **)&program->read_heads, &program->read_head_cap,
+                   program->read_head_len, sizeof(*program->read_heads));
         return program;
     }
     oem_drop_versions_entering_failed(program);
     program->entry_relays = oem_relation_relays(program, entry);
-    program->depth_pruning_safe = true;
+    program->depth_pruning_safe = !program->shared_bodies ||
+        program->shared_bodies->depth_pruning_safe;
     for (uint32_t index = 0u; index < program->relation_len; index++) {
         if (program->relations[index].failed) {
             program->depth_pruning_safe = false;
@@ -9199,7 +10228,7 @@ typedef struct {
         /* For a call of an indexed relation, the equations its index
          * leaves, found as the call enters its first. */
         uint64_t candidates;
-        OemIndexPostings wide_candidates;
+        OemWideSelection wide_candidates;
         /* A match frame that holds its conjunction's point (point_held):
          * the space whose journal it holds. */
         Space *point_space;
@@ -9389,6 +10418,8 @@ typedef struct {
     CettaReadPath asked;
 } OemFrameReads;
 
+enum { OEM_DECLINED_RELATIONS = 8u };
+
 struct CettaOpenEquationCursor {
     /* Persistent pooled prefix: kept intact across pool park/reuse so
      * resetting every transient field from `program` onward is one memset
@@ -9432,6 +10463,10 @@ struct CettaOpenEquationCursor {
     uint32_t answer_fresh_cap;
     uint32_t *fresh_touched;
     uint32_t fresh_touched_cap;
+    /* The names of the answer's new variables: one for each cell below the
+     * length, by the cell's number. */
+    VarId answer_name;
+    uint32_t answer_name_len;
     OemResolveItem *resolve_stack;
     uint32_t resolve_cap;
     Atom **resolve_results;
@@ -9630,6 +10665,14 @@ struct CettaOpenEquationCursor {
     /* Cell bindings made so far; an attempt that failed after one of its own
      * bindings is classified apart from one that failed before any. */
     uint64_t binds;
+    /* Calls of a relation that the host has declined in advance, and for how
+     * many the next question asks: twice as many each time, so a cursor that
+     * ends early leaves the host no fewer than it has used. */
+    struct {
+        const OemRelation *relation;
+        uint32_t calls;
+        uint32_t next;
+    } declined[OEM_DECLINED_RELATIONS];
     /* The region's size at which the next collection runs. */
     size_t collect_after;
     /* The variables of the atom being copied for a match, or of a host's
@@ -10698,7 +11741,7 @@ static bool oem_ensure_template_cells(
         CettaOpenEquationCursor *cursor,
         const CettaOpenEquationProgram *program, Atom **locals,
         uint32_t template_index, uint32_t depth) {
-    if (depth > OEM_MAX_DEPTH)
+    if (oem_walk_stops(depth))
         return false;
     const OemTemplate *item = &program->templates[template_index];
     if (item->kind == OEM_T_SLOT) {
@@ -10732,7 +11775,7 @@ static __attribute__((noinline)) OemUnify oem_unify_list_template(
     const OemTemplate *item = &program->templates[template_index];
     term = oem_deref(cursor, term);
     uint32_t cell = 0u;
-    if (oem_is_cell(cursor, term, &cell) || depth > OEM_MAX_DEPTH) {
+    if (oem_is_cell(cursor, term, &cell) || oem_walk_stops(depth)) {
         if (!oem_ensure_template_cells(cursor, program, locals,
                                        template_index, depth))
             return OEM_UNIFY_ERROR;
@@ -10786,7 +11829,7 @@ static OemUnify oem_unify_template(CettaOpenEquationCursor *cursor,
                                        template_index, term, depth);
     term = oem_deref(cursor, term);
     uint32_t cell = 0u;
-    if (oem_is_cell(cursor, term, &cell) || depth > OEM_MAX_DEPTH ||
+    if (oem_is_cell(cursor, term, &cell) || oem_walk_stops(depth) ||
         oem_is_list_cell(term)) {
         if (!oem_ensure_template_cells(cursor, program, locals,
                                        template_index, depth))
@@ -11236,9 +12279,9 @@ static bool oem_fit(__int128 value, int64_t *out) {
     return true;
 }
 
-/* Integer arithmetic exactly as PeTTa's builtins, or false (unbound or
- * non-integer operands, a result outside int64, a zero divisor): the region
- * hands the call back. */
+/* Integer arithmetic exactly as the running language's builtins, or false
+ * (unbound or non-integer operands, a result outside int64, a zero divisor):
+ * the region hands the call back. */
 static bool oem_prim(SymbolId op, int64_t a, int64_t b, int64_t *out) {
     if (op == g_builtin_syms.op_plus)
         return oem_fit((__int128)a + b, out);
@@ -11262,7 +12305,7 @@ static bool oem_prim(SymbolId op, int64_t a, int64_t b, int64_t *out) {
             return true;
         }
         int64_t rem = a % b;
-        if (rem != 0 && ((rem < 0) != (b < 0)))
+        if (rem != 0 && ((rem < 0) != (b < 0)) && grounded_remainder_floors())
             rem += b;
         *out = rem;
         return true;
@@ -11396,8 +12439,18 @@ static Atom *oem_answer_cell(CettaOpenEquationCursor *cursor, uint32_t index,
                      cursor->fresh_touched_len + 1u,
                      sizeof(*cursor->fresh_touched)))
         return NULL;
+    /* An answer's variables are named in the order in which they were made,
+     * wherever they stand in it: the standard order of variables shows it.
+     * One block of names holds a place for every cell. */
+    if (!collect && !cursor->answer_name_len) {
+        if (!fresh_var_ids_try(cursor->cell_len, &cursor->answer_name))
+            return NULL;
+        cursor->answer_name_len = cursor->cell_len;
+    }
     fresh = atom_var_with_spelling(arena, cursor->program->spelling,
-                                   fresh_var_id());
+        !collect && index < cursor->answer_name_len
+            ? var_id_from_base(var_base_id(cursor->answer_name) + index)
+            : fresh_var_id());
     if (!fresh)
         return NULL;
     cursor->answer_fresh[index] = fresh;
@@ -11409,6 +12462,7 @@ static Atom *oem_answer_cell(CettaOpenEquationCursor *cursor, uint32_t index,
  * export, and no export reuses another's, which lives in the host's store
  * and may be gone by then. */
 static void oem_forget_answer_vars(CettaOpenEquationCursor *cursor) {
+    cursor->answer_name_len = 0u;
     while (cursor->fresh_touched_len > 0u)
         cursor->answer_fresh[
             cursor->fresh_touched[--cursor->fresh_touched_len]] = NULL;
@@ -12897,7 +13951,7 @@ static bool oem_joint_slots(const CettaOpenEquationProgram *program,
                             uint32_t *count, uint32_t *cap,
                             const uint32_t *inline_slots, uint32_t depth) {
     const OemTemplate *item = &program->templates[template_index];
-    if (depth > OEM_MAX_DEPTH)
+    if (oem_walk_stops(depth))
         return false;
     if (item->kind == OEM_T_LITERAL)
         return true;
@@ -13218,6 +14272,20 @@ static bool oem_lazy_atom_may_unify(const CettaOpenEquationCursor *cursor,
                                    const OemLazyAtoms *lazy, Atom *pattern,
                                    OemKeptScreen *screen);
 
+/* Whether the scan gave an occurrence.  Only the end of the scan says that the
+ * match has no more atoms: a scan that stopped before it names the cause, and the
+ * cursor hands off for that. */
+static inline __attribute__((always_inline)) bool oem_lazy_atoms_read(
+        CettaOpenEquationCursor *cursor, SpaceMatchScanStep step) {
+    if (step == SPACE_MATCH_SCAN_OCCURRENCE)
+        return true;
+    if (step != SPACE_MATCH_SCAN_END)
+        cursor->handoff = step == SPACE_MATCH_SCAN_INVALIDATED
+            ? CETTA_OPEN_EQUATION_HANDOFF_INVALIDATED
+            : CETTA_OPEN_EQUATION_HANDOFF_CAPACITY;
+    return false;
+}
+
 /* Read the next atom a lazy match offers into LAZY that may unify with
  * PATTERN: its id, or for a fact kept as a skeleton and holes its index
  * among the kept facts; false when it has none.  An atom the pattern cannot
@@ -13238,8 +14306,8 @@ static __attribute__((noinline)) bool oem_lazy_atoms_fetch_filtered(
             (!pattern || oem_lazy_atom_may_unify(cursor, lazy, pattern,
                                                 &lazy->screen)))
             return true;
-        if (space_match_scan_next_kept(&lazy->scan, &lazy->next) !=
-            SPACE_MATCH_SCAN_OCCURRENCE)
+        if (!oem_lazy_atoms_read(cursor, space_match_scan_next_kept(
+                &lazy->scan, &lazy->next)))
             return false;
         cursor->stats.match_candidates++;
     }
@@ -13250,10 +14318,10 @@ static inline __attribute__((always_inline)) bool oem_lazy_atoms_fetch(
     /* The decoded reader tries every offered occurrence, including a
      * whole record for a kept fact. oem_try_candidate charges the try. */
     if (__builtin_expect(cursor->stored_reference, 0))
-        return space_match_scan_next_occurrence(&lazy->scan, &lazy->next) ==
-               SPACE_MATCH_SCAN_OCCURRENCE;
-    if (space_match_scan_next_kept(&lazy->scan, &lazy->next) !=
-        SPACE_MATCH_SCAN_OCCURRENCE)
+        return oem_lazy_atoms_read(cursor, space_match_scan_next_occurrence(
+            &lazy->scan, &lazy->next));
+    if (!oem_lazy_atoms_read(cursor, space_match_scan_next_kept(
+            &lazy->scan, &lazy->next)))
         return false;
     cursor->stats.match_candidates++;
     /* A full scan can still offer an unrelated equation after its last
@@ -13305,7 +14373,8 @@ static bool oem_match_lazy(CettaOpenEquationCursor *cursor,
     if (!space_match_scan_universe(&lazy->scan) ||
         !oem_lazy_atoms_fetch(cursor, lazy, pattern)) {
         oem_lazy_atoms_release(lazy);
-        *run = OEM_RUN_FAILED;
+        if (cursor->handoff == CETTA_OPEN_EQUATION_HANDOFF_NONE)
+            *run = OEM_RUN_FAILED;
         return true;
     }
     OemCont *resume = arena_alloc(&cursor->region, sizeof(*resume));
@@ -14519,7 +15588,7 @@ static bool oem_fill_cells(CettaOpenEquationCursor *cursor,
                            Atom **locals, uint32_t template_index,
                            uint32_t depth) {
     const OemTemplate *item = &program->templates[template_index];
-    if (depth > OEM_MAX_DEPTH)
+    if (oem_walk_stops(depth))
         return false;
     if (item->kind == OEM_T_SLOT) {
         if (locals[item->slot])
@@ -14582,6 +15651,16 @@ static const OemStep *oem_entry_tail(
         ? &program->steps[step->target - 1u] : NULL;
 }
 
+/* Reuse the values already produced. An untyped dispatch still has to
+ * resolve its arity and alternatives after those operands have run. */
+static CettaOpenEquationHostMode oem_ready_call_mode(
+    const OemStep *step, const OemRelation *relation) {
+    if (step->call_protocol == OEM_BODY_DISPATCH) return CETTA_OPEN_EQUATION_HOST_APPLY;
+    if (step->call_protocol == OEM_BODY_UNCHECKED) return CETTA_OPEN_EQUATION_HOST_SOLVE;
+    return relation->body_is_data ? CETTA_OPEN_EQUATION_HOST_READY_DATA
+                                  : CETTA_OPEN_EQUATION_HOST_READY_CALL;
+}
+
 /* Transfer a live call whose current authority no longer admits its body.
  * An ordinary call has run its source protocol; a functional occurrence in
  * a head has not, and retains the occurrence's full dispatch. */
@@ -14599,10 +15678,7 @@ static __attribute__((cold, noinline)) OemRun oem_live_call_host(
         goal->expr.elems[index + 1u] = args[index];
     goal = goal->expr.elems[0]
         ? atom_expr_builder_finish(&cursor->region, goal) : NULL;
-    CettaOpenEquationHostMode mode = !step->checked_body
-        ? CETTA_OPEN_EQUATION_HOST_SOLVE
-        : callee->body_is_data ? CETTA_OPEN_EQUATION_HOST_READY_DATA
-                              : CETTA_OPEN_EQUATION_HOST_READY_CALL;
+    CettaOpenEquationHostMode mode = oem_ready_call_mode(step, callee);
     if (step->kind == OEM_S_TAIL)
         return oem_host_tail_goal(cursor, cont, goal, NULL, mode,
                                   step->recovers);
@@ -14948,7 +16024,7 @@ static OemUnify oem_unify_fresh_template(
     CettaOpenEquationCursor *cursor, const CettaOpenEquationProgram *program,
     Atom **locals, uint32_t template_index, Atom *term, uint32_t depth) {
     const OemTemplate *item = &program->templates[template_index];
-    if (depth <= OEM_MAX_DEPTH && item->kind == OEM_T_SLOT &&
+    if (!oem_walk_stops(depth) && item->kind == OEM_T_SLOT &&
         locals[item->slot]) {
         uint32_t cell = 0u;
         uint32_t other = 0u;
@@ -14957,7 +16033,7 @@ static OemUnify oem_unify_fresh_template(
             !cursor->cells[cell] && !oem_is_cell(cursor, value, &other))
             return oem_bind(cursor, cell, value) ? OEM_UNIFY_OK
                                                  : OEM_UNIFY_ERROR;
-    } else if (depth <= OEM_MAX_DEPTH && item->kind == OEM_T_BUILD) {
+    } else if (!oem_walk_stops(depth) && item->kind == OEM_T_BUILD) {
         Atom *value = oem_deref(cursor, term);
         if (value->kind == ATOM_EXPR && value->expr.len == item->count &&
             !oem_is_list_cell(value) &&
@@ -17923,15 +18999,14 @@ static inline __attribute__((always_inline)) OemRun oem_enter(CettaOpenEquationC
 
 /* ── Entry facts of trusted versions ─────────────────────────────────── */
 
-/* Shared expressions can have exponentially many paths through bound cells.
- * Count the levels inspected, including the root. A second path may enter
- * the same expression deeper, so it must have room for the entire span.
+/* Shared expressions can have exponentially many paths through bound cells,
+ * so each is inspected once. Count the levels inspected, including the root.
  * Zero means the condition failed or the expression is still being visited.
  * With a program, inspect every symbol as well as checking groundness. */
 static uint32_t oem_entry_span(const CettaOpenEquationCursor *cursor,
                                const CettaOpenEquationProgram *program,
                                Atom *value, uint32_t depth, OemAtomMap *seen) {
-    if (depth > OEM_MAX_DEPTH)
+    if (oem_walk_stops(depth))
         return 0u;
     /* Aliases consume no expression depth. A chain longer than the cell
      * table is cyclic. Unbound cells and variables from other scopes fail. */
@@ -17955,7 +19030,7 @@ static uint32_t oem_entry_span(const CettaOpenEquationCursor *cursor,
         return 1u;
     const OemAtomMapEntry *known = oem_atom_map_find(seen, value);
     if (known)
-        return known->span <= OEM_MAX_DEPTH - depth + 1u ? known->span : 0u;
+        return known->span;
     if (!oem_atom_map_begin(seen, value))
         return 0u;
     uint32_t span = 1u;
@@ -18314,7 +19389,7 @@ static bool oem_atom_data_heads_hold(const CettaOpenEquationProgram *program,
                                      const Atom *source,
                                      const PettaPlanNode *plan,
                                      uint32_t depth) {
-    if (!plan || !source || depth > OEM_MAX_DEPTH)
+    if (!plan || !source || oem_walk_stops(depth))
         return false;
     if (plan->role == PETTA_PLAN_VALUE || source->kind != ATOM_EXPR ||
         source->expr.len == 0u)
@@ -18356,7 +19431,7 @@ static bool oem_atom_data_heads_hold(const CettaOpenEquationProgram *program,
 static bool oem_template_data_heads_hold(
     const CettaOpenEquationProgram *program, uint32_t index,
     const PettaPlanNode *plan, uint32_t depth) {
-    if (!plan || depth > OEM_MAX_DEPTH || index >= program->template_len)
+    if (!plan || oem_walk_stops(depth) || index >= program->template_len)
         return false;
     if (plan->role == PETTA_PLAN_VALUE)
         return true;
@@ -18580,7 +19655,7 @@ static inline __attribute__((always_inline)) OemRun oem_run_body_mode(
                 if (!args[index])
                     return OEM_RUN_HANDOFF;
             }
-            if (step->checked_body == 2u)
+            if (step->call_protocol == OEM_BODY_IDENTITY)
                 cetta_runtime_stats_inc(
                     CETTA_RUNTIME_COUNTER_OPEN_EQUATION_IDENTITY_TYPED_CALL);
             const OemCont *next = cont;
@@ -18609,15 +19684,28 @@ static inline __attribute__((always_inline)) OemRun oem_run_body_mode(
             uint32_t relation = step->relation;
             /* A checked call whose protocol completed enters the trusted
              * version when its arguments meet the version's entry facts. */
-            if (call_current && step->checked_body &&
+            if (call_current && step->call_protocol != OEM_BODY_UNCHECKED &&
                 program->relations[relation].has_trusted &&
                 oem_entry_facts_hold(cursor, program, relation, args))
                 relation = program->relations[relation].trusted;
+            /* A retained image keeps code alive. The revision still has to
+             * be current. An invalidated dependency follows the normal
+             * live-call route with this caller's continuation. */
+            if (__builtin_expect(call_current &&
+                    program->relations[relation].shared_body != 0u, 0)) {
+                if (oem_version_current(cursor, program->shared_bodies)) {
+                    target = program->shared_bodies;
+                    relation = program->relations[relation].shared_body - 1u;
+                } else {
+                    call_current = false;
+                }
+            }
             if (!call_current && !program->relations[relation].local) {
                 const OemRelation *callee = &program->relations[relation];
-                if (!step->checked_body && cursor->runtime.relation_admitted &&
-                    !cursor->runtime.relation_admitted(cursor->runtime.context,
-                        program->space, callee->head, callee->arity)) {
+                if (step->call_protocol == OEM_BODY_DISPATCH ||
+                    (step->call_protocol == OEM_BODY_UNCHECKED && cursor->runtime.relation_admitted &&
+                     !cursor->runtime.relation_admitted(cursor->runtime.context,
+                         program->space, callee->head, callee->arity))) {
                     return oem_live_call_host(cursor, program, pc, locals,
                         local_count, cont, depth, step, args);
                 }
@@ -19060,10 +20148,11 @@ static bool oem_may_match(CettaOpenEquationCursor *cursor,
         uint32_t cell = 0u;
         if (term)
             term = oem_deref(cursor, term);
-        bool open = !term || oem_is_cell(cursor, term, &cell) ||
-            oem_is_list_cell(term);
+        bool held = term && !oem_is_cell(cursor, term, &cell);
+        bool open = !held || oem_is_list_cell(term);
         if (op->kind == OEM_M_ATOM) {
-            if (!open && oem_refutes_literal(term, op->literal))
+            /* A cons cell is a list with an element. */
+            if (held && (open || oem_refutes_literal(term, op->literal)))
                 return false;
             continue;
         }
@@ -19126,11 +20215,56 @@ static inline void oem_count_passed_over(CettaOpenEquationCursor *cursor,
         CETTA_RUNTIME_COUNTER_UNIFICATION_ATTEMPT_HEAD_FAIL, count);
 }
 
+/* The rest of a list from its element OFFSET on, not yet made: many heads
+ * fail on an element before anything reads the rest, and a pattern of
+ * several elements needs only the last one. Only a head's registers hold it. */
+enum { OEM_LATER_REST = 7u };
+_Static_assert(CETTA_ARENA_ALIGNMENT > OEM_LATER_REST, "an atom's address has room for the offset");
+
+static inline Atom *oem_later_rest(Atom *list, uint32_t offset) {
+    return (Atom *)((uintptr_t)list | offset);
+}
+
+static inline uint32_t oem_later_offset(const Atom *held) {
+    return (uint32_t)((uintptr_t)held & OEM_LATER_REST);
+}
+
+static inline Atom *oem_later_list(Atom *held) {
+    return (Atom *)((uintptr_t)held & ~(uintptr_t)OEM_LATER_REST);
+}
+
+/* The term in a register, or NULL without memory for a rest. */
+static inline Atom *oem_register(CettaOpenEquationCursor *cursor, Atom **regs,
+                                 uint32_t reg) {
+    uint32_t offset = oem_later_offset(regs[reg]);
+    if (offset)
+        regs[reg] = oem_rest(cursor, oem_later_list(regs[reg]), offset);
+    return regs[reg];
+}
+
+/* Whether the result of a call is known when it is entered: what its caller
+ * wants is no unbound variable. */
+static __attribute__((noinline)) bool oem_result_known(
+        CettaOpenEquationCursor *cursor, const OemCont *cont) {
+    Atom *wanted = cursor->destination;
+    if (cont) {
+        const OemTemplate *pattern = &cont->program->templates[cont->pattern];
+        if (pattern->kind != OEM_T_SLOT)
+            return true;
+        wanted = cont->locals[pattern->slot];
+    }
+    uint32_t cell = 0u;
+    return wanted &&
+        !oem_is_cell(cursor, oem_deref(cursor, wanted), &cell);
+}
+
 static inline __attribute__((always_inline)) OemRun oem_activate(
     CettaOpenEquationCursor *cursor, const CettaOpenEquationProgram *program,
     uint32_t equation, Atom **args, uint32_t arity, const OemCont *cont,
     bool own_frame, OemEntry *entry) {
     const OemEquation *eq = &program->equations[equation];
+    if (eq->known && oem_result_known(cursor, cont))
+        eq = &program->known_equations[eq->known - 1u];
     /* A slot vector is preceded by the number of frames live when its
      * activation began, which tells a store whether a later frame could
      * resume the activation's code before the store, less its call's own
@@ -19163,6 +20297,9 @@ static inline __attribute__((always_inline)) OemRun oem_activate(
     uint64_t binds_at_start = cursor->binds;
     for (uint32_t op_index = 0u; op_index < eq->op_count; op_index++) {
         const OemMatchOp *op = &program->ops[eq->first_op + op_index];
+        if (__builtin_expect(((uintptr_t)regs[op->reg] & OEM_LATER_REST) != 0u, 0) &&
+            op->kind != OEM_M_LIST && !oem_register(cursor, regs, op->reg))
+            return OEM_RUN_HANDOFF;
         switch ((OemMatchKind)op->kind) {
         case OEM_M_BIND:
             locals[op->operand] = regs[op->reg];
@@ -19259,7 +20396,27 @@ static inline __attribute__((always_inline)) OemRun oem_activate(
             break;
         }
         case OEM_M_LIST: {
-            Atom *term = oem_deref(cursor, regs[op->reg]);
+            uint32_t from = oem_later_offset(regs[op->reg]);
+            if (from == OEM_LATER_REST) {
+                if (!oem_register(cursor, regs, op->reg))
+                    return OEM_RUN_HANDOFF;
+                from = 0u;
+            }
+            Atom *term = from ? oem_later_list(regs[op->reg])
+                              : oem_deref(cursor, regs[op->reg]);
+            if (from ||
+                (term->kind == ATOM_EXPR && term->expr.len &&
+                 !atom_structural_may_have_internal_tag(term))) {
+                /* A flat list, or the rest of one. */
+                if (from == term->expr.len) {
+                    cursor->stats.head_failures++;
+                    return oem_count_attempt(cursor, OEM_ATTEMPT_MISMATCH,
+                                             binds_at_start, OEM_RUN_FAILED);
+                }
+                regs[op->operand] = term->expr.elems[from];
+                regs[op->operand + 1u] = oem_later_rest(term, from + 1u);
+                break;
+            }
             uint32_t cell = 0u;
             if (oem_is_cell(cursor, term, &cell)) {
                 /* An open position takes a cons cell of two fresh cells,
@@ -21073,16 +22230,15 @@ static inline OemIndexRead oem_index_path_term(CettaOpenEquationCursor *cursor,
     return OEM_INDEX_LITERAL;
 }
 
-static OemIndexPostings oem_wide_index_candidates(CettaOpenEquationCursor *cursor,
-    const CettaOpenEquationProgram *program, const OemRelation *relation, Atom **args) {
-    const OemIndexPath *path = &program->index_paths[relation->first_index_path];
+static uint32_t oem_wide_key(CettaOpenEquationCursor *cursor,
+    const CettaOpenEquationProgram *program, const OemIndexPath *path, Atom **args) {
     Atom *literal = NULL;
     OemIndexRead read = oem_index_path_term(cursor, program, path, args, true, &literal);
     if (read == OEM_INDEX_REFUTED)
-        return (OemIndexPostings){0};
+        return 0u;
     /* At the root, use the same tag for K and (K ...). Unresolved
      * cells and open lists have already declined structural indexing.
-     * A non-literal child falls back to the full ordered search. */
+     * A non-literal child leaves this path open. */
     if (!path->step_count && read == OEM_INDEX_LITERAL &&
         literal->kind == ATOM_EXPR && literal->expr.len &&
         !atom_structural_has_rational(literal))
@@ -21091,29 +22247,42 @@ static OemIndexPostings oem_wide_index_candidates(CettaOpenEquationCursor *curso
     /* Other values, including noninteger numbers under HE, may compare
      * equal to a key. The authoritative head runs in that case. */
     if (read == OEM_INDEX_OPEN || !oem_literal_code(literal, &code))
-        return (OemIndexPostings){.count = UINT32_MAX};
+        return UINT32_MAX;
     if (path->table_mask) {
         const uint32_t *table = &program->index_tables[path->first_table];
         for (uint32_t at = oem_literal_home(code, path->table_mask);
              table[at]; at = (at + 1u) & path->table_mask) {
             const OemIndexKey *entry = &program->index_keys[path->first_key + table[at] - 1u];
             if (oem_key_eq(literal, entry->literal))
-                return entry->postings;
+                return table[at];
         }
     } else {
         for (uint32_t i = 0u; i < path->key_count; i++) {
             const OemIndexKey *entry = &program->index_keys[path->first_key + i];
             if (oem_key_eq(literal, entry->literal))
-                return entry->postings;
+                return i + 1u;
         }
     }
-    return (OemIndexPostings){0};
+    return 0u;
+}
+
+static OemWideSelection oem_wide_index_candidates(CettaOpenEquationCursor *cursor,
+    const CettaOpenEquationProgram *program, const OemRelation *relation, Atom **args) {
+    const OemIndexPath *path = &program->index_paths[relation->first_index_path];
+    OemWideSelection keys = {oem_wide_key(cursor, program, path, args), UINT32_MAX};
+    if (relation->index_path_count > 1u)
+        keys.second = oem_wide_key(cursor, program, path + 1u, args);
+    return keys;
 }
 
 static inline uint32_t oem_posting_at_or_after(
     const CettaOpenEquationProgram *program, OemIndexPostings postings,
     uint32_t ordinal, uint32_t end) {
     uint32_t lower = postings.first, upper = lower + postings.count;
+    if (!postings.count || program->index_postings[upper - 1u] < ordinal)
+        return end;
+    if (program->index_postings[lower] >= ordinal)
+        return program->index_postings[lower];
     while (lower < upper) {
         uint32_t middle = lower + (upper - lower) / 2u;
         if (program->index_postings[middle] < ordinal)
@@ -21125,18 +22294,68 @@ static inline uint32_t oem_posting_at_or_after(
         ? program->index_postings[lower] : end;
 }
 
-/* Return the next ordinal in the union of the exact key and the clauses
- * with no test at the chosen path. Ordinals identify occurrences. */
+/* In one group of a primary key, seek the first occurrence of a
+ * particular secondary key at or past the requested source ordinal. */
+static inline uint32_t oem_next_secondary(
+    const uint32_t *tags, const uint32_t *ordinals, uint32_t start,
+    uint32_t count, uint32_t key, uint32_t next, uint32_t end) {
+    uint32_t lo = start, hi = start + count;
+    if (key < tags[lo] || key > tags[hi - 1u])
+        return end;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2u;
+        if (tags[mid] < key || (tags[mid] == key && ordinals[mid] < next))
+            lo = mid + 1u;
+        else
+            hi = mid;
+    }
+    return lo < start + count && tags[lo] == key ? ordinals[lo] : end;
+}
+
+/* Within one primary group retain the clauses that do not test the
+ * second path and those with the requested key. No occurrence is in both. */
+static inline uint32_t oem_next_in_group(
+    const CettaOpenEquationProgram *program, const OemIndexPath *path,
+    uint32_t first_pair, OemIndexPostings rows, uint32_t key,
+    uint32_t next, uint32_t end) {
+    if (!rows.count)
+        return end;
+    if (key == UINT32_MAX)
+        return oem_posting_at_or_after(program, rows, next, end);
+    const uint32_t *tags = program->index_postings + first_pair;
+    const uint32_t *ordinals = tags + end;
+    uint32_t start = rows.first - program->index_keys[path->first_key].postings.first;
+    uint32_t free = oem_next_secondary(tags, ordinals, start, rows.count, 0u, next, end);
+    if (!key || free == next)
+        return free;
+    uint32_t keyed = oem_next_secondary(tags, ordinals, start, rows.count, key, next, end);
+    return keyed < free ? keyed : free;
+}
+
+/* Apply the ordered union of exact and untested groups at each
+ * known place (StableCandidatePostings.probe_exact). A miss still
+ * admits untested clauses. An open input imposes no condition. */
 static uint32_t oem_wide_skip(CettaOpenEquationCursor *cursor,
     const CettaOpenEquationProgram *program, const OemRelation *relation,
-    OemIndexPostings exact, uint32_t next) {
-    if (exact.count == UINT32_MAX)
-        return next;
+    OemWideSelection keys, uint32_t next) {
     uint32_t count = relation->equation_count;
     const OemIndexPath *path = &program->index_paths[relation->first_index_path];
-    uint32_t keyed = oem_posting_at_or_after(program, exact, next, count);
-    uint32_t free = oem_posting_at_or_after(program, path->unkeyed, next, count);
-    uint32_t reached = keyed < free ? keyed : free;
+    if (keys.first == UINT32_MAX) {
+        if (keys.second == UINT32_MAX)
+            return next;
+        path++;
+        keys.first = keys.second;
+        keys.second = UINT32_MAX;
+    }
+    uint32_t reached = oem_next_in_group(program, path, relation->first_pair,
+        path->unkeyed, keys.second, next, count);
+    if (keys.first && reached != next) {
+        OemIndexPostings rows = oem_wide_group(program, path, keys.first);
+        uint32_t keyed = oem_next_in_group(program, path, relation->first_pair,
+            rows, keys.second, next, count);
+        if (keyed < reached)
+            reached = keyed;
+    }
     if (reached > next)
         oem_count_passed_over(cursor, reached - next);
     return reached;
@@ -21289,8 +22508,11 @@ static bool oem_first_test_refutes(CettaOpenEquationCursor *cursor,
             return false;
         Atom *term = oem_deref(cursor, args[op->reg]);
         uint32_t cell = 0u;
-        if (oem_is_cell(cursor, term, &cell) || oem_is_list_cell(term))
+        if (oem_is_cell(cursor, term, &cell))
             return false;
+        /* A cons cell is a list with an element, so no atomic literal. */
+        if (oem_is_list_cell(term))
+            return op->kind == OEM_M_ATOM;
         if (op->kind == OEM_M_ATOM)
             return oem_refutes_literal(term, op->literal);
         if (op->kind == OEM_M_LIST)
@@ -21939,6 +23161,59 @@ static __attribute__((noinline)) OemRun oem_pure_relation_value(
         : completed;
 }
 
+/* The next equation from NEXT on that the index and the first test of its
+ * head leave to a call; the relation's number of equations if there is none. */
+static __attribute__((noinline)) uint32_t oem_pass_refuted(
+        CettaOpenEquationCursor *cursor,
+        const CettaOpenEquationProgram *version, const OemRelation *relation,
+        Atom **args, const uint64_t *candidates, OemWideSelection wide,
+        uint32_t next) {
+    uint32_t count = relation->equation_count;
+    if (relation->wide_indexed)
+        next = oem_wide_skip(cursor, version, relation, wide, next);
+    while (next < count &&
+           ((candidates && !((*candidates >> next) & 1u)) ||
+            (relation->first_tests_differ &&
+             oem_first_test_refutes(cursor, version,
+                                    relation->first_equation + next, args,
+                                    relation->arity)))) {
+        cursor->stats.head_failures++;
+        oem_count_attempt(cursor, OEM_ATTEMPT_MISMATCH, cursor->binds,
+                          OEM_RUN_FAILED);
+        next++;
+        if (relation->wide_indexed)
+            next = oem_wide_skip(cursor, version, relation, wide, next);
+    }
+    return next;
+}
+
+/* Whether the host leaves this call to the region's equations. It says for
+ * how many calls, so a loop does not ask it at each one. */
+static inline bool oem_pure_relation_declined(
+        CettaOpenEquationCursor *cursor,
+        const CettaOpenEquationProgram *version, uint32_t relation_index) {
+    if (!cursor->runtime.pure_relation_declined)
+        return false;
+    const OemRelation *relation = &version->relations[relation_index];
+    const uint32_t at = relation_index % OEM_DECLINED_RELATIONS;
+    if (cursor->declined[at].relation != relation) {
+        cursor->declined[at].relation = relation;
+        cursor->declined[at].calls = 0u;
+        cursor->declined[at].next = 1u;
+    }
+    if (!cursor->declined[at].calls) {
+        cursor->declined[at].calls = cursor->runtime.pure_relation_declined(
+            cursor->runtime.context, version->space, relation->head,
+            relation->arity, cursor->declined[at].next);
+        if (!cursor->declined[at].calls)
+            return false;
+        if (cursor->declined[at].next < UINT32_MAX / 2u)
+            cursor->declined[at].next *= 2u;
+    }
+    cursor->declined[at].calls--;
+    return true;
+}
+
 /* A call's entry from the body that makes it.  Selection runs on the
  * call's arguments as it would on a frame just pushed, in the same state:
  * the first equation it admits is activated here, and a frame is pushed,
@@ -21990,9 +23265,7 @@ static inline __attribute__((always_inline)) OemRun oem_enter(CettaOpenEquationC
         cursor->runtime.execute_pure_relation &&
         !cursor->runtime.activation_budget && !cursor->runtime.depth_bound &&
         oem_version_current(cursor, version) &&
-        (!cursor->runtime.pure_relation_declined ||
-         !cursor->runtime.pure_relation_declined(cursor->runtime.context,
-             version->space, relation->head, relation->arity)) &&
+        !oem_pure_relation_declined(cursor, version, relation_index) &&
         oem_destination_open(cursor, cont)) {
         OemRun run = oem_pure_relation_value(cursor, version, relation_index,
                                              args, cont, entry, value_out);
@@ -22004,7 +23277,7 @@ static inline __attribute__((always_inline)) OemRun oem_enter(CettaOpenEquationC
     uint64_t candidates = indexed
         ? oem_index_candidates(cursor, version, relation, args)
         : UINT64_MAX;
-    OemIndexPostings wide = {0};
+    OemWideSelection wide = {0};
     uint32_t next = 0u;
     if (relation->wide_indexed) {
         wide = oem_wide_index_candidates(cursor, version, relation, args);
@@ -22018,27 +23291,18 @@ static inline __attribute__((always_inline)) OemRun oem_enter(CettaOpenEquationC
     }
     bool value_rule = he &&
         !relation->local;
+    if (relation->first_tests_differ && next < count)
+        next = oem_pass_refuted(cursor, version, relation, args,
+                                indexed ? &candidates : NULL, wide, next);
     if (next >= count)
         return value_rule
             ? oem_unmatched_value(cursor, relation, args, cont, entry,
                                   value_out)
             : OEM_RUN_FAILED;
     uint32_t equation = relation->first_equation + next++;
-    if (relation->wide_indexed)
-        next = oem_wide_skip(cursor, version, relation, wide, next);
-    while (next < count &&
-           ((indexed && !((candidates >> next) & 1u)) ||
-            (relation->first_tests_differ &&
-             oem_first_test_refutes(cursor, version,
-                                    relation->first_equation + next, args,
-                                    relation->arity)))) {
-        cursor->stats.head_failures++;
-        oem_count_attempt(cursor, OEM_ATTEMPT_MISMATCH, cursor->binds,
-                          OEM_RUN_FAILED);
-        next++;
-        if (relation->wide_indexed)
-            next = oem_wide_skip(cursor, version, relation, wide, next);
-    }
+    if (next < count)
+        next = oem_pass_refuted(cursor, version, relation, args,
+                                indexed ? &candidates : NULL, wide, next);
     Atom **held = args;
     bool own_frame = next < count;
     uint32_t frame_index = cursor->frame_len;
@@ -22518,7 +23782,7 @@ static OemUnify oem_unify_atom(CettaOpenEquationCursor *cursor, Atom *term,
     }
     term = oem_deref(cursor, term);
     uint32_t cell = 0u;
-    if (depth > OEM_MAX_DEPTH || atom->kind != ATOM_EXPR ||
+    if (oem_walk_stops(depth) || atom->kind != ATOM_EXPR ||
         oem_is_cell(cursor, term, &cell) || oem_is_list_cell(term) ||
         oem_is_list_cell(atom)) {
         Atom *copy = oem_import_fresh(cursor, atom);
@@ -22547,7 +23811,7 @@ static OemUnify oem_unify_template_atom(
         return oem_unify_atom(cursor, item->literal, atom, depth);
     if (item->kind == OEM_T_SLOT)
         return oem_unify_atom(cursor, locals[item->slot], atom, depth);
-    if (item->kind != OEM_T_BUILD || depth > OEM_MAX_DEPTH ||
+    if (item->kind != OEM_T_BUILD || oem_walk_stops(depth) ||
         atom->kind == ATOM_VAR || oem_is_list_cell(atom)) {
         Atom *built = oem_instantiate(cursor, program, locals,
                                       template_index);
@@ -22625,7 +23889,7 @@ static OemUnify oem_unify_borrowed(CettaOpenEquationCursor *cursor,
         /* Two plain expressions: oem_unify compares them whole when the
          * term holds no cell and no list cell spells another shape, and
          * pairs their elements otherwise, as this walk does. */
-        if (!rational && depth <= OEM_MAX_DEPTH &&
+        if (!rational && !oem_walk_stops(depth) &&
             !oem_is_list_cell(value) && !oem_is_list_cell(atom)) {
             if (!oem_decomposition_compatible(value, atom) ||
                 value->expr.len != atom->expr.len)
@@ -22655,7 +23919,7 @@ static OemUnify oem_unify_borrowed(CettaOpenEquationCursor *cursor,
     }
     term = oem_deref(cursor, term);
     uint32_t cell = 0u;
-    if (depth > OEM_MAX_DEPTH || atom->kind != ATOM_EXPR ||
+    if (oem_walk_stops(depth) || atom->kind != ATOM_EXPR ||
         oem_is_cell(cursor, term, &cell) || oem_is_list_cell(term) ||
         oem_is_list_cell(atom)) {
         /* The copy keeps the atom's variables, which the import gives the
@@ -22693,7 +23957,7 @@ static OemUnify oem_unify_template_borrowed(
         return oem_unify_borrowed(cursor, item->literal, atom, depth);
     if (item->kind == OEM_T_SLOT)
         return oem_unify_borrowed(cursor, locals[item->slot], atom, depth);
-    if (item->kind != OEM_T_BUILD || depth > OEM_MAX_DEPTH ||
+    if (item->kind != OEM_T_BUILD || oem_walk_stops(depth) ||
         atom->kind == ATOM_VAR || oem_is_list_cell(atom)) {
         Atom *built = oem_instantiate(cursor, program, locals,
                                       template_index);
@@ -22778,7 +24042,7 @@ static inline OemStoredShape oem_stored_shape(const TermUniverse *universe,
                                               AtomId id,
                                               const CettaTermHdr *hdr,
                                               uint32_t depth) {
-    if (!hdr || depth > OEM_MAX_DEPTH)
+    if (!hdr || oem_walk_stops(depth))
         return OEM_STORED_WHOLE;
     if ((hdr->aux32 & CETTA_TERM_HDR_HAS_VARS) == 0u)
         return tu_plain_ground(universe, id, hdr) ? OEM_STORED_GROUND
@@ -22850,7 +24114,7 @@ static Atom *oem_import_stored_in(CettaOpenEquationCursor *cursor,
                                   const TermUniverse *universe, AtomId id,
                                   uint32_t depth, AtomPairMemory *copies) {
     const CettaTermHdr *hdr = tu_hdr_stored(universe, id);
-    if (!hdr || depth > OEM_MAX_DEPTH)
+    if (!hdr || oem_walk_stops(depth))
         return NULL;
     if ((hdr->aux32 & CETTA_TERM_HDR_HAS_VARS) == 0u)
         return oem_stored_view(cursor, universe, id, hdr);
@@ -22899,7 +24163,7 @@ static Atom *oem_import_stored(CettaOpenEquationCursor *cursor,
 static inline bool oem_stored_symbol_meets(const TermUniverse *universe,
                                            const Atom *term, AtomId part,
                                            uint32_t depth, OemUnify *out) {
-    if (term->kind != ATOM_SYMBOL || depth > OEM_MAX_DEPTH)
+    if (term->kind != ATOM_SYMBOL || oem_walk_stops(depth))
         return false;
     const CettaTermHdr *hdr = tu_hdr_stored(universe, part);
     if (!hdr || hdr->tag != ATOM_SYMBOL)
@@ -23648,7 +24912,7 @@ void cetta_open_equation_cursor_pool_leave(void) {
 static CettaOpenEquationCursor *oem_cursor_pool_take(void) {
     OemCursorPool *pool = &g_oem_cursor_pool;
     CettaOpenEquationCursor *cursor = pool->head;
-    if (!cursor)
+    if (!cursor || !cetta_native_memory_can_reuse())
         return NULL;
     pool->head = cursor->pool_next;
     pool->len--;
@@ -24218,11 +25482,7 @@ static bool oem_export_ready_call(OemContinuationExport *export,
     call = call->expr.elems[0]
         ? atom_expr_builder_finish(cursor->answer_arena, call) : NULL;
     return oem_export_emit(export,
-        !step->checked_body
-            ? CETTA_OPEN_EQUATION_HOST_SOLVE
-            : relation->body_is_data
-                ? CETTA_OPEN_EQUATION_HOST_READY_DATA
-                : CETTA_OPEN_EQUATION_HOST_READY_CALL,
+        oem_ready_call_mode(step, relation),
         call, destination, NULL) &&
         (!step->recovers || oem_export_emit(export,
             CETTA_OPEN_EQUATION_HOST_RECOVER, NULL, NULL, NULL));
@@ -25201,6 +26461,8 @@ oem_cursor_run_mode(CettaOpenEquationCursor *cursor, uint32_t base,
                 }
                 more = oem_lazy_atoms_fetch(
                     cursor, frame->lazy, frame->args ? frame->args[0] : NULL);
+                if (!more && cursor->handoff != CETTA_OPEN_EQUATION_HANDOFF_NONE)
+                    return CETTA_OPEN_EQUATION_HANDOFF;
             } else if (frame->stored_atoms) {
                 if (frame->next >= frame->stored->len) {
                     oem_pop_frame(cursor);
@@ -25623,7 +26885,7 @@ void cetta_open_equation_cursor_close(CettaOpenEquationCursor *cursor) {
         cursor->region.identity != UINT32_MAX &&
         cursor->names.identity != 0u &&
         cursor->names.identity != UINT32_MAX &&
-        !(cetta_native_memory_limited && cetta_native_memory_limited());
+        cetta_native_memory_can_reuse() && cetta_native_memory_can_cache(cursor);
     if (can_park) {
         arena_reset_for_reuse(&cursor->region, OEM_POOLED_REGION_SPARE_CAP,
                               true);

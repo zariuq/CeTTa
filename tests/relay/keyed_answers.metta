@@ -1,6 +1,6 @@
 !(include "../../examples/relay/observations/list_views.metta")
 
-; Installing contracts must not apply twice to its own type.
+; Declaring the type of twice must not call twice on that type.
 !(let (Development $log $ctx $ok) &book $log)
 !(twice (Cons zero (Cons (succ zero) Nil)))
 !(let (Judged $s $q $a) &width-law (car-atom $a))

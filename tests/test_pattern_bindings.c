@@ -1127,9 +1127,9 @@ static void frame_inventory_shared_readings(void) {
         binding_value_from_context(shared, first), &env, &source));
     assert(match_binding_values(binding_value_from_atom(right),
         binding_value_from_context(shared, second), &env, &source));
-    const BindingsFrameIndexEntry *f = bindings_frame_index_find_frame_const(
+    const BindingsFrameIndexEntry *f = bindings_frame_index_find_frame(
         env.frame_index, first);
-    const BindingsFrameIndexEntry *g = bindings_frame_index_find_frame_const(
+    const BindingsFrameIndexEntry *g = bindings_frame_index_find_frame(
         env.frame_index, second);
     assert(f && g && f != g && f->slot_len == 2u && g->slot_len == 2u);
     assert(!f->schema_complete && !g->schema_complete);
@@ -1188,14 +1188,14 @@ static void frame_inventory_identity_filtering(void) {
     assert(bindings_add_var(&env, atom_var(&arena, "materialized"),
                              atom_expr2(&arena, row, row)));
     assert(env.frame_index && env.frame_index->len == 2u);
-    const BindingsFrameIndexEntry *f = bindings_frame_index_find_frame_const(
+    const BindingsFrameIndexEntry *f = bindings_frame_index_find_frame(
         env.frame_index, first);
-    const BindingsFrameIndexEntry *g = bindings_frame_index_find_frame_const(
+    const BindingsFrameIndexEntry *g = bindings_frame_index_find_frame(
         env.frame_index, second);
     assert(f && g && f->slot_len == 1u && g->slot_len == 1u);
     assert(var_id_eq(bindings_frame_slot_source_id(f, 0u), var_source_id(a->var_id)));
     assert(var_id_eq(bindings_frame_slot_source_id(g, 0u), var_source_id(b->var_id)));
-    assert(!bindings_frame_index_find_frame_const(
+    assert(!bindings_frame_index_find_frame(
         env.frame_index, var_epoch_suffix(private->var_id)));
     bindings_free(&env);
 
@@ -1206,7 +1206,7 @@ static void frame_inventory_identity_filtering(void) {
         binding_value_from_atom(atom_var(&arena, "contextual")),
         binding_value_from_context(atom_expr2(&arena, row, row), first),
         &env, &arena));
-    f = bindings_frame_index_find_frame_const(env.frame_index, first);
+    f = bindings_frame_index_find_frame(env.frame_index, first);
     assert(f && env.frame_index->len == 1u && f->slot_len == 2u);
     assert(var_id_eq(bindings_frame_slot_source_id(f, 0u), var_source_id(a->var_id)));
     assert(var_id_eq(bindings_frame_slot_source_id(f, 1u), var_source_id(b->var_id)));
@@ -1241,7 +1241,7 @@ static void frame_inventory_raw_cycle_refusal(void) {
     assert(!env.frame_index && env.len == before.len);
     cycle->expr.elems[2] = placeholder;
     assert(bindings_add_var(&env, capture, atom_expr2(&arena, cycle, cycle)));
-    const BindingsFrameIndexEntry *f = bindings_frame_index_find_frame_const(
+    const BindingsFrameIndexEntry *f = bindings_frame_index_find_frame(
         env.frame_index, epoch);
     assert(f && f->slot_len == 2u && env.len == before.len + 1u);
     assert(var_id_eq(bindings_frame_slot_source_id(f, 0u), var_source_id(a->var_id)));
@@ -1270,7 +1270,7 @@ static void frame_inventory_growth_and_cleanup(void) {
     bindings_init(&env);
     Atom *capture = atom_var(&arena, "growth-capture");
     assert(bindings_add_var(&env, capture, atom_expr2(&arena, block, block)));
-    const BindingsFrameIndexEntry *frame = bindings_frame_index_find_frame_const(
+    const BindingsFrameIndexEntry *frame = bindings_frame_index_find_frame(
         env.frame_index, epoch);
     assert(frame && frame->slot_len == 65u && frame->schema->len == 65u);
     assert(var_id_eq(bindings_frame_slot_source_id(frame, 0u), var_source_id(common->var_id)));
@@ -1287,7 +1287,7 @@ static void frame_inventory_growth_and_cleanup(void) {
     assert(!env.len && !env.frame_index);
     block->expr.elems[0] = first;
     assert(bindings_add_var(&env, capture, block));
-    frame = bindings_frame_index_find_frame_const(env.frame_index, epoch);
+    frame = bindings_frame_index_find_frame(env.frame_index, epoch);
     assert(frame && frame->slot_len == 65u && env.len == 1u);
     bindings_free(&env);
     arena_free(&arena);

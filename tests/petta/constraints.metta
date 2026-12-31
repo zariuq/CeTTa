@@ -55,3 +55,28 @@
 !(let* (($r (#+ $x 10)) ($v (hyperpose ((let $x 1 (== $r 11)))))) $v)
 !(let* (($v (hyperpose ((#+ $x 1)))) ($x 5)) $v)
 !(let* (($r (#+ $x 10)) ($v (hyperpose ((let $x 1 (if (== $r 11) yes no)))))) $v)
+; What is known about a variable narrows with each constraint, and a variable
+; with one value left has that value.
+!(let $t (#< $x 3) (let $u (#> $x 1) (is-var $x)))
+!(let $t (#< $x 3) (let $u (#> $x 1) $x))
+!(let* (($t (#= $x (#+ $y 1))) ($a (#> $y 1)) ($b (#< $y 3))) (pair $x $y))
+!(let* (($r (#* $x $y)) ($a (#= $r 7)) ($b (#> $x 1))) (pair $x $y))
+!(let* (($a (#> $x 0)) ($b (#< $x 3)) ($q (collapse (let $c (#\= $x 1) $x)))) ($q (is-var $x)))
+!(let* (($t (#> $x 3)) ($u (#< $x 3))) ($t $u))
+; Two that must be equal are one variable, and a constraint between the two is
+; decided then.
+!(let $t (#= $x $y) (== $x $y))
+!(collapse (let* (($t (#\= $x $y)) ($x $y)) $x))
+; An answer takes along what it does not show: here $y, which is 1 or 3.
+(= (twice-odd) (let* (($a (#> $y 0)) ($b (#< $y 4)) ($c (#\= $y 2))) (#* 2 $y)))
+!(collapse (let $x (twice-odd) (let $x (superpose (1 2 3 4 5 6 7)) $x)))
+!(let $l (collapse (twice-odd)) (let ($x) $l (collapse (let $x (superpose (1 2 3 4 5 6 7)) $x))))
+!(let $l (collapse (twice-odd)) (let* ((($x) $l) (($y) $l)) (collapse (let* (($x 2) ($y 6)) ($x $y)))))
+; A constraint outlives any number of steps in between.
+(= (count-down $n) (if (> $n 0) (count-down (- $n 1)) done))
+!(let* (($c (#< (#+ $y 1) 5)) ($d (count-down 20000)) ($y 2)) ($c $d $y))
+!(collapse (let* (($c (#< (#+ $y 1) 5)) ($d (count-down 20000)) ($y 4)) ($c $d $y)))
+!(collapse (let* (($c (#< (#+ $y 1) 5)) ($z (superpose (a b))) ($d (count-down 20000)) ($y (superpose (3 4)))) ($z $y)))
+; Numbers have any size.
+!(let* (($a (#> $x 99999999999999999999)) ($b (#< $x 100000000000000000001))) $x)
+!(let* (($r (#* $x $x)) ($a (#= $r 10000000000000000000000000000000000000000)) ($b (#> $x 0))) $x)

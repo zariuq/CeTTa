@@ -189,6 +189,52 @@ static void holes(Oslf *o, const Rule *rule, CeTree *p, const char *sort, const 
 
 void oslf_print_reading(Oslf *o, FILE *out) {
     Theory *t=&o->guest;
+    if (t->notation) { fputs(",\"notation\":",out); oslf_json(out,t->notation); }
+    if (t->operations_only) {
+        fputs(",\"interface\":{\"required_families\":[",out);
+        for (RequiredFamily *p=t->required;p;p=p->next) {
+            if (p!=t->required) fputc(',',out);
+            fputs("{\"name\":",out); oslf_json(out,p->name);
+            fputs(",\"domains\":[",out);
+            for (size_t i=0;i<p->arity;++i) {
+                if (i) fputc(',',out);
+                oslf_json(out,p->domains[i]);
+            }
+            fputs("]}",out);
+        }
+        fputs("]}",out);
+    }
+    if (t->control) {
+        LocalControl *control=t->control;
+        fprintf(out,",\"strategies\":{\"declared\":%zu,\"selected\":",t->strategies);
+        oslf_json(out,control->name);
+        fputs(control->words?",\"execution\":\"instructions\"":",\"execution\":\"contexts\"",out);
+        fputs(",\"state\":",out); oslf_json(out,control->state);
+        fputs(",\"ports\":[",out);
+        for (size_t i=0;i<control->count;++i) {
+            ControlPort *p=control->ports+i;
+            if (i) fputc(',',out);
+            fputs("{\"sort\":",out); oslf_json(out,p->sort);
+            fputs(",\"run\":",out); oslf_json(out,p->run);
+            fputs(",\"result\":",out); oslf_json(out,p->result);
+            fputs(",\"value\":",out); oslf_json(out,p->ready);
+            fputc('}',out);
+        }
+        fputc(']',out);
+        if (control->tables) {
+            fputs(",\"root_conditions\":[",out);
+            for (ControlTable *p=control->tables;p;p=p->next) {
+                External *r=relation_named(t,p->relation);
+                if (p!=control->tables) fputc(',',out);
+                fputs("{\"relation\":",out); oslf_json(out,p->relation);
+                fputs(",\"judgment\":",out); oslf_json(out,p->test);
+                fprintf(out,",\"closed\":%s,\"rows\":%zu}",r->closed || r->negative?"true":"false",r->count);
+            }
+            fputc(']',out);
+        }
+        fputc('}',out);
+    } else if (t->strategies)
+        fprintf(out,",\"strategies\":{\"declared\":%zu,\"selected\":null}",t->strategies);
     if (t->all_objects) {
         fputs(",\"indexed_predicates\":{\"domain\":\"family\",\"all_objects\":",out);
         oslf_json(out,t->all_objects);
@@ -472,6 +518,7 @@ void oslf_print_image(Oslf *o, FILE *out) {
     oslf_json(out,t->program);
     fputs(",\"inverse_transform\":",out);
     oslf_json(out,t->reverse);
+    if (t->explicit_equations) fputs(",\"inverse_sources\":\"representatives\"",out);
     oslf_transform_facts(t->program,out);
     fputs("}\n",out);
 }

@@ -1,4 +1,4 @@
--- Relay programs share one frontier for values, failed branches and waits.
+-- This draft represents values, failed branches and waits in one frontier.
 -- A world supplies lookup. A suspended continuation keeps its binders.
 Module Relay {
   Theory Requests() {
@@ -189,16 +189,24 @@ Module Relay {
   -- need positive evidence; a failed search for a proof is neither.
   Theory ReplayChecks(base:ContextualPrograms) {
     base
-    Types { Decision; }
+    Types { Decision; Revision; }
     Terms {
       Reusable . |- "reusable" : Decision;
       RedoSource . |- "redo-source" : Decision;
       RedoConsumer . |- "redo-consumer" : Decision;
+      Rechecked . f:Frontier |- "rechecked" f : Revision;
+      Invalidated . |- "invalidated" : Revision;
+      Siblings . a:Revision, b:Revision |- "siblings" a b : Revision;
     }
     Judgments {
       datum(Datum);
       table(World);
       lost(World,Reads);
+      leafReads(Frontier) -> (Reads);
+      reviseCut(World,Frontier) -> (Revision);
+      revise(World,Program,Frontier,World) -> (Revision);
+      sharedReplies(World,World) -> (World);
+      repair(World,Program,Frontier,World) -> (Frontier,Frontier);
       validCut(World,Frontier);
       staleCut(World,Frontier);
       assess(World,Frontier,Frontier) -> (Decision);
@@ -216,7 +224,37 @@ Module Relay {
       ChangedRead . w:World, q:Datum, a:Datum, b:Datum, r:Reads |
         lookup(w,q,b), apart(a,b) |- lost(w,"Read"(q,a,r));
       OlderRead . w:World, q:Datum, a:Datum, r:Reads |
-        lost(w,r) |- lost(w,"Read"(q,a,r));
+        lookup(w,q,a), lost(w,r) |- lost(w,"Read"(q,a,r));
+      -- Whole resume requires every branch to be current. A revision
+      -- instead reports an outcome at each old leaf, in its old place.
+      AnswerReads . a:Datum, r:Reads |- leafReads("Answer"(a,r),r);
+      FailureReads . r:Reads |- leafReads("NoneLeft"(r),r);
+      WaitReads . q:Datum, k:Datum -> Program, r:Reads
+        |- leafReads("Wait"(q,^x.?k[x],r),r);
+      RetainLeaf . w:World, f:Frontier, g:Frontier, r:Reads |
+        leafReads(f,r), resume(w,f,g) |- reviseCut(w,f,"Rechecked"(g));
+      LostLeaf . w:World, f:Frontier, r:Reads |
+        leafReads(f,r), lost(w,r) |- reviseCut(w,f,"Invalidated");
+      ReviseBoth . w:World, f:Frontier, g:Frontier, a:Revision, b:Revision |
+        reviseCut(w,f,a), reviseCut(w,g,b) |- reviseCut(w,"Both"(f,g),"Siblings"(a,b));
+      ReviseOrigin . old:World, p:Program, f:Frontier, w:World, outcome:Revision |
+        table(old), table(w), run(old,"Start",p,f), reviseCut(w,f,outcome)
+        |- revise(old,p,f,w,outcome);
+      -- Filter the old table by agreement. Discard a row only with
+      -- evidence of replacement or withdrawal.
+      ShareEmpty . w:World |- sharedReplies("EmptyTable",w,"EmptyTable");
+      ShareRead . u:World, w:World, q:Datum, a:Datum, m:World |
+        lookup(w,q,a), sharedReplies(u,w,m)
+        |- sharedReplies("Bind"(q,a,u),w,"Bind"(q,a,m));
+      DropRead . u:World, w:World, q:Datum, a:Datum, m:World |
+        lost(w,"Read"(q,a,"Start")), sharedReplies(u,w,m)
+        |- sharedReplies("Bind"(q,a,u),w,m);
+      -- Check a proposed stopping point and the two completions.
+      -- Even branches that previously failed participate in the check.
+      SharedCut . old:World, p:Program, f:Frontier, w:World, m:World, cut:Frontier, g:Frontier |
+        table(old), table(w), sharedReplies(old,w,m),
+        run(m,"Start",p,cut), resume(old,cut,f), resume(w,cut,g)
+        |- repair(old,p,f,w,cut,g);
       AnswerOK . w:World, a:Datum, r:Reads | current(w,r) |- validCut(w,"Answer"(a,r));
       FailureOK . w:World, r:Reads | current(w,r) |- validCut(w,"NoneLeft"(r));
       WaitOK . w:World, q:Datum, k:Datum -> Program, r:Reads |
@@ -249,8 +287,10 @@ Module Relay {
   -- Each function binds a value. A recursive function also binds itself.
   Theory Evaluation(base:ContextualPrograms) {
     base
-    Types { Clause; Outcome; }
+    Types { Clause; Outcome; NatInspection; }
     Terms {
+      HeadOnly . |- "head-only" : NatInspection;
+      WholeNumeral . |- "whole-numeral" : NatInspection;
       Fn . ^x.p:[Datum -> Program] |- "fn" x "." p : Datum;
       Rec . ^p:[Datum -> Datum -> Program] |- "rec" p : Datum;
       Yes . |- "true" : Datum;
@@ -290,7 +330,11 @@ Module Relay {
       boolean(Datum);
       nonNatural(Datum);
       natural(Datum);
+      nonNumber(NatInspection,Datum);
       sum(Datum,Datum) -> (Datum);
+      readingValue(Datum);
+      readings(Frontier);
+      project(Program) -> (Frontier);
       notZero(Datum);
       notSucc(Datum);
       notTrue(Datum);
@@ -343,6 +387,37 @@ Module Relay {
       SumSucc . a:Datum,b:Datum,n:Datum | sum(a,b,n) |- sum("Succ"(a),b,"Succ"(n));
       AddNumbers . w:World,r:Reads,a:Datum,b:Datum,n:Datum |
         sum(a,b,n) |- run(w,r,"AddValues"(a,b),"Answer"(n,r));
+      -- A case inspects just the outer constructor. Addition needs the
+      -- whole numeral. A bad tail is evidence, an unanswered request is not.
+      PairSubject . d:NatInspection,a:Datum,b:Datum |- nonNumber(d,"Pair"(a,b));
+      CodeSubject . d:NatInspection,p:Program |- nonNumber(d,"Held"(p));
+      YesSubject . d:NatInspection |- nonNumber(d,"Yes");
+      NoSubject . d:NatInspection |- nonNumber(d,"No");
+      LambdaSubject . d:NatInspection,k:Datum -> Program |- nonNumber(d,"Fn"(^a.?k[a]));
+      RecSubject . d:NatInspection,k:Datum -> Datum -> Program
+        |- nonNumber(d,"Rec"(^a.^b.?k[a,b]));
+      OtherTail . a:Datum | nonNumber("WholeNumeral",a)
+        |- nonNumber("WholeNumeral","Succ"(a));
+      -- Keep the evaluated operands and their reads. The cases are
+      -- disjoint even when both operands are outside the numeric domain.
+      AddHeldLeft . w:World,r:Reads,a:Datum,b:Datum | nonNumber("WholeNumeral",a)
+        |- run(w,r,"AddValues"(a,b),"Answer"("Held"("AddValues"(a,b)),r));
+      AddHeldRight . w:World,r:Reads,a:Datum,b:Datum | natural(a),nonNumber("WholeNumeral",b)
+        |- run(w,r,"AddValues"(a,b),"Answer"("Held"("AddValues"(a,b)),r));
+      -- A column carries the same data in either direction. A proved
+      -- empty branch contributes no rows. A wait or held computation
+      -- anywhere in the result cannot authorize publication or a take.
+      ReadZero . |- readingValue("Zero");
+      ReadSucc . a:Datum | natural(a) |- readingValue("Succ"(a));
+      ReadTrue . |- readingValue("Yes");
+      ReadFalse . |- readingValue("No");
+      ReadPair . a:Datum,b:Datum | readingValue(a),readingValue(b)
+        |- readingValue("Pair"(a,b));
+      ReadAnswer . a:Datum,r:Reads | readingValue(a) |- readings("Answer"(a,r));
+      ReadEmpty . r:Reads |- readings("NoneLeft"(r));
+      ReadBoth . f:Frontier,g:Frontier | readings(f),readings(g) |- readings("Both"(f,g));
+      ProjectColumn . p:Program,f:Frontier |
+        run("EmptyTable","Start",p,f),readings(f) |- project(p,f);
       Test . w:World,r:Reads,c:Program,y:Program,n:Program,f:Frontier |
         run(w,r,"LetValue"(c,^a."Branch"(a,y,n)),f) |- run(w,r,"Select"(c,y,n),f);
       TrueBranch . w:World,r:Reads,y:Program,n:Program,f:Frontier |
@@ -355,10 +430,7 @@ Module Relay {
       InspectNatOr . w:World,r:Reads,p:Program,z:Program,k:Datum -> Program,m:Datum -> Program,f:Frontier |
         run(w,r,"LetValue"(p,^x."CasesNat"(x,z,^a.?k[a],^u.?m[u])),f)
         |- run(w,r,"MatchNatOr"(p,z,^a.?k[a],^u.?m[u]),f);
-      PairSubject . a:Datum,b:Datum |- nonNatural("Pair"(a,b));
-      CodeSubject . p:Program |- nonNatural("Held"(p));
-      BooleanSubject . x:Datum | boolean(x) |- nonNatural(x);
-      FunctionSubject . x:Datum | function(x) |- nonNatural(x);
+      OtherHead . x:Datum | nonNumber("HeadOnly",x) |- nonNatural(x);
       CaseMiss . w:World,r:Reads,x:Datum,z:Program,k:Datum -> Program,m:Datum -> Program,f:Frontier |
         nonNatural(x), run(w,r,?m[x],f)
         |- run(w,r,"CasesNat"(x,z,^a.?k[a],^u.?m[u]),f);

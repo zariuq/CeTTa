@@ -16,6 +16,14 @@ It admits at most five parameters and refuses expressions beyond its register
 capacity. Pointer operations, allocation, loops and calls remain outside this
 initial profile. Other Cesta and standard C code retain the ordinary C route.
 
+This optional experiment targets the original P0 runtime. Set TISA_RUNTIME
+to the directory containing its tisa/tisa_core.c. The higher-order Transform
+runtime in CeTTa has a different frame and budget interface. In particular,
+the P0 entry clears prior use and treats zero as an unlimited allowance.
+An entry with explicit funding can report exhaustion at zero. The two
+interfaces cannot be substituted without choosing how to carry work across
+calls.
+
 The emitted function uses the existing t-ISA runtime-frame argument followed by
 its scalar arguments. Its scalar result is available in RAX and frame.ret_val;
 frame.status distinguishes success from exhaustion. Boolean and u32 inputs must
