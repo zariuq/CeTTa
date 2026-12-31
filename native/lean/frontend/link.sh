@@ -11,10 +11,23 @@ esac
 here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$out/lib" "$out/toolchain/bin"
 out=$(cd "$out" && pwd)
+cesta_src=${CESTA_SOURCE:-cesta}
+cesta=${CESTA:-$cesta_src/build/cesta}
+package=$cesta_src/packages/lean
+
+# Read the actual compiled declarations, including their borrowing modes.
+# The checked-in header also serves clients of the standalone package.
+"$lean/bin/lean" --root="$here" -c "$out/CettaKernel.c" -o "$out/CettaKernel.olean" "$here/CettaKernel.lean"
+LEAN_PATH="$out${LEAN_PATH:+:$LEAN_PATH}" "$lean/bin/lean" --run "$package/declarations.lean" CettaKernel > "$out/CettaKernel.h"
+cmp "$out/CettaKernel.h" "$package/examples/CettaKernel.h" || {
+    echo "Lean interface changed. Review the declarations in $out/CettaKernel.h." >&2
+    exit 1
+}
+"$cesta" protocol export "$cesta_src/protocols/ScopedCall.module" Protocols -o "$out/scoped_call.h" --plan "$out/scoped_call.plan"
 
 # Our kernel as one object. All of its names but these few stay inside, for Lean has functions of the same names.
 for part in judge objects compare facts; do
-	$cc -O2 -std=c11 -D_GNU_SOURCE -Isrc -I. -Inative -Inative/tcalc -I"$lean/include" -c "$here/$part.c" -o "$out/$part.o"
+	$cc -O2 -std=c11 -D_GNU_SOURCE -Isrc -I. -Inative -Inative/tcalc -I"$lean/include" -I"$package" -I"$out" -c "$here/$part.c" -o "$out/$part.o"
 done
 # Up to 4.37 a release has GMP, and Lean's large numbers go through it. Later ones have none, and our kernel brings its own.
 gmp=
@@ -30,10 +43,12 @@ rm -f "$out/kernel.all.o"
 
 # Lean's own kernel stays reachable, under other names.
 objcopy --redefine-sym lean_elab_add_decl=lean_elab_add_decl_stock "$lean/lib/lean/libleancpp.a" "$out/lib/libleancpp.a"
-"$lean/bin/lean" --root="$here" -c "$out/CettaKernel.c" "$here/CettaKernel.lean"
 version=$(sha256sum "$out/kernel.o" | cut -c1-32)
-$cc -O2 -fPIC -I"$lean/include" -DKERNEL_VERSION="\"$version\"" -c "$here/host.c" -o "$out/host.o"
-LEAN_CC=$cc "$lean/bin/leanc" -O2 -rdynamic "$out/host.o" "$out/CettaKernel.c" "$out/kernel.o" \
+cp "$here/host.c" "$out/host.c"
+cp "$package/examples/host.c.ownership" "$out/host.c.ownership"
+$cc -O2 -std=gnu11 -fPIC -I"$lean/include" -I"$package" -DKERNEL_VERSION="\"$version\"" -c "$out/host.c" -o "$out/host.o"
+$cc -O2 -std=gnu11 -fPIC -I"$lean/include" -I"$package" -c "$here/gate.c" -o "$out/gate.o"
+LEAN_CC=$cc "$lean/bin/leanc" -O2 -rdynamic "$out/host.o" "$out/gate.o" "$out/CettaKernel.c" "$out/kernel.o" \
 	-L"$out/lib" -L"$lean/lib" -fuse-ld=lld -B"$lean/bin" -o "$out/lean.new"
 
 for part in "$lean"/*; do

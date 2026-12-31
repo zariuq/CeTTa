@@ -12,8 +12,7 @@
 #endif
 #include <lean/lean_gmp.h>
 #endif
-#include <lean/lean.h>
-#undef LeanRef /* there the tag of a memory cell, here what an entry is worth */
+#include "examples/frontend.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -296,7 +295,7 @@ static void mention(lean_object **names, lean_object *name) {
     *names = lean_array_push(*names, name);
 }
 
-LEAN_EXPORT lean_obj_res cetta_mentioned(b_lean_obj_arg terms) {
+LEAN_EXPORT lean_object_res cetta_mentioned(b_lean_obj_arg terms) {
     lean_object *names = lean_mk_empty_array();
     bool number = false, string = false;
     size_t n = 0;

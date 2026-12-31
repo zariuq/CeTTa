@@ -815,12 +815,12 @@ CALLBACKS
   (function apply (calls 0 Read))
   (record Cursor (field ctx (borrow read)) (field next (callback Read)))
 
-A closed callback contract names a typedef of a nonvariadic function-pointer
+A closed callback declaration names a typedef of a nonvariadic function-pointer
 prototype and the complete, nonempty set of functions that may flow into it.
-Each target has a checked body, or an explicit foreign contract, with exactly
-that prototype. All targets share one ownership contract, so a call through
+Each target has a checked body or an explicit foreign declaration with exactly
+that prototype. All targets share one ownership signature, so a call through
 the pointer is checked once against it. Targets receive their state through
-explicit arguments: a function whose effects reach an owned global is refused
+explicit arguments. A function whose effects reach an owned global is refused
 as a target.
 
 A function name, with or without &, denotes that one function. A local
@@ -830,21 +830,41 @@ function of the same name follows the pointer, not the name.
 
 A function-pointer parameter needs (calls INDEX Name). A record field needs
 the (callback Name) mode, or (callback Name nullable). A value may enter
-either one when it is a listed target, or when it already carries a contract
-whose targets are all listed. A nullable field may hold null; every other
-position refuses it.
+either one when it is a listed target, or when it already carries an interface
+whose targets are all listed. A parameter or field accepts null only if
+declared nullable.
 
-An invocation requires a callable known to be non-null, by its contract or by
+An invocation requires a callable known to be non-null, by its declaration or by
 a guard, and of the declared function type. A cast to another function type
 is refused. The callable's storage is borrowed while the arguments are
 evaluated, so an argument cannot replace the function being called.
 
-Context lifetimes use the ordinary contracts. A borrowed context field keeps
+The scoped form confines the right to invoke a callback to one call.
+
+  (callback Observe (targets advance))
+  (function visit (calls 0 Observe scoped) (nullable 0))
+  (function invoke (calls 0 Observe scoped))
+
+Here visit may test its first parameter, call it as step(cursor) or
+(*step)(cursor), or pass it directly to invoke. A checked body cannot
+copy that parameter into a local, save it in a field, take its address,
+return it or pass it to an ordinary callback parameter. The check tracks
+the parameter even when a local uses the same name. The code address
+itself can be static. No result or output can
+name that scoped argument as its lifetime origin. The portable signature
+records the restriction so both sides of a separately compiled call must
+agree. A foreign receiver must honor it for all calls, including errors.
+
+Pass mutable context explicitly as a separate borrow. Where an existing
+host installs a callback temporarily, declare its captured resources in
+the protocol. See protocols/ScopedCall.module and tests/ownership_scoped.metta.
+
+Context lifetimes use the ordinary borrowing rules. A borrowed context field keeps
 its referent alive, a returned record names the input lifetime of each field,
 and a result borrowed from the context blocks writes to it while live.
 A callback that takes ownership of its argument consumes it at the call.
 
-An open callback contract instead names an authoritative C record member:
+An open callback declaration instead names an authoritative C record member.
 
   (callback ReadNext (field Cursor next) (returns-borrow 0 nullable))
   (record Cursor
@@ -1428,10 +1448,14 @@ not test for that. They accept only a value known to be an object: by its
 declaration, by lean_is_scalar, by a function that has read it, or because it
 was just made. A declaration written by hand with lean_obj_res does not say so.
 
-packages/lean/examples/host.c.ownership describes a program that hosts Lean's
-front end and answers one of its questions. Two of its bodies are kept out by
-name, each with the reason. A description beside a source is read by every build
-of it, so it belongs there only if the cesta of that build knows these contracts.
+packages/lean/examples/host.c.ownership describes the host of Lean's front
+end. Its declaration reader borrows the stop function at position 2 and
+initializes accepted, recalled and decided at positions 3, 4 and 5. The host
+separately owns one share of a present cancellation token while it holds
+the gate. The host's command-line main and run are outside the check.
+Synchronization and the native reader remain explicit foreign obligations.
+The frontend build compares the signatures generated from the current Lean
+module with packages/lean/examples/CettaKernel.h before linking.
 
 Not found are a wrong field number, and a number that is read by lean_ctor_get
 and its like where nothing is known of it. The raw representation, arrays of

@@ -1,0 +1,6 @@
+(cesta ownership-unit/1
+  (check-unit)
+  (callback Observe (targets advance))
+  (foreign invoke (calls 0 Observe scoped)
+    (obligation "Calls the supplied observer during this visit and keeps neither argument."))
+  (function visit (calls 0 Observe scoped) (nullable 0)))

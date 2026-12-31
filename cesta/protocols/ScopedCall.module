@@ -1,0 +1,33 @@
+-- A caller lends one input for a synchronous operation. A callback can
+-- borrow it for the duration of that operation. Without a callback the
+-- operation needs neither installation nor cleanup.
+Module ScopedCall {
+  Theory Protocols() {
+    Empty Equations {
+      (ce_scoped_call) == (Protocol "cesta-protocol/2"
+        (Context CeScopedCall)
+        (Hooks
+          (Hook enabled ce_call_enabled guard (Requires) (Uses input) (Proves enabled))
+          (Hook run ce_call_run effect (Requires) (Uses callback) (Proves))
+          (Hook plain ce_call_plain effect (Requires) (Uses input) (Proves)))
+        (Resources
+          (Resource input ce_call_open ce_call_close ce_call_return (BoundOwner ce_call_has_input))
+          (Resource callback ce_call_bind ce_call_unbind ce_call_send
+            (Captures input) (AcquireRequires enabled) (TransferRequires)
+            (BoundOwner ce_call_bound)))
+        (Entry (Facts) (Owns input))
+        (Body
+          (Call enabled
+            (Claim callback
+              (Call run
+                (Discharge callback (Discharge input (Return done)))
+                (Discharge callback (Discharge input (Return raised))))
+              (Discharge input (Return resource_failure)))
+            (Call plain
+              (Discharge input (Return done))
+              (Discharge input (Return raised)))))
+        (Checks (Own input ce_call_has_input) (Own callback ce_call_bound)
+                (Fact enabled ce_call_has_callback)));
+    }
+  }
+}

@@ -420,13 +420,20 @@ bool ce_own_signature(Ownership *o, Function *f, const CeAtom *spec) {
             if (f->result_typed) { f->result_family = 0; f->result_from = -1; f->result_typed = false; }
             continue;
         }
-        if (head(part,"calls") && part->len == 3) {
+        if (head(part,"calls") && (part->len == 3 || part->len == 4)) {
             size_t index;
             Callback *callback = part->items[2]->kind == CE_ATOM_SYMBOL ? ce_own_callback_named(o,part->items[2]->text) : NULL;
             if (!ce_own_natural(part->items[1],&index) || index >= f->entity->type->nparameters || !callback || f->callbacks[index] ||
                 !ce_type_compatible(o->sema,f->entity->type->parameters[index],callback->type))
-                return ce_own_malformed(o,part,"calls requires a function-pointer parameter and matching callback contract");
+                return ce_own_malformed(o,part,"calls requires a function-pointer parameter and matching callback declaration");
             f->callbacks[index] = callback;
+            if (part->len == 4) {
+                if (!symbol(part->items[3],"scoped"))
+                    return ce_own_malformed(o,part,"calls takes only scoped after the callback name");
+                if (!f->scoped_callbacks)
+                    f->scoped_callbacks = ce_alloc(o->arena,f->entity->type->nparameters*sizeof(bool));
+                f->scoped_callbacks[index] = true;
+            }
         } else if (head(part,"obligation") && part->len == 2 && part->items[1]->kind == CE_ATOM_TEXT && part->items[1]->text.len) {
             if (f->obligation.len) return ce_own_malformed(o,part,"duplicate foreign obligation");
             f->obligation = part->items[1]->text;
@@ -833,6 +840,21 @@ bool ce_own_signature(Ownership *o, Function *f, const CeAtom *spec) {
             }
         } else return ce_own_malformed(o,part,"unknown or malformed function ownership contract");
     }
+    /* A signature must not both confine a callback to this invocation and
+       make it the origin of a reference that survives the invocation. */
+    if (f->scoped_callbacks) {
+        size_t n = f->entity->type->nparameters;
+        if (f->result_from >= 0 && (size_t)f->result_from < n && f->scoped_callbacks[f->result_from])
+            return ce_own_malformed(o,spec,"a result cannot borrow a scoped callback");
+        for (size_t i = 0; i < n; ++i)
+            if (f->stores[i] >= 0 && (size_t)f->stores[i] < n && f->scoped_callbacks[f->stores[i]])
+                return ce_own_malformed(o,spec,"an output cannot borrow a scoped callback");
+        for (size_t i = 0; i < f->nposts+f->nresults; ++i) {
+            const FieldPost *p = i < f->nposts ? f->posts+i : f->results+(i-f->nposts);
+            if (p->source >= 0 && (size_t)p->source < n && f->scoped_callbacks[p->source])
+                return ce_own_malformed(o,spec,"a field cannot borrow a scoped callback");
+        }
+    }
     if (f->foreign && !f->obligation.len) return ce_own_malformed(o,spec,"foreign function requires a named obligation");
     if (f->retention.declaration && !f->result_family)
         return ce_own_malformed(o,f->retention.declaration,"retains requires an owned result");
@@ -1134,7 +1156,8 @@ bool ce_own_write_signature_as(Ownership *o, FILE *destination, Function *f, boo
         } else if (f->reallocates[i]) fputs(" (static nonnull)",destination);
         else if (f->callbacks[i] && portable) {
             fputs(" (callback ",destination); ce_own_abi_text(destination,f->callbacks[i]->name);
-            fprintf(destination," %s)",f->nullable[i] ? "nullable" : "nonnull");
+            fprintf(destination," %s%s)",f->nullable[i] ? "nullable" : "nonnull",
+                f->scoped_callbacks && f->scoped_callbacks[i] ? " scoped" : "");
         }
         else if (f->callbacks[i]) fprintf(destination," (static %s)",f->nullable[i] ? "nullable" : "nonnull");
         else if (f->opaques[i])

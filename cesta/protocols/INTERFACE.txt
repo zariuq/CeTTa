@@ -126,6 +126,35 @@ MeTTapedia's ExecutableProtocol.Resources checker in addition to the ordinary
 and instrumented protocol checks. Hook conformance, scheduler fairness and the
 truth of native predicates remain separate obligations.
 
+Scoped captures
+---------------
+
+In version two a resource can borrow others for its entire lifetime.
+
+    (Resource callback bind unbind publish (Captures input budget))
+
+Acquire the callback inside this invocation while holding both input and
+budget. Neither can be released or transferred until the callback has
+been discharged. The callback itself cannot be transferred. A failed
+acquisition creates no obligation to unbind it. The reader rejects unknown,
+duplicate and cyclic dependencies. Each use includes the transitive
+dependencies, also in the generated ownership checks.
+
+ScopedCall.module gives one protocol for a borrowed input with an optional
+callback. Every path returns the input. After successful installation the
+binding is cleared on either reply before the input is returned. The plain
+path performs no callback operations. Native hooks must bind the right
+context, wait for their outstanding work and clear the binding as declared.
+The tests in tests/ownership/scoped pass a function and an explicit cursor.
+The Lean host uses the same protocol with a serialized question.
+
+The corresponding general result in MeTTapedia is
+GSLT.LanguageDef.ExecutableProtocol.Capture.check_iff. For an admitted
+body with distinct owner tokens and no self-captures, the local tests
+characterize closure under capture at every position on both branches.
+The native reader also rejects cyclic declarations and requires acquisition
+of each scoped resource within the call.
+
 Statements
 ----------
 

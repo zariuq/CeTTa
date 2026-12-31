@@ -1,0 +1,7 @@
+(cesta ownership-interface/1
+  ; Depending on the system headers these have either inline bodies
+  ; (fortified stdio) or declarations only. Both have the same effects.
+  (unchecked snprintf (buffer 0) (variadic-read)
+    (obligation "Writes at most the specified number of bytes and retains none of its arguments."))
+  (unchecked fprintf (opaque 0) (variadic-read)
+    (obligation "Writes to the stream and retains none of its arguments.")))

@@ -9,6 +9,8 @@
 typedef lean_object * lean_object_res;
 typedef lean_object * lean_tagged_res;
 
+/* A host with its own kernel may share some of Lean's C symbol names. */
+#ifndef CESTA_LEAN_TYPES_ONLY
 /* Functions that Lean's library reaches by their C names. The marks are those
    of the Lean declarations: a parameter written with @& is borrowed there. */
 
@@ -95,4 +97,5 @@ LEAN_EXPORT lean_object_res lean_environment_add(lean_obj_arg env, lean_obj_arg 
 LEAN_EXPORT lean_object_res lean_environment_mark_quot_init(lean_obj_arg env);
 LEAN_EXPORT uint8_t lean_environment_quot_init(lean_obj_arg env);
 
+#endif
 #endif

@@ -1,6 +1,7 @@
 /* The same declarations from Lean's memory and as text. Both forms have to give the kernel the same records.
  * Nothing is checked here: a term is what it is made of, in one store for both. */
 #include "native/lean/frontend/objects.h"
+#include "examples/frontend.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -64,7 +65,7 @@ static const char *difference(const Copy *a, const LeanDeclForm *x, const Copy *
 }
 
 /* What differs, or nothing. */
-const char *cetta_lean_compare(void *blocks, const char *text, size_t length) {
+const char *cetta_lean_compare(b_lean_obj_arg blocks, const char *text, size_t length) {
     static const CettaLeanCliOpts options = {.profile = CETTA_LEAN_PROFILE_OPEN, .max_steps = UINT64_MAX};
     LeanKernel k;
     Record a = {0}, b = {0};

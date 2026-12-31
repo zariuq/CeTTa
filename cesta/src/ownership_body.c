@@ -1432,8 +1432,28 @@ static bool overflow_builtin(Ownership *o, const CeTree *t, Reference *out) {
     return true;
 }
 
+/* In (*f)(x) the function designator decays back to f. Keep every
+   indirection that actually fetches an object, including a callback
+   slot, so the ordinary storage and non-null checks still apply. */
+static const CeTree *invoked(Ownership *o, const CeTree *call) {
+    const CeTree *t = call->children[0];
+    while (kind(o,t) == CE_K_Indirection) {
+        const CeExpr *e = typed(o,t);
+        if (!e || e->type->kind != CE_T_FUNCTION) break;
+        t = t->children[0];
+    }
+    return t;
+}
+
 static bool call_with_record(Ownership *o, const CeTree *t, Reference *out, const Place *result_place) {
-    CeEntity *callee = named_variable(o,t->children[0]);
+    const CeTree *designator = invoked(o,t);
+    CeEntity *callee = named_variable(o,designator);
+    /* Clang type-checks this operand but never evaluates it. It lends no
+       permissions and cannot acquire a share, release one or prove a guard. */
+    if (callee && callee->kind == CE_ENTITY_BUILTIN && ce_is(callee->name,"__builtin_assume")) {
+        *out = (Reference){.null=true,.via=SIZE_MAX};
+        return true;
+    }
     if (callee && callee->kind == CE_ENTITY_BUILTIN && (ce_is(callee->name,"__builtin_add_overflow") ||
         ce_is(callee->name,"__builtin_sub_overflow") || ce_is(callee->name,"__builtin_mul_overflow")))
         return overflow_builtin(o,t,out);
@@ -1444,19 +1464,19 @@ static bool call_with_record(Ownership *o, const CeTree *t, Reference *out, cons
     size_t callee_guard = SIZE_MAX;
     if (!f) {
         Reference callable;
-        if (!expression(o,t->children[0],&callable)) return false;
+        if (!expression(o,designator,&callable)) return false;
         if (callable.null || callable.nullable) return ce_own_fail(o,t,"callback invocation requires a non-null callable");
         f = callable.target ? callable.target : callable.callback ? callback_prototype(callable.callback) : NULL;
         if (callable.callback) for (size_t i = 0; i < callable.callback->len; ++i)
             if (!callable.callback->targets[i]->use) callable.callback->targets[i]->use = t;
-        const CeExpr *callee_type = typed(o,t->children[0]);
+        const CeExpr *callee_type = typed(o,designator);
         if (f && (!callee_type || !pointer(callee_type->type) ||
             !ce_type_compatible(o->sema,callee_type->type->base,f->entity->type)))
             return ce_own_fail(o,t,"callback invocation cannot change its function type");
         if (f && f->global_effects) for (size_t i = 0; i < o->sema->nentities; ++i)
             if (f->global_effects[i]) return ce_own_fail(o,t,"callback effects must use explicit context, not owned globals");
         Place slot;
-        if (!place(o,t->children[0],&slot)) return false;
+        if (!place(o,designator,&slot)) return false;
         Reference storage = {slot.range,slot.via,slot.exact,false,false,0,0,0,NULL,NULL};
         if (!borrow(o,t,storage,false,&callee_guard)) return false;
     }
@@ -4195,8 +4215,49 @@ static StoredField *interface_part_cell(Ownership *o, Function *f, size_t index,
     return field_cell(o,site,part->field,storage);
 }
 
+/* A scoped callback can designate static code whose environment is lent
+   for this call alone. Check the uses of the bound parameter, including
+   its address, before the ordinary checker treats the code as static.
+   The permission applies to the operand itself, never a subexpression. */
+static bool scoped_uses(Ownership *o, const Function *f, const CeTree *t, bool allowed) {
+    unsigned k = kind(o,t);
+    if (k == CE_K_Var) {
+        CeEntity *v = named_variable(o,t);
+        for (size_t i = 0; !allowed && v && i < f->nparameters; ++i)
+            if (f->scoped_callbacks[i] && f->parameters[i] == v)
+                return ce_own_fail(o,t,"scoped callback may only be tested, called or forwarded to a scoped parameter");
+        return true;
+    }
+    if (k == CE_K_Call) {
+        const CeTree *designator = invoked(o,t);
+        if (!scoped_uses(o,f,designator,true)) return false;
+        const CeTree *args = t->children[1];
+        if (kind(o,args) != CE_K_Arguments) return true;
+        CeEntity *callee = named_variable(o,designator);
+        const Function *to = callee && callee->kind == CE_ENTITY_FUNCTION ?
+            ce_own_function_named(o,callee->name) : NULL;
+        const CeTree *list = args->children[0];
+        for (size_t i = 0; i < list->len; ++i) {
+            bool scoped = to && to->scoped_callbacks && i < to->entity->type->nparameters && to->scoped_callbacks[i];
+            if (!scoped_uses(o,f,list->children[i],scoped)) return false;
+        }
+        return true;
+    }
+    for (size_t i = 0; i < t->len; ++i) {
+        bool test = k == CE_K_Not || k == CE_K_And || k == CE_K_Or ||
+            (i == 0 && (k == CE_K_If || k == CE_K_IfElse || k == CE_K_While || k == CE_K_Conditional));
+        if (k == CE_K_Equal || k == CE_K_NotEqual) {
+            const CeExpr *other = typed(o,t->children[1-i]);
+            test = other && other->null_pointer;
+        }
+        if (!scoped_uses(o,f,t->children[i],test)) return false;
+    }
+    return true;
+}
+
 bool ce_own_function_body(Ownership *o, Function *f) {
     o->function = f;
+    if (f->scoped_callbacks && !scoped_uses(o,f,f->body,false)) return false;
     o->nheap_buffers = 0;   /* root names are per function */
     o->noutputs = 0;        /* output-initialization facts are per function */
     if (ce_own_record_spec(o,f->entity->type->base) && !f->nresults)

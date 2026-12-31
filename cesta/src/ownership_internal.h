@@ -205,6 +205,9 @@ struct Function {
     Reference *originals;
     int result_input;
     Callback **callbacks;
+    /* A scoped parameter can be called or forwarded to another such
+       parameter. Its code address does not confer a lasting right to use it. */
+    bool *scoped_callbacks;
     /* The first place a checked body calls or names the function. */
     const CeTree *use;
     bool interface_callable;

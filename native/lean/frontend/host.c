@@ -1,12 +1,11 @@
 /* The program `lean` with another kernel. Its command line and all that follows from it are Lean's own: this
  * file does what the main function of Lean does, and takes the place of the two functions that ask the kernel. */
 #include <getopt.h>
-#include <lean/lean.h>
-#include <pthread.h>
+#include "cesta_lean.h"
+#include "examples/frontend.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 extern char **lean_setup_args(int, char **);
 extern lean_obj_res lean_init_search_path(void);
@@ -18,14 +17,6 @@ extern uint32_t lean_shell_options_get_num_threads(lean_obj_arg);
 extern lean_obj_res lean_shell_main(lean_obj_arg arguments, lean_obj_arg options);
 
 extern lean_obj_res initialize_CettaKernel(uint8_t builtin);
-extern lean_obj_res cetta_kernel_setup(lean_obj_arg path);
-extern lean_obj_res cetta_kernel_report(void);
-extern lean_obj_res cetta_kernel_add_decl(lean_obj_arg env, size_t beats, size_t depth, lean_obj_arg decl, lean_obj_arg cancel);
-extern uint8_t cetta_kernel_is_cancelled(lean_obj_arg token);
-extern _Bool lean_facts_open(const char *path);
-extern const char *cetta_lean_judge(_Bool quick, b_lean_obj_arg blocks, _Bool (*stop)(void), size_t *accepted, size_t *recalled, _Bool *decided);
-extern void cetta_lean_forget(_Bool quick);
-extern const char *cetta_lean_compare(b_lean_obj_arg blocks, const char *text, size_t length);
 
 /* Lean lends the declaration and the last argument. An exported Lean function takes its arguments for its own. */
 LEAN_EXPORT lean_obj_res lean_elab_add_decl(lean_obj_arg env, size_t beats, size_t depth, b_lean_obj_arg decl, b_lean_obj_arg cancel) {
@@ -34,45 +25,41 @@ LEAN_EXPORT lean_obj_res lean_elab_add_decl(lean_obj_arg env, size_t beats, size
     return cetta_kernel_add_decl(env, beats, depth, decl, cancel);
 }
 
-/* One question at a time. In an editor a text changes while its last version is still being checked. Then the answer is
- * not wanted any more, and neither who asked nor who waits holds up the others. */
-static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
-static lean_object *token; /* of the question at hand, if it can be cancelled */
-
-static _Bool is_cancelled(b_lean_obj_arg t) {
-    if (!t) return 0;
+/* An exported Lean function consumes a share for each poll. */
+static bool is_cancelled(b_lean_obj_arg t) {
     lean_inc(t);
     return cetta_kernel_is_cancelled(t);
 }
-static _Bool is_given_up(void) { return is_cancelled(token); }
+static bool is_given_up(void) { return cetta_gate_poll(is_cancelled); }
 
-/* The caller holds CANCEL until it leaves. */
+/* Waiting borrows the option. Only successful entry retains its child. */
 LEAN_EXPORT uint8_t cetta_kernel_enter(b_lean_obj_arg cancel) {
-    lean_object *t = lean_is_scalar(cancel) ? NULL : lean_ctor_get(cancel, 0);
+    if (cetta_gate_owned()) return 0;
+    if (lean_is_scalar(cancel)) {
+        cetta_gate_lock();
+        cetta_gate_install(lean_box(0));
+        return 1;
+    }
+    lean_object *t = lean_ctor_get(cancel, 0);
     while (!is_cancelled(t)) {
-        struct timespec until;
-        clock_gettime(CLOCK_REALTIME, &until);
-        if ((until.tv_nsec += 5000000) >= 1000000000) {
-            until.tv_nsec -= 1000000000;
-            ++until.tv_sec;
-        }
-        if (pthread_mutex_timedlock(&gate, &until)) continue;
-        token = t;
+        if (!cetta_gate_try()) continue;
+        lean_inc(t);
+        cetta_gate_install(t);
         return 1;
     }
     return 0;
 }
-LEAN_EXPORT lean_obj_res cetta_kernel_leave(void) {
-    token = NULL;
-    pthread_mutex_unlock(&gate);
+LEAN_EXPORT lean_tagged_res cetta_kernel_leave(void) {
+    lean_object *old = cetta_gate_take();
+    lean_dec(old);
     return lean_box(0);
 }
-LEAN_EXPORT lean_obj_res cetta_kernel_forget(uint8_t quick) {
+LEAN_EXPORT lean_tagged_res cetta_kernel_forget(uint8_t quick) {
     cetta_lean_forget(quick);
     return lean_box(0);
 }
 
-LEAN_EXPORT lean_obj_res cetta_kernel_judge(uint8_t quick, b_lean_obj_arg blocks, uint64_t turn) {
+LEAN_EXPORT lean_object_res cetta_kernel_judge(uint8_t quick, b_lean_obj_arg blocks, uint64_t turn) {
     size_t accepted, recalled;
     _Bool decided;
     (void)turn;
@@ -89,15 +76,15 @@ LEAN_EXPORT lean_obj_res cetta_kernel_judge(uint8_t quick, b_lean_obj_arg blocks
     return said;
 }
 
-LEAN_EXPORT lean_obj_res cetta_kernel_compare(b_lean_obj_arg blocks, b_lean_obj_arg text, uint64_t turn) {
+LEAN_EXPORT lean_object_res cetta_kernel_compare(b_lean_obj_arg blocks, b_lean_obj_arg text, uint64_t turn) {
     (void)turn;
     const char *what = cetta_lean_compare(blocks, lean_string_cstr(text), lean_string_size(text) - 1);
     return lean_mk_string(what ? what : "");
 }
 
 /* KERNEL_VERSION is the digest of our kernel's object file. */
-LEAN_EXPORT lean_obj_res cetta_kernel_version(b_lean_obj_arg unit) {
-    (void)unit;
+LEAN_EXPORT lean_object_res cetta_kernel_version(lean_obj_arg unit) {
+    lean_dec(unit);
     return lean_mk_string(KERNEL_VERSION);
 }
 

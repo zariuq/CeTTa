@@ -1216,6 +1216,7 @@ static bool string_literal(Elab *e, const CeTree *node, CeExpr **out) {
 typedef struct { const char *name, *signature; bool variadic; } Builtin;
 static const Builtin builtins[] = {
     {"__builtin_expect","lll",false}, {"__builtin_dynamic_object_size","zPi",false},
+    {"__builtin_assume","vb",false},
     {"__builtin_frame_address","pu",false}, {"__builtin_return_address","pu",false},
     {"__builtin_prefetch","vP",true}, {"__builtin_stack_address","p",false},
     {"__builtin_stack_save","p",false}, {"__builtin_stack_restore","vp",false},
@@ -1266,6 +1267,7 @@ static CeType *signature_type(Elab *e, char code) {
 }
 static CeType *builtin_function(Elab *e, CeText name) {
     for (size_t i = 0; i < sizeof(builtins)/sizeof(*builtins); ++i) if (ce_is(name,builtins[i].name)) {
+        if (ce_is(name,"__builtin_assume") && !e->sema->clang) return NULL;
         const char *sig = builtins[i].signature;
         CeType *f = ce_type_new(e->sema,CE_T_FUNCTION);
         f->base = signature_type(e,sig[0]);

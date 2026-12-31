@@ -104,6 +104,10 @@ void lean_source_close(LeanSource *);
 /* A history can read any source. The input is what OPEN takes. */
 typedef LeanSource *LeanOpenSource(LeanKernel *, void *input, const LeanReceiver *);
 LeanVerdict lean_history_take(LeanHistory *, LeanOpenSource *open, void *input, const CettaLeanCliOpts *);
+/* The waiting thread may lend its poll function for this visit. A null
+ * poll waits for completion without periodic wakeups. */
+LeanVerdict lean_history_take_with_poll(LeanHistory *, LeanOpenSource *, void *,
+                                        const CettaLeanCliOpts *, bool (*poll)(void));
 
 static inline bool lean_malformed(LeanKernel *k) {
     return lean_fail(k, LEAN_REFUSE, "malformed export");

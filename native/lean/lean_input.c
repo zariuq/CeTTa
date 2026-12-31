@@ -721,12 +721,17 @@ static void read_on_worker(CettaDeepCall *call) {
 
 /* Comparison and evaluation recurse as deeply as the terms nest. So an
  * export is read on a stack that leaves room for that, whoever asks. */
-LeanVerdict lean_history_take(LeanHistory *h, LeanOpenSource *open, void *input, const CettaLeanCliOpts *opts) {
+LeanVerdict lean_history_take_with_poll(LeanHistory *h, LeanOpenSource *open, void *input,
+                                        const CettaLeanCliOpts *opts, bool (*poll)(void)) {
     Reading r = {h, open, input, opts, cetta_name_context_current()};
     CettaDeepCall call = {.run=read_on_worker, .context=&r};
-    if (!cetta_deep_call(&call, eval_native_interrupted)) read_export(h, open, input, opts);
+    if (!cetta_deep_call(&call, poll)) read_export(h, open, input, opts);
     measure_stack(&h->kernel); /* what the caller does with the kernel next runs on its own stack */
     return h->kernel.status;
+}
+
+LeanVerdict lean_history_take(LeanHistory *h, LeanOpenSource *open, void *input, const CettaLeanCliOpts *opts) {
+    return lean_history_take_with_poll(h, open, input, opts, eval_native_interrupted);
 }
 
 LeanVerdict lean_history_read(LeanHistory *h, FILE *input, const CettaLeanCliOpts *opts) {

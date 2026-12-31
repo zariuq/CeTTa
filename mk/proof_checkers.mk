@@ -32,12 +32,31 @@ cetta-lean cetta-proofs: $(TCALC_ARCHIVE) $(TCALC_SOLVER_IMAGES)
 #   make test-lean-frontend LEAN_TOOLCHAIN=DIR
 LEAN_FRONTEND_DIR ?= runtime/lean-frontend
 LEAN_FRONTEND = $(LEAN_FRONTEND_DIR)/toolchain/bin/lean
-.PHONY: lean-frontend test-lean-frontend
+# A change of Lean release changes both the borrowed arguments and the
+# libraries used by the shell. Recheck the interface even when none of
+# the sources in the checkout changed.
+ifneq ($(strip $(LEAN_TOOLCHAIN)),)
+LEAN_FRONTEND_RELEASE := $(LEAN_FRONTEND_DIR)/release.identity
+$(LEAN_FRONTEND_RELEASE): FORCE
+	@sh tools/generated_artifact.sh record "$@" -- \
+		"$(abspath $(LEAN_TOOLCHAIN))/bin/lean" "$(abspath $(LEAN_TOOLCHAIN))/include/lean/lean.h" \
+		"$(abspath $(LEAN_TOOLCHAIN))/include/lean/version.h"
+endif
+.PHONY: lean-frontend test-lean-frontend test-cesta-lean-host
 lean-frontend: $(LEAN_FRONTEND)
-$(LEAN_FRONTEND): $(addprefix native/lean/frontend/,CettaKernel.lean host.c judge.c objects.c objects.h compare.c \
-		facts.c facts.h link.sh) \
+LEAN_BRIDGE_INPUTS = $(addprefix $(CESTA_SOURCE)/packages/lean/,cesta_lean.h cesta_lean.h.ownership declarations.lean \
+		examples/frontend.h examples/frontend.h.ownership examples/CettaKernel.h examples/host.c.ownership)
+LEAN_HOST_OBJECTS = $(addprefix $(LEAN_FRONTEND_DIR)/,kernel.o gate.o)
+$(LEAN_FRONTEND) $(LEAN_HOST_OBJECTS) &: $(LEAN_FRONTEND_RELEASE) \
+		$(addprefix native/lean/frontend/,CettaKernel.lean host.c gate.c judge.c objects.c objects.h compare.c \
+		facts.c facts.h link.sh) $(LEAN_BRIDGE_INPUTS) $(CESTA_SOURCE)/protocols/ScopedCall.module $(CESTA) \
 		$(call proof_program_objects,$(LEAN_PROGRAM_SRC)) $(TCALC_ARCHIVE) $(TCALC_SOLVER_IMAGES)
-	sh native/lean/frontend/link.sh "$(LEAN_TOOLCHAIN)" $(LEAN_FRONTEND_DIR) "$(CC)" $(filter %.o,$^) $(TCALC_ARCHIVE)
+	CESTA_SOURCE="$(abspath $(CESTA_SOURCE))" sh native/lean/frontend/link.sh "$(LEAN_TOOLCHAIN)" $(LEAN_FRONTEND_DIR) "$(CC)" $(filter %.o,$^) $(TCALC_ARCHIVE)
+LEAN_TEST_RUNNER ?= $(BIN)
+test-cesta-lean-host: $(LEAN_FRONTEND) $(LEAN_HOST_OBJECTS) $(LEAN_TEST_RUNNER)
+	$(abspath $(LEAN_TEST_RUNNER)) --quiet --lang petta --no-results cesta/tests/lean_host.metta \
+		"$(abspath $(CESTA))" "$(abspath $(LEAN_TOOLCHAIN))" "$(abspath $(LEAN_FRONTEND_DIR))"
+
 test-lean-frontend: $(LEAN_FRONTEND)
 	@python3 -B tests/lean/frontend/check_frontend.py "$(abspath $(LEAN_FRONTEND_DIR))/toolchain"
 	@python3 -B tests/lean/frontend/check_objects.py "$(abspath $(LEAN_FRONTEND_DIR))/toolchain"

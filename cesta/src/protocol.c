@@ -16,7 +16,7 @@ typedef struct {
 } Hook;
 typedef struct {
     CeText id, acquire, release, transfer;
-    Names acquire_requires, transfer_requires;
+    Names acquire_requires, transfer_requires, captures;
     CeText owner;
 } Resource;
 typedef struct { CeText fact; Names instances; } Dependency;
@@ -202,8 +202,8 @@ static bool read_protocol(Protocols *ps, CeText id, CeAtom *a, Protocol *p, CeEr
     }
     for (size_t i = 0; i < p->nresources; ++i) {
         const CeAtom *r = rs->items[i+1]; Resource *resource = &p->resources[i];
-        if (!form(r,"Resource") || r->len < 5 || (!p->bound && r->len != 5 && r->len != 7) || (p->bound && r->len > 8))
-            return ce_error(e,r->offset,"Resource takes four names and optional AcquireRequires/TransferRequires/BoundOwner clauses");
+        if (!form(r,"Resource") || r->len < 5 || (!p->bound && r->len != 5 && r->len != 7) || (p->bound && r->len > 9))
+            return ce_error(e,r->offset,"Resource takes four names and optional AcquireRequires/TransferRequires/BoundOwner/Captures clauses");
         if (!name(r->items[1],&resource->id,e) ||
             !name(r->items[2],&resource->acquire,e) || !name(r->items[3],&resource->release,e) ||
             !name(r->items[4],&resource->transfer,e) ||
@@ -217,6 +217,9 @@ static bool read_protocol(Protocols *ps, CeText id, CeAtom *a, Protocol *p, CeEr
             } else if (form(r->items[j],"TransferRequires") && !transfer_requires) {
                 transfer_requires = true;
                 if (!names(ps,r->items[j],"TransferRequires",&resource->transfer_requires,e)) return false;
+            } else if (p->bound && form(r->items[j],"Captures") && !resource->captures.len) {
+                if (!names(ps,r->items[j],"Captures",&resource->captures,e)) return false;
+                if (!resource->captures.len) return ce_error(e,r->offset,"Captures requires at least one resource");
             } else if (p->bound && form(r->items[j],"BoundOwner") && !owner && r->items[j]->len == 2) {
                 owner = true;
                 if (!name(r->items[j]->items[1],&resource->owner,e) || !callable_name(resource->owner,r->items[j]->offset,e)) return false;
@@ -303,8 +306,28 @@ static bool read_protocol(Protocols *ps, CeText id, CeAtom *a, Protocol *p, CeEr
         }
     }
     if (p->bound) {
+        /* Compute each finite capture closure once. Every subsequent use
+           needs its owners, including the owners of a borrowed context. */
+        for (size_t i = 0; i < p->nresources; ++i) {
+            Resource *r = &p->resources[i];
+            if (!r->captures.len) continue;
+            if (find(p->entry_owned,r->id) != SIZE_MAX)
+                return ce_error(e,entry->offset,"a scoped resource must be acquired inside this call");
+            for (size_t j = 0; j < r->captures.len; ++j) {
+                size_t k = resource_index(p,r->captures.items[j]);
+                if (k == SIZE_MAX) return ce_error(e,rs->items[i+1]->offset,"captures an undeclared resource");
+                if (k == i) return ce_error(e,rs->items[i+1]->offset,"cyclic resource capture");
+                Names parents = p->resources[k].captures;
+                for (size_t t = 0; t < parents.len; ++t) add(ps,&r->captures,parents.items[t]);
+            }
+        }
         for (size_t i = 0; i < p->nhooks; ++i) {
             Hook *hook = &p->hooks[i];
+            size_t direct = hook->uses.len;
+            for (size_t j = 0; j < direct; ++j) {
+                Names needs = p->resources[resource_index(p,hook->uses.items[j])].captures;
+                for (size_t k = 0; k < needs.len; ++k) add(ps,&hook->uses,needs.items[k]);
+            }
             for (size_t j = 0; j < hook->reads.len; ++j)
                 if (find(p->instances,hook->reads.items[j]) == SIZE_MAX)
                     return ce_error(e,hs->items[i+1]->offset,"hook reads an undeclared resource instance");
@@ -420,6 +443,9 @@ static bool check_body(Protocols *ps, Protocol *p, const CeAtom *a, State s,
     bool claim = form(a,"Acquire") || (p->bound && (form(a,"Claim") || form(a,"Resume")));
     if (claim) {
         if (a->len != 4 || s.owned[r]) return ce_error(e,a->offset,"Acquire/Claim/Resume needs an unowned resource and two branches");
+        for (size_t i = 0; i < resource->captures.len; ++i)
+            if (!s.owned[resource_index(p,resource->captures.items[i])])
+                return ce_error(e,a->offset,"a captured resource must be live before acquisition");
         for (size_t i = 0; i < resource->acquire_requires.len; ++i)
             if (!s.facts[find(p->facts,resource->acquire_requires.items[i])])
                 return ce_error(e,a->offset,"resource acquisition requires an unestablished fact");
@@ -432,6 +458,12 @@ static bool check_body(Protocols *ps, Protocol *p, const CeAtom *a, State s,
     bool transfer = form(a,"Transfer") || (p->bound && form(a,"TransferTo"));
     if (release || transfer) {
         if (a->len != 3 || !s.owned[r]) return ce_error(e,a->offset,"Release/Transfer needs an owned resource and a continuation");
+        if (transfer && resource->captures.len)
+            return ce_error(e,a->offset,"a scoped resource cannot escape by transfer");
+        for (size_t i = 0; i < p->nresources; ++i)
+            if (s.owned[i] && find(p->resources[i].captures,id) != SIZE_MAX)
+                return ce_error(e,a->offset,"resource still captured by %.*s",
+                    (int)p->resources[i].id.len,p->resources[i].id.data);
         if (transfer) for (size_t i = 0; i < resource->transfer_requires.len; ++i)
             if (!s.facts[find(p->facts,resource->transfer_requires.items[i])])
                 return ce_error(e,a->offset,"resource transfer requires an unestablished fact");
@@ -534,6 +566,7 @@ static CeAtom *instrument_body(Protocols *ps, Protocol *p, const CeAtom *body, C
         next->items[3] = validate(ps,p,"own",r->id,false,
             instrument_body(ps,p,body->items[3],reply_key(ps,r->acquire,false),state,loop));
         next = validate(ps,p,"own",r->id,false,next);
+        next = validate_names(ps,p,"own",r->captures,next);
         return validate_names(ps,p,"fact",r->acquire_requires,next);
     }
     bool transfer = form(body,"Transfer") || form(body,"TransferTo");
@@ -541,6 +574,7 @@ static CeAtom *instrument_body(Protocols *ps, Protocol *p, const CeAtom *body, C
     after.effect |= transfer;
     CeAtom *next = node(ps,"VoidCall",transfer ? r->transfer : r->release,3);
     next->items[2] = validate(ps,p,"own",r->id,false,instrument_body(ps,p,body->items[2],key,after,loop));
+    next = validate_names(ps,p,"own",r->captures,next);
     if (transfer) next = validate_names(ps,p,"fact",r->transfer_requires,next);
     return validate(ps,p,"own",r->id,true,next);
 }

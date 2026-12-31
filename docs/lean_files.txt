@@ -22,6 +22,31 @@ the project itself:
     elan toolchain link cetta runtime/lean-frontend/toolchain
     lake +cetta build
 
+THE LEAN AND C INTERFACE
+
+    make test-cesta-lean-host LEAN_TOOLCHAIN=DIR
+
+The frontend build extracts CettaKernel's imported and exported function
+signatures from Lean's compiler. It compares the result in
+runtime/lean-frontend/CettaKernel.h with cesta/packages/lean/examples/CettaKernel.h.
+Review any differences before updating the package header. The host and
+reader include these same declarations. The default Cesta build checks
+the host's ownership rules. Both build modes use Cesta to generate the
+reader's temporary callback from cesta/protocols/ScopedCall.module.
+
+Waiting borrows the caller's token. Successful entry keeps a share until
+leave, across any number of judgments. Each poll hands a separate share
+to Lean. Only the calling thread polls the token. A worker sees the
+interrupt flag for its call. The caller waits for the worker and removes
+the callback before publishing results or discarding a history. On leave
+it detaches the token, unlocks, then releases the share, so a finalizer
+can reenter. With no token, both waits can block without periodic polling.
+
+The gate and the native reader implement the synchronization rules. The
+test exercises those boundaries with real reference counts, cancellation,
+failed worker creation and a new question after release. It also checks
+one accepted and one rejected file with the linked frontend.
+
 WHAT IS CHECKED
 
 Before a declaration our kernel gets all that it rests on, down to the first
