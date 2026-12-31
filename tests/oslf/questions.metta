@@ -7,7 +7,8 @@
 !(import! &self "notation.metta")
 
 (= (questions:strategies $bin $dir)
-   (let* ((ok (control:unselected $bin $dir))
+   (let* ((ok (control:journey $bin $dir))
+          (ok (control:unselected $bin $dir))
           ((ok ok) (control:source $bin $dir))
           ((ok ok ok ok) (control:recursive $bin))
           (ok (control:words $bin))

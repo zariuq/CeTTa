@@ -4,6 +4,12 @@ Executable OSLF
 Start with docs/oslf-start.txt to write a language, ask three questions
 and check a counterexample after changing a rule.
 
+The walkthrough and paper connect the CeTTa commands to the Lean
+definitions and proofs in MeTTapedia.
+
+    https://github.com/zariuq/MeTTapedia/blob/main/lean/mettapedia/Mettapedia/OSLF/README.md
+    https://github.com/zariuq/MeTTapedia/blob/main/papers/OSLF.pdf
+
 The same library answers questions in the standalone program and in CeTTa.
 It reads a presentation as data. It requires no MeTTa evaluator, guest
 language installation, Lean environment or network service.
@@ -115,6 +121,11 @@ C library
 
 The oslf build produces runtime/liboslf.a. Include native/oslf/oslf.h.
 The archive contains the GSLT reader, Cesta's parser and Transform.
+For a client in coin.c, the Linux link command is
+
+    cc -std=c11 -Inative/oslf coin.c runtime/liboslf.a \
+        -Wl,--gc-sections -pthread -o coin
+
 The host links the same GSLT and OSLF objects with its own build of
 Transform. An installation holds its declarations until cetta_oslf_close.
 Use cetta_oslf_open for the ordinary reading and
@@ -379,6 +390,9 @@ status (derivations unfinished (size)). Only complete witnesses before
 the cut are kept. A cut cannot establish that the list is exhaustive.
 These units differ from the premise fuel and certificate hints in Lean.
 
+Selecting an evaluation order
+-----------------------------
+
 An evaluation strategy can forbid a firing or allow inspection inside
 a larger term. A proof-search strategy can leave some inferences out.
 On a module with attached Strategy blocks the ordinary question asks
@@ -405,7 +419,7 @@ refuted. App Ok Ok is stuck here. Observing the selected relation
 requires a control state as the subject. Original guest judgments are
 still available in the extended language.
 
-Eval and Focus define ordered contexts. A step contracts a guest rule
+Eval and Focus define ordered contexts. A step applies a guest rule
 at the root or in the first demanded field still evaluating. Returning
 a value takes a final step. The label (under Act1_0 (rule Beta)) selects
 the root Beta contraction of the example. Labels are in --ntt.
@@ -458,6 +472,50 @@ A missing row can only justify moving on if its table is closed.
 A Given block directs proof search. It cannot be selected as a term
 evaluation order. A proof-search cutoff never changes the raw theory.
 
+Choosing a move against every reply
+-----------------------------------
+
+In examples/oslf/Journey.module a robot chooses between walking to the
+door and waiting in the hall. At the door the weather decides where
+the robot lands. A path home exists from the door, but a gust can also
+send the robot into a pit. In the hall the robot can simply go home.
+
+    p=examples/oslf/Journey.module
+    win='(mu X (or (is Home) (or (and (typed Robot) (dia X))
+      (and (typed Weather) (and (dia top) (box X))))))'
+    must='(mu X (or (is Home) (and (dia top) (box X))))'
+    runtime/oslf "$p" '(reach Home)' Start 12
+    runtime/oslf "$p" "$must" Start 12
+    runtime/oslf "$p" "$win" Start 12
+    runtime/oslf "$p" "$win" Door 12
+
+The answers are established, refuted, established and refuted. At a
+robot turn one successful move suffices. At a weather turn every reply
+must succeed. Requiring a move with (dia top) rules out a dead end
+away from Home. The least fixed point also rules out waiting forever.
+
+    make BUILD=core cetta
+    ./cetta --quiet --lang petta --no-results examples/oslf/way_home.metta \
+        > runtime/Policy.module
+    runtime/oslf runtime/Policy.module "$must" Start 12 library=examples/oslf
+    runtime/oslf runtime/Policy.module "$must" Door 12 library=examples/oslf
+
+The first answer is now established. The second stays refuted. The
+MeTTa example replays a fresh derivation, finds the successful diamond
+premises at robot turns and reads the corresponding rule labels.
+It composes the Wait and Go theories with Terrain, which keeps both
+gusts. Before printing this module the program reopens it and checks
+universal progress from Start. On failure it prints no module and
+returns a nonzero status.
+
+This example relies on the structure of Journey. Each robot move has
+a unique pair of endpoints and a theory named after its rule. A policy
+selects individual moves here. The strategy= option above selects an
+evaluation order supplied by a language author.
+
+Proof search
+------------
+
 The question compiler returns (Compiled RULES FRAMES TEXT LEFT).
 LEFT lists the inferences with unresolved premises and their reasons.
 In a compiled question an inference with the single premise ... marks
@@ -474,6 +532,9 @@ knows only about One. The source question still succeeds.
 
     runtime/oslf tests/tcalc/absent_judgments.module#Kernel \
         '(judges (runs ? Text))' '(The Name)'
+
+Batch queries
+-------------
 
 --batch FILE.module reads one question per line on standard input, with
 three fields separated by vertical bars (formula, subject, depth).

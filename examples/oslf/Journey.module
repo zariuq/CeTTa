@@ -1,0 +1,20 @@
+Module Journey {
+  Theory Terrain() {
+    Types { Robot; Weather; End; }
+    Terms {
+      Robot ::= "Start" | "Hall";
+      Weather ::= "Door";
+      End ::= "Home" | "Pit";
+    }
+    Rewrites {
+      GustLeft: Door ~> Home;
+      GustRight: Door ~> Pit;
+    }
+  }
+  Theory Walk(base: Terrain) { base Rewrites { Walk: Start ~> Door; } }
+  Theory Wait(base: Terrain) { base Rewrites { Wait: Start ~> Hall; } }
+  Theory Go(base: Terrain) { base Rewrites { Go: Hall ~> Home; } }
+  Theory Jump(base: Terrain) { base Rewrites { Jump: Hall ~> Pit; } }
+  Theory Free { Jump(Go(Wait(Walk(Terrain())))) }
+  theory Free
+}

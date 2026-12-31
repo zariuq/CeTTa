@@ -18,9 +18,29 @@ make
 ```
 
 **To use [Cesta](cesta/README.md) independently**, run `make cesta`.
-The resulting `cesta/build/cesta` checks ownership contracts, expands
+The resulting `cesta/build/cesta` checks ownership rules, expands
 typed macros and exports plain C. Building this compiler requires only
 GNU Make and a host C compiler.
+
+**To ask what a program can or must do**, [executable OSLF](docs/oslf.txt)
+derives behavioral types from the rules of a language. In the
+[coin example](tests/tcalc/modules/oslf/Coins.module), heads is possible
+and tails is a counterexample to a guarantee of heads.
+
+```bash
+make BUILD=core oslf
+p=tests/tcalc/modules/oslf/Coins.module
+runtime/oslf "$p" '(dia (is H))' Toss 1
+runtime/oslf "$p" '(box (is H))' Toss 1
+```
+
+The `answer` fields are `established` and `refuted`. A built CeTTa accepts
+the same arguments after `./cetta --oslf`. The [MeTTapedia walkthrough](https://github.com/zariuq/MeTTapedia/blob/main/lean/mettapedia/Mettapedia/OSLF/README.md)
+shows how to replay the counterexample and prove the two claims in Lean.
+The [paper](https://github.com/zariuq/MeTTapedia/blob/main/papers/OSLF.pdf)
+explains when search can give a definite answer. In the
+[robot example](examples/oslf/way_home.metta) a MeTTa program reads a
+winning choice from the evidence and checks it against every reply.
 
 **To check a Lean proof**, build the small native checker and try the
 [identity theorem](examples/lean/Identity.lean). The repository includes
@@ -101,7 +121,7 @@ implementation, and a program is written for one of them.
 
 | `--lang` | Language | Profiles (`--profile`) |
 |---|---|---|
-| `petta` (default) | Corrected stable PeTTa | `extended` adds CeTTa's labeled extensions; `ai` adds sealed sorts; `petta@1.1.c` is the typed line with declarations as call contracts |
+| `petta` (default) | Corrected stable PeTTa | `extended` adds CeTTa's labeled extensions. `ai` adds sealed sorts. In `petta@1.1.c` declarations specify argument and result types. |
 | `he` | CeTTa's fork of Hyperon Experimental MeTTa 0.2.10 | `he` is the default. `he-compat` targets the Rust release. `extended` adds CeTTa extensions. `he-dtt` checks dependent types using the values or syntax each argument receives. |
 | `prime` | Experimental local Prime adapter with refinement checks and proof search | Build with `ENABLE_LANG_PRIME=1`. The frozen compatibility endpoint is `prime@0.0.1`. |
 | `lean` | the Lean 4 kernel, checking exported declarations | `standard` (default), `open`, `sealed` |
@@ -249,6 +269,7 @@ tutorial for PeTTa and HE.
 
 | Topic | Start here |
 |---|---|
+| Operational Semantics in Logical Form (OSLF) | [Write a language](docs/oslf-start.txt) · [Query it](docs/oslf.txt) · [Replay evidence](docs/oslf-replay.txt) |
 | Python getting-started notebook | [`examples/python/getting_started.ipynb`](examples/python/getting_started.ipynb) |
 | Python & C ABI embedding guide | [`docs/python_embedding.txt`](docs/python_embedding.txt) |
 | Forward & backward chaining (PeTTa and HE) | [`docs/chaining-tutorial.pdf`](docs/chaining-tutorial.pdf) and [`examples/chaining/tutorial/`](examples/chaining/tutorial/) (`make test-chaining-tutorial`) |
@@ -288,7 +309,7 @@ example for the selected dialect.
 | `fs`, `io` | owned files and directories, streaming text input and output (`docs/filesystem_observations_v1.txt`, `docs/text_preparation_v1.txt`) |
 | `json` | JSON reading and writing |
 | `math` | native numerical operations, including `math:exp`, `math:ln` and base-specific `math:log` (`lib/math.metta`) |
-| `(library tensor)` | packed dense and support-aware sparse (`coo`, `csr`, `csc`) tensors, NumPy/C buffer views, retrieval indices, and opt-in `tensor:dot-bounds` / `tensor:matvec-bounds` error enclosures ([contract](docs/tensor_support_v1.txt)) |
+| `(library tensor)` | packed dense and support-aware sparse (`coo`, `csr`, `csc`) tensors, NumPy/C buffer views, retrieval indices, and opt-in `tensor:dot-bounds` / `tensor:matvec-bounds` error enclosures ([specification](docs/tensor_support_v1.txt)) |
 | `lib_lean` | Lean environments and checked declarations ([proof engines](docs/proof_engines.txt)) |
 | `holkernel` | the native HOL Light kernel (`docs/hol_light.txt`) |
 | `mm0kernel` | the native MM0 verifier for MM0 specifications and MMB proofs (`docs/mm0_native.txt`) |
