@@ -553,6 +553,13 @@ static void shared_paths(void) {
     code.spans[2].occurrence=UINT32_MAX;
     assert(!tisa_span_paths(&p,&code,paths));
     tisa_x86_free(&code);
+
+    /* At the first occurrence v2 holds an arbitrary word. Only the
+     * second occurrence can rely on its having become a Boolean. */
+    p=program(SEQ(shared,SEQ(BOOL(2,0),SEQ(shared,RET(1)))));
+    code=build(&p);
+    check(&p,&code,31,42,0,0,TISA_OUTCOME_FIRED,33,0);
+    tisa_x86_free(&code);
 }
 
 int main(void) {

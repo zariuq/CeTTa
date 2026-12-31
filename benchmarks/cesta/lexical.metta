@@ -7,6 +7,7 @@
 !(import! &self system)
 !(import! &self str)
 !(import! &self (library list))
+!(import! &self "../../lib/checker_session.metta")
 !(import! &self "../../lib/tcalc_texts.metta")
 
 (= (lexbench:fail $why)
@@ -48,6 +49,35 @@
          (system:write stdout (format-args "Transform {} {} {} - {} {} - -\n"
             ((str:byte-length $text) $n (- $ready $start) (- $cold $ready) $median)))
          (lexbench:fail WrongTransformReading))))
+; Read the actual scanner programs under one grammar. Include opening
+; the artifact in preparation, and exclude tree comparisons from timing.
+(= (lexbench:reader $engine $text)
+   (let* (($start (system:monotonic-ns))
+          ($parser (if (== $engine compiled)
+                       (checker:stored-parser "runtime/words/Kernel.parser" "tcalc/RegionWords.module" "Program" "Kernel")
+                       (checker:reading (fs:read-text "runtime/words/Kernel.reader"))))
+          ($ready (system:monotonic-ns))
+          ($first (checker:read $parser $text 1))
+          ($cold (system:monotonic-ns))
+          ($_tree (case $first (((Tree $_) ok) ($why (lexbench:fail (Grammar $engine $why))))))
+          ($times (map-atom (list:range 3) $i
+                   (let* (($begin (system:monotonic-ns))
+                          ($answer (checker:read $parser $text 1))
+                          ($elapsed (- (system:monotonic-ns) $begin)))
+                     (if (== $answer $first) $elapsed (lexbench:fail (ChangedTree $engine))))))
+          ($_close (case $parser (((checker:Reading $session) (tcalc:close $session))
+                                   ($_ (langdef:close-parser $parser)))))
+          ($line (format-args "{} {} {} {} {}\n"
+                   ($engine (str:byte-length $text) (- $ready $start) (- $cold $ready) (index-atom (msort $times) 1)))))
+     ($first $line)))
+(= (lexbench:syntax $name)
+   (let* (($text (fs:read-text (str:concat "native/gslt/lexical/" $name)))
+          (($expected $reference) (lexbench:reader transform $text))
+          (($got $compiled) (lexbench:reader compiled $text)))
+     (if (== $got $expected)
+         (system:write stdout (str:join "" ($name "\n" $reference $compiled)))
+         (lexbench:fail (DifferentTrees $name)))))
+
 (= (lexbench:build $compiler)
    (let* (($expected (fs:read-text "cesta/build/CGNU.cf"))
           ($times (map-atom (list:range 5) $i
@@ -75,6 +105,9 @@
           ($_tiny (lexbench:write $at "int main(void) { return 0; }\n"))
           ($_short (lexbench:group "C11" "cesta/build/C11.cf" $at 100))
           ($_gone (fs:remove $at)) ($_done (fs:remove $grammar))
+          ($_heading (system:write stdout "\nSyntaxGSLT trees\nreader bytes prepare_ns cold_ns warm_median_ns\n"))
+          ($_scan (lexbench:syntax "scan.words"))
+          ($_choices (lexbench:syntax "choices.words"))
           ($_last (system:write stdout "\nRegenerate GNU C\n"))
           ($_boot (lexbench:build "cesta/build/cesta"))
           ($_native (lexbench:build "cesta/build/compiled/cesta")))

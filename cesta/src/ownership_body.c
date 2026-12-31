@@ -102,6 +102,50 @@ static Loan *origin_loan(Ownership *o, size_t via) {
 
 static bool same_range(Range a, Range b) { return within(a,b) && within(b,a); }
 
+static Range count_storage(const StoredField *s) {
+    const FieldSpec *spec = s->spec;
+    return (Range){s->storage.root,s->storage.first-spec->member_offset+spec->count_offset,spec->count_width};
+}
+
+/* An ordinary counted input lends one whole buffer. A retained array
+   additionally lends the references inside its rows. No projection
+   of a row inherits the existence of the array itself. */
+static bool whole_input_required(const Function *f, size_t index) {
+    const FieldPart *p = &f->fields[index];
+    return p->field->counted && !p->field->retained_rows && !p->owning;
+}
+
+static bool whole_buffer_result(Ownership *o, const Function *f, const FieldPost *post) {
+    return post->field->counted && !projected_field(f,post) && ce_own_whole_source(o,f,post->source);
+}
+
+static bool field_result_nullable(Ownership *o, const Function *f, const FieldPost *post) {
+    return post->field->nullable && !whole_buffer_result(o,f,post);
+}
+
+static bool paired_result(const Function *f, const FieldPost *post) {
+    return post->field->retained_rows || projected_field(f,post);
+}
+
+/* A count can witness a non-null result only if every producer
+   establishes that its null representation has count zero. */
+static bool count_established(Ownership *o, const CeTree *site, const StoredField *cell) {
+    Reference r = cell->value.reference;
+    if (cell->count_separate && (r.null || r.nullable))
+        return ce_own_fail(o,site,"nullable counted field %.*s needs a matching count known zero when null",
+            (int)cell->spec->name.len,cell->spec->name.data);
+    return true;
+}
+
+static bool check_field_result(Ownership *o, const CeTree *site, const FieldPost *post,
+                               const StoredField *cell) {
+    Reference r = cell->value.reference;
+    if ((r.null || r.nullable) && whole_buffer_result(o,o->function,post))
+        return ce_own_fail(o,site,"whole buffer result must be non-null: %.*s",
+            (int)post->field->name.len,post->field->name.data);
+    return !paired_result(o->function,post) || count_established(o,site,cell);
+}
+
 /* RANGE may be reached through the loan VIA now; the plan records no event. */
 typedef enum { ORDINARY_ACCESS, PRESERVE_REGION, INITIALIZE_RECORD } AccessKind;
 static bool reach(Ownership *o, const CeTree *site, size_t via, Range range, bool writing, AccessKind mode) {
@@ -127,18 +171,18 @@ static bool reach(Ownership *o, const CeTree *site, size_t via, Range range, boo
             if (mode != INITIALIZE_RECORD || !same_range(f->originals[i].range,range))
                 return ce_own_fail(o,site,"record output is reached before complete initialization");
         }
+    if (writing) for (StoredField *s = o->state.fields; s; s = s->next) {
+        if (!s->active || !s->spec->count_width || s->storage.root != range.root ||
+            !s->value.initialized || s->value.moved) continue;
+        bool count = !apart(count_storage(s),range);
+        if (count && s->spec->retained_rows && !s->value.reference.null && !within(range,s->storage))
+            return ce_own_fail(o,site,"a retained array's length cannot be changed independently of its owner");
+        if (count || !apart(s->storage,range)) s->count_separate = true;
+    }
     if (writing && o->related) {
         Loan *origin = origin_loan(o,via);
         if (origin && origin->rows)
             return ce_own_fail(o,site,"a retained record array and its borrowed fields are read-only");
-        for (const StoredField *s = o->state.fields; s; s = s->next) {
-            const FieldSpec *spec = s->spec;
-            if (!s->active || !spec->retained_rows || s->storage.root != range.root ||
-                !s->value.initialized || s->value.moved || s->value.reference.null) continue;
-            Range count = {range.root,s->storage.first - spec->member_offset + spec->count_offset,spec->count_width};
-            if (!apart(count,range) && !within(range,s->storage))
-                return ce_own_fail(o,site,"a retained array's length cannot be changed independently of its owner");
-        }
         if (mode != PRESERVE_REGION && f->preserved_regions && f->originals)
             for (size_t i = 0; i < f->nparameters; ++i)
                 if (f->preserved_regions[i] && !apart(f->originals[i].range,range))
@@ -755,6 +799,9 @@ static bool join_paths(Ownership *o, const CeTree *site, State a, Path first, St
             return ce_own_fail(o,site,"branches or loop backedges disagree on a stored field's lifetime: %.*s",
                 (int)x->spec->name.len,x->spec->name.data);
         x->value.reference.nullable |= y->value.reference.nullable;
+        if (changed && x->value.reference.nullable && !x->count_separate && y->count_separate)
+            *changed = true;
+        x->count_separate |= y->count_separate;
         x->value.output_initialized = x->value.output_initialized && y->value.output_initialized;
     }
     for (StoredField *y = b.fields; y; y = y->next) if (y->active) {
@@ -942,7 +989,8 @@ static StoredField *field_cell(Ownership *o, const CeTree *site, FieldSpec *spec
     *f = (StoredField){.entity={.kind=CE_ENTITY_OBJECT,.scope=CE_SCOPE_BLOCK,.id=key->id,
         .name=spec->name,.type=spec->type,.declaration=site},.storage=storage,.spec=spec,
         .value={.declared=true,.scope=storage_scope(o,storage.root),
-            .reference={.null=true,.via=SIZE_MAX}},.active=true,.part=-1,.next=o->state.fields};
+            .reference={.null=true,.via=SIZE_MAX}},.active=true,.count_separate=spec->count_width != 0,
+            .part=-1,.next=o->state.fields};
     o->state.fields = f;
     return f;
 }
@@ -1606,6 +1654,7 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
                 return ce_own_fail(o,arg,"call reads an uninitialized or moved record field: %.*s",
                     (int)part->field->name.len,part->field->name.data);
             if (!access(o,arg,header.via,slot,false)) return false;
+            if (part->field->retained_rows && !count_established(o,arg,cell)) return false;
             field_refs[j] = cell->value.reference;
             if (part->field->is_static && !field_refs[j].null && field_refs[j].range.root != 0)
                 return ce_own_fail(o,arg,"record argument violates its static field contract");
@@ -1764,8 +1813,9 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
                 (int)part->field->name.len,part->field->name.data);
         /* The callee receives a counted buffer as a whole input, which is a
            loan and never null. */
-        if (part->field->counted && !part->field->retained_rows && !part->owning && r.null && !field_posted(f,i))
-            return ce_own_fail(o,t,"a counted buffer passed in a record must exist; field %.*s is null here",
+        Loan *origin = r.nullable ? origin_loan(o,r.via) : NULL;
+        if (whole_input_required(f,i) && ((r.null && !field_posted(f,i)) || (origin && origin->rows)))
+            return ce_own_fail(o,t,"a counted buffer passed in a record must exist; field %.*s may be null here",
                 (int)part->field->name.len,part->field->name.data);
         if (r.null) {
             if (!part->field->nullable) return ce_own_fail(o,t,"null record field violates the call contract");
@@ -1896,10 +1946,10 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
             value.family = 0; value.owner = 0;
         }
         if (post->source != -3 && !ce_own_view(o,post->field->type)) value.exact = false;
-        value.nullable = post->field->nullable &&
-            !(post->source == -3 && post->field->counted && !post->field->retained_rows);
+        value.nullable = field_result_nullable(o,f,post);
         if (post->source == -2) value.callback = post->field->callback;
         if (!pointer_binding(o,t,&cell->entity,value)) return false;
+        cell->count_separate = post->field->count_width && !paired_result(f,post);
     }
     for (size_t i = 0; i < ft->nparameters; ++i) if (f->stores && f->stores[i] >= -2 && f->stores[i] != -1) {
         const CeTree *arg = list->children[i];
@@ -1958,9 +2008,12 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
                 value.family = 0; value.owner = 0;
                 if (!ce_own_view(o,post->field->type)) value.exact = false;
             }
-            value.nullable = post->field->nullable && (!post->field->counted || post->field->retained_rows);
+            /* The result contract permits an empty slice independently
+               of the lifetime and extent of its source. */
+            value.nullable = field_result_nullable(o,f,post);
             if (post->source == -2) value.callback = post->field->callback;
             if (!pointer_binding(o,t,&cell->entity,value)) return false;
+            cell->count_separate = post->field->count_width && !paired_result(f,post);
         }
     }
     if (ce_own_reference_type(o,ft->base)) {
@@ -2041,9 +2094,10 @@ static bool call_target(Ownership *o, const CeTree *t, Reference *out,
                 value.family = 0; value.owner = 0;
                 if (!ce_own_view(o,post->field->type)) value.exact = false;
             }
-            value.nullable = post->field->nullable && (!post->field->counted || post->field->retained_rows);
+            value.nullable = field_result_nullable(o,f,post);
             if (post->source == -2) value.callback = post->field->callback;
             if (!pointer_binding(o,t,&cell->entity,value)) return false;
+            cell->count_separate = post->field->count_width && !paired_result(f,post);
         }
     }
     for (const Handoff *h = transfers; h; h = h->next)
@@ -2111,6 +2165,59 @@ static void tested(Ownership *o, const CeTree *call, bool truth) {
     }
 }
 
+/* A nonzero declared count rules out the empty representation. Match
+   the count in this particular record without evaluating an expression
+   a second time. Separate stores and mutable aliases break the pairing. */
+static void nonempty_count(Ownership *o, const CeTree *count) {
+    unsigned k = kind(o,count);
+    if (k != CE_K_Member && k != CE_K_PointerMember) return;
+    CeEntity *base = named_variable(o,count->children[0]);
+    if (!base || (base->kind != CE_ENTITY_OBJECT && base->kind != CE_ENTITY_PARAMETER)) return;
+    const Variable *variable = binding_id(o,base->id);
+    if (!variable || !variable->declared || !variable->initialized || variable->moved) return;
+    CeType *record = base->type;
+    Range storage;
+    if (k == CE_K_PointerMember) {
+        Reference r = variable->reference;
+        if (!pointer(record) || r.null || r.nullable || !r.exact) return;
+        record = record->base;
+        storage = r.range;
+    } else {
+        const Loan *slot = loan(o,variable->slot);
+        if (!slot) return;
+        storage = slot->range;
+    }
+    CeText member = ce_sema_name(o->sema,count->children[1]);
+    for (StoredField *s = o->state.fields; s; s = s->next) {
+        if (!s->active || s->count_separate || !s->spec->count_width ||
+            s->storage.root != storage.root || s->storage.first != storage.first+s->spec->member_offset ||
+            !same(member,s->spec->count) || ce_own_field_spec(o,record,s->spec->name) != s->spec) continue;
+        if (s->value.initialized && !s->value.moved && !s->value.reference.null)
+            s->value.reference.nullable = false;
+    }
+}
+
+/* A short-circuit test is used twice: to check its right operand, then
+   at the join to enter the branch body. The second use cannot assume
+   the original fields survived an intervening write or call. */
+static bool preserves_guard(Ownership *o, const CeTree *t) {
+    if (!t) return true;
+    unsigned k = kind(o,t);
+    if (k == CE_K_Call && kind(o,t->children[1]) == CE_K_Arguments) {
+        const CeTree *args = t->children[1]->children[0];
+        for (size_t i = 0; i < args->len; ++i) {
+            const CeExpr *a = typed(o,args->children[i]);
+            if (a && pointer(a->type) && !read_only(a->type) &&
+                (ce_type_void(a->type->base) || ce_own_reference_record(a->type->base,0))) return false;
+        }
+    }
+    if (k == CE_K_Assign || (k >= CE_K_MultiplyAssign && k <= CE_K_BitOrAssign) ||
+        k == CE_K_PreIncrement || k == CE_K_PreDecrement || k == CE_K_PostIncrement ||
+        k == CE_K_PostDecrement) return false;
+    for (size_t i = 0; i < t->len; ++i) if (!preserves_guard(o,t->children[i])) return false;
+    return true;
+}
+
 static void refine(Ownership *o, const CeTree *condition, bool truth) {
     const CeTree *operand = expected(o,condition);
     if (operand) { refine(o,operand,truth); return; }
@@ -2120,7 +2227,9 @@ static void refine(Ownership *o, const CeTree *condition, bool truth) {
     }
     if (k == CE_K_Not) { refine(o,condition->children[0],!truth); return; }
     if ((k == CE_K_And && truth) || (k == CE_K_Or && !truth)) {
-        refine(o,condition->children[0],truth); refine(o,condition->children[1],truth); return;
+        if (preserves_guard(o,condition->children[1])) refine(o,condition->children[0],truth);
+        refine(o,condition->children[1],truth);
+        return;
     }
     if (k == CE_K_Call) {
         /* refine reaches a call only on an edge where it was evaluated (a
@@ -2133,6 +2242,16 @@ static void refine(Ownership *o, const CeTree *condition, bool truth) {
         tested(o,condition,truth);
         return;
     }
+    if ((truth && (k == CE_K_Less || k == CE_K_Greater)) ||
+        (!truth && (k == CE_K_GreaterEqual || k == CE_K_LessEqual))) {
+        unsigned smaller = k == CE_K_Less || k == CE_K_GreaterEqual ? 0 : 1;
+        const CeExpr *i = typed(o,condition->children[smaller]);
+        if (i && ce_type_integer(i->type) && preserves_guard(o,condition->children[smaller]) &&
+            ((i->constant && i->value == 0) ||
+            !ce_kind_signed(o->sema->abi,ce_type_integer_kind(i->type))))
+            nonempty_count(o,condition->children[1-smaller]);
+        return;
+    }
     const CeTree *candidate = condition;
     if (k == CE_K_Equal || k == CE_K_NotEqual) {
         const CeExpr *r = typed(o,condition->children[1]);
@@ -2140,6 +2259,8 @@ static void refine(Ownership *o, const CeTree *condition, bool truth) {
         candidate = condition->children[0]; truth = k == CE_K_NotEqual ? truth : !truth;
     }
     while (kind(o,candidate) == CE_K_SomeExpression) candidate = candidate->children[0];
+    if (truth && typed(o,candidate) && ce_type_integer(typed(o,candidate)->type))
+        nonempty_count(o,candidate);
     if (kind(o,candidate) == CE_K_Assign) candidate = candidate->children[0];   /* the value it has now */
     CeEntity *e = named_variable(o,candidate);
     if (truth && e && pointer(e->type) && o->state.variables[e->id-1].declared) {
@@ -2256,6 +2377,7 @@ static bool record_copy(Ownership *o, const CeTree *site, CeType *type, Place de
         if (ce_own_reference_type(o,m->type)) {
             FieldSpec *spec = ce_own_field_spec(o,type,m->name);
             Reference saved;
+            bool separate = false;
             if (retained) {
                 if (!row_reference(o,site,source,spec,&saved)) return false;
             } else if (!source.exact) {
@@ -2266,11 +2388,17 @@ static bool record_copy(Ownership *o, const CeTree *site, CeType *type, Place de
                 if (!value || !value->initialized || value->moved)
                     return ce_own_fail(o,site,"record copy reads an uninitialized or moved reference field");
                 saved = value->reference;
+                StoredField *cell = stored_id(o,from.variable->id);
+                separate = cell && cell->count_separate;
             }
             if (!destination.exact) {
                 Reference header = {destination.range,destination.via,false,false,false,0,0,0,NULL,NULL};
                 if (!static_field_update(o,site,header,type,spec,saved)) return false;
-            } else if (!pointer_binding(o,site,to.variable,saved)) return false;
+            } else {
+                if (!pointer_binding(o,site,to.variable,saved)) return false;
+                StoredField *cell = stored_id(o,to.variable->id);
+                if (cell) cell->count_separate = separate;
+            }
         } else if (ce_type_record(m->type) && ce_own_reference_record(m->type,0)) {
             if (!ce_own_record_spec(o,m->type) || !record_copy(o,site,m->type,to,from)) return false;
         } else if (m->type->kind == CE_T_ARRAY && ce_own_reference_record(m->type,0)) {
@@ -2368,6 +2496,18 @@ static bool record_initializer(Ownership *o, const CeTree *t, CeType *type, Plac
                     !expression(o,values[i]->children[0],&source)) return false;
             }
             if (!pointer_binding(o,t,target.variable,source)) return false;
+            StoredField *cell = stored_id(o,target.variable->id);
+            if (cell && cell->spec->count_width) {
+                /* An omitted member is zero-initialized. An arbitrary
+                   length beside a nullable pointer proves no relation. */
+                cell->count_separate = false;
+                for (size_t j = 0; j < record->nmembers; ++j) {
+                    if (!values[j] || !same(record->members[j].name,cell->spec->count)) continue;
+                    const CeExpr *n = kind(o,values[j]) == CE_K_InitializerExpression ?
+                        typed(o,values[j]->children[0]) : NULL;
+                    cell->count_separate = !n || !n->constant || n->value != 0;
+                }
+            }
         } else if (ce_type_record(m->type) && ce_own_reference_record(m->type,0)) {
             if (!ce_own_record_spec(o,m->type)) return ce_own_fail(o,t,"nested record requires a reference-field declaration");
             if (!record_initializer(o,values[i],m->type,target)) return false;
@@ -2921,7 +3061,7 @@ static bool place(Ownership *o, const CeTree *t, Place *out) {
         if (opaque_root(o,r.range.root))
             return ce_own_fail(o,t,"opaque native handle representation is private");
         bool buffer = !r.null && buffer_root(o,r.range.root);
-        if (!checked_reference(o,t,r,!buffer)) return false;
+        if (!checked_reference(o,t,r,true)) return false;
         if (whole_range(o,r.range) && !buffer) return ce_own_fail(o,t,"dereferencing a dynamic span needs a checked bounded operation");
         if (buffer && heap_buffer(o,r.range.root) && !ce_own_plain_elements(o,typed(o,t->children[0])->type->base))
             return ce_own_fail(o,t,"the elements of a dynamic allocation must be plain data");
@@ -2999,12 +3139,15 @@ static bool place(Ownership *o, const CeTree *t, Place *out) {
 }
 
 static bool cleanup(Ownership *o, const CeTree *site, size_t scope) {
-    /* Diagnose a forgotten dependent owner before its input loans end.
-       The order of parameter declarations must not obscure the leak. */
-    if (o->related) for (size_t i = 0; i < o->sema->nentities; ++i) {
+    /* Find the range containing this scope's live names once. Diagnose a
+       forgotten dependent owner before ending any of its input loans. */
+    size_t first = o->sema->nentities, past = 0;
+    for (size_t i = 0; i < o->sema->nentities; ++i) {
         const Variable *v = &o->state.variables[i];
-        if (!v->declared || !v->initialized || v->moved || v->scope < scope ||
-            !v->reference.family || v->reference.null) continue;
+        if (!v->declared || v->scope < scope) continue;
+        if (!past) first = i;
+        past = i+1;
+        if (!o->related || !v->initialized || v->moved || !v->reference.family || v->reference.null) continue;
         const Loan *holder = loan(o,v->reference.via);
         if (holder && holder->retained)
             return ce_own_fail(o,site,"owned allocation leaves scope without release or transfer: %.*s retains a borrow",
@@ -3012,30 +3155,32 @@ static bool cleanup(Ownership *o, const CeTree *site, size_t scope) {
     }
     for (size_t n = o->state.nloans; n > 0; --n) {
         Loan *l = &o->state.loans[n-1];
-        if (!l->live) continue;
-        for (size_t i = 0; i < o->sema->nentities; ++i) {
+        if (!l->live || !l->id) continue;
+        for (size_t i = first; i < past; ++i) {
             Variable *v = &o->state.variables[i];
-            if (ce_own_counted(o,o->sema->entities[i]->type)) continue;
-            if (l->id != 0 && v->declared && v->scope >= scope && v->output_initialized && v->output.via == l->id) {
+            if (!v->declared || v->scope < scope) continue;
+            bool output = v->output_initialized && v->output.via == l->id;
+            bool binding = v->initialized && !v->moved && !v->reference.family && v->reference.via == l->id;
+            if ((!output && !binding) || ce_own_counted(o,o->sema->entities[i]->type)) continue;
+            if (output) {
                 if (!end(o,site,l->id)) return false;
                 v->output_initialized = false;
             }
-            if (l->id != 0 && v->declared && v->scope >= scope && v->initialized && !v->moved &&
-                !v->reference.family && v->reference.via == l->id) {
+            if (binding) {
                 if (!end(o,site,l->id)) return false;
                 v->reference.via = SIZE_MAX;
             }
         }
+        if (l->counted) continue;
         for (StoredField *f = o->state.fields; f; f = f->next)
-            if (l->id != 0 && !l->counted && f->active && storage_scope(o,f->storage.root) >= scope &&
-                f->value.initialized && !f->value.moved && !f->value.reference.family &&
-                f->value.reference.via == l->id) {
+            if (f->active && f->value.initialized && !f->value.moved && !f->value.reference.family &&
+                f->value.reference.via == l->id && storage_scope(o,f->storage.root) >= scope) {
                 if (!end(o,site,l->id)) return false;
                 f->active = false;
             }
     }
     if (!ce_own_close_objects(o,site,scope)) return false;
-    for (size_t n = o->sema->nentities; n > 0; --n) {
+    for (size_t n = past; n > first; --n) {
         Variable *v = &o->state.variables[n-1];
         if (!v->declared || v->scope < scope) continue;
         if (v->immortal) { v->declared = false; continue; }
@@ -3172,6 +3317,7 @@ static bool field_postconditions(Ownership *o, const CeTree *site) {
             return ce_own_fail(o,site,"field postcondition is not established on every return path: %.*s",
                 (int)post->field->name.len,post->field->name.data);
         Reference value = cell->value.reference;
+        if (!post->preserve && !check_field_result(o,site,post,cell)) return false;
         if (post->source == -3) {
             size_t key = ce_own_plan_index(f,f->nparameters+post->part);
             if (ce_own_counted(o,post->field->type)) {
@@ -3240,6 +3386,7 @@ static bool return_record_at(Ownership *o, const CeTree *site, Place storage, bo
         Reference r = cell->value.reference;
         if ((r.null || r.nullable) && !post->field->nullable)
             return ce_own_fail(o,site,"nullable record result violates its non-null field contract");
+        if (!check_field_result(o,site,post,cell)) return false;
         if (post->source == -3 && ce_own_counted(o,post->field->type)) {
             if (!give_field_share(o,site,&cell->value,post->offset)) return false;
             continue;
@@ -4166,12 +4313,13 @@ bool ce_own_function_body(Ownership *o, Function *f) {
             part->input = id;
             if (part->field->retained_rows) loan(o,id)->rows = part->field->type->base;
             cell->value.reference = (Reference){{id,0,size},id,true,false,
-                part->field->nullable && (!part->field->counted || part->field->opaque || part->field->retained_rows),
+                part->field->nullable && !whole_input_required(f,i),
                 part->owning ? part->field->family : 0,part->owning ? cell->entity.id : 0,0,NULL,NULL};
             unsigned counted = ce_own_counted(o,part->field->type);
             if (counted) { Loan *l = loan(o,id); l->counted = counted; l->write = false; }
         }
         cell->value.initialized = true; cell->value.parameter = !part->owning;
+        if (part->field->retained_rows) cell->count_separate = false;
     }
     f->originals = ce_alloc(o->arena,(f->nparameters+f->nfields+1)*sizeof(*f->originals));
     for (size_t i = 0; i < f->nparameters; ++i) f->originals[i] = o->state.variables[f->parameters[i]->id-1].reference;

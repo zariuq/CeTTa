@@ -18,12 +18,7 @@ bool ce_lex_begin(CeLexRun *run, const CeLexPlan *p, CeText source, CeError *err
     size_t cols=p->machine.memo_columns;
     if (source.len>SIZE_MAX/sizeof(CeToken) || (cols && source.len>SIZE_MAX/cols))
         return ce_error(error,0,"lexical work space overflow");
-    CeLexRun r={.plan=p,.source=source,.status=CE_LEX_PAUSED,.memo_bytes=cols*source.len};
-    if (r.memo_bytes) {
-        r.failed=calloc(r.memo_bytes,1);
-        if (!r.failed) return ce_error(error,0,"cannot allocate lexical rollback table");
-    }
-    *run=r;
+    *run=(CeLexRun){.plan=p,.source=source,.status=CE_LEX_PAUSED};
     return true;
 }
 
@@ -35,16 +30,24 @@ bool ce_lex_grow(CeLexRun *r, CeText buffer, CeError *error) {
     size_t cols=r->plan->machine.memo_columns;
     if (buffer.len>SIZE_MAX/sizeof(CeToken) || (cols && buffer.len>SIZE_MAX/cols))
         return ce_error(error,0,"lexical work space overflow");
-    if (cols) {
-        size_t bytes=cols*buffer.len;
-        uint8_t *extended=realloc(r->failed,bytes);
-        if (!extended) return ce_error(error,0,"cannot extend lexical rollback table");
-        memset(extended+r->memo_bytes,0,bytes-r->memo_bytes);
-        r->failed=extended;
-        r->memo_bytes=bytes;
-    }
     /* No token has had its source pointer installed yet. */
     r->source=buffer;
+    return true;
+}
+
+/* Bit (position * columns + column) keeps its identity when the buffer
+ * grows. Exposing a small prefix of a large reservation costs only that
+ * prefix. A partial last byte survives the next grant unchanged. */
+static bool reserve_marks(CeLexRun *r, size_t exposed) {
+    size_t bits=exposed*r->plan->machine.memo_columns;
+    size_t bytes=bits/8+(bits%8!=0);
+    if (bytes<=r->memo_bytes) return true;
+    if (bytes<2*r->memo_bytes) bytes=2*r->memo_bytes;
+    uint8_t *extended=realloc(r->failed,bytes);
+    if (!extended) return false;
+    memset(extended+r->memo_bytes,0,bytes-r->memo_bytes);
+    r->failed=extended;
+    r->memo_bytes=bytes;
     return true;
 }
 
@@ -96,7 +99,12 @@ CeLexResult ce_lex_resume(CeLexRun *r, size_t exposed, bool closed, uint64_t wor
     r->exposed=exposed;
     r->saved[8]=closed;
     uint64_t limit=work>UINT64_MAX-r->work ? UINT64_MAX : r->work+work;
-    if (!r->capacity && exposed && !reserve(r,exposed/4+1))
+    /* Each new byte requires at least one paid step, including in the
+     * vectorized loop. A tiny first grant may expose a very large input. */
+    size_t reachable=limit<exposed ? (size_t)limit : exposed;
+    if (work && !reserve_marks(r,reachable))
+        return fault(r,error,"cannot allocate lexical rollback table");
+    if (work && !r->capacity && reachable && !reserve(r,reachable/4+1))
         return fault(r,error,"cannot allocate token records");
     do {
         TcIsaRuntimeFrame f;

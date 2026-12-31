@@ -1,54 +1,65 @@
--- Observe one position in one lexical mode. The same transition rows as
--- scan.words also carry ordered slices of every accepting definition.
--- Walking the visited rows backwards puts the farthest endpoints first.
+-- Observe one position in one lexical mode. At each new endpoint move
+-- its tags to the front, last tag first. This is the ordered merge of
+-- the new slice with the previous winners (LexicalFusion in MeTTapedia).
+-- Each definition keeps one triple (next, previous, end). Node zero is
+-- the sentinel. A positive end distinguishes a linked node.
 read byte input;
 read word edges;
 read word columns[256];
 read u32 offsets;
 read u32 tags;
-write u32 path;
-write byte seen;
+write word links;
 write word output;
 write word state[7];
 
+def offer(node, cursor) {
+    local at = node * 3;
+    if links[at + 2] != 0 {
+        local before = links[at + 1];
+        local after = links[at];
+        links[before * 3] = after;
+        links[after * 3 + 1] = before;
+    } else {}
+    local head = links[0];
+    links[at] = head;
+    links[at + 1] = 0;
+    links[at + 2] = cursor;
+    links[head * 3 + 1] = node;
+    links[0] = node;
+}
+
 run {
-    local origin = state[0];
     local cursor = state[1];
     local row = state[2];
     local phase = state[3];
     local index = state[4];
     repeat 1 {
         if phase == 0 {
-            if cursor == size input { phase = 1; } else {
+            if cursor == size input { phase = 2; } else {
                 row = edges[row + columns[input[cursor]]] & 4294967295;
-                if row == 0 { phase = 1; } else {
-                    path[cursor - origin] = row;
+                if row == 0 { phase = 2; } else {
                     cursor = cursor + 1;
+                    index = offsets[row + 1];
+                    if index != offsets[row] { phase = 1; } else {}
                 }
             }
         } else {
             if phase == 1 {
-                if cursor == origin { return 0; } else {
-                    row = path[cursor - origin - 1];
-                    index = offsets[row];
-                    phase = 2;
-                }
+                index = index - 1;
+                local node = tags[index] + 1;
+                offer(node, cursor);
+                if index == offsets[row] { phase = 0; } else {}
             } else {
-                if index == offsets[row + 1] {
-                    cursor = cursor - 1;
-                    phase = 1;
-                } else {
-                    local tag = tags[index];
-                    if seen[tag] == 0 {
-                        local dest = state[5] * 3;
-                        output[dest] = tag;
-                        output[dest + 1] = cursor;
-                        output[dest + 2] = state[6] != cursor;
-                        state[6] = cursor;
-                        state[5] = state[5] + 1;
-                        seen[tag] = 1;
-                    } else {}
-                    index = index + 1;
+                local first = links[0];
+                if first == 0 { return 0; } else {
+                    local dest = state[5] * 3;
+                    local end = links[first * 3 + 2];
+                    output[dest] = first - 1;
+                    output[dest + 1] = end;
+                    output[dest + 2] = state[6] != end;
+                    state[6] = end;
+                    state[5] = state[5] + 1;
+                    links[0] = links[first * 3];
                 }
             }
         }

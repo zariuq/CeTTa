@@ -140,6 +140,14 @@
           ($_closed (langdef:close-parser $parser)) ($_done (tcalc:close $session)))
      (ct:require (== (size-atom $checks) 2) MissingGeneration)))
 
+(= (lex:retained)
+   (let* ((("" $trace) (ct:run-options ("runtime/words/retained-client") (lex:options "1") 0))
+          ($rows (str:split "\n" (str:trim $trace)))
+          ($images (filter-atom $rows $r (str:starts-with $r "cesta lexer=t-isa ")))
+          ($ok (filter-atom $images $r (str:ends-with $r "status=0")))
+          ($bad (filter-atom $images $r (str:ends-with $r "status=4"))))
+     (ct:require (and (>= (size-atom $ok) 4) (== (size-atom $bad) 1)) (MissingRetainedRuns $rows))))
+
 (= (lex:test $host)
    (let* (($calls (map-atom (("CExternal" "C11") ("GNU" "CGNU") ("GNUPreprocessing" "CPPGNU")) $args
                     (lex:one-grammar $args)))
@@ -149,6 +157,7 @@
           ($_plan (ct:require (== $fire (ct:read "native/tcalc/tcalc_fire.plan")) ChangedFiringProtocol))
           ($_copy (ct:run ((ct:cesta) "checked" "check" "cesta/checked/examples/CopySpan.cesta") 0))
           ($_alias (ct:refuse ((ct:cesta) "checked" "check" "cesta/checked/examples/RefusedAliasing.cesta") "live write borrow"))
+          ($_retained (lex:retained))
           ($_words (lex:controls))
           ($_fixed (lex:fixed-point))
           ($bad (("read word x; run { x[0] = 2; return 0; }" "not writable")

@@ -39,6 +39,7 @@
           ($_version (ct:require (== (index-atom $data 1) "cesta-ownership/8") (MissingLifetimePlan $name)))
           ($expected (if (== $name "lexer")
                  ("(function inspect " "(function tokenize " "(function transfer_tokens "
+                  "(function first_spelling " "(function inspect_slice " "(function relay_slice " "(null-record-result "
                   "(initializes 2)" "(rows 5 (count " "(retains (output 5) (borrow 4))"
                   "(initializes 3)" "(rows 6 (count " "(retains (output 6) (borrow 5))"
                   "(retains (field 0) (inherits 1))" "(retain " "(handoff " "(record-give ")
@@ -84,6 +85,25 @@
           ($_restore (retained:install (retained:interface)))
           ($_refuse (reader:contains (link:check ($provider $changed) nonzero) ("ownership contract") ())))
      true))
+; The C types agree even if the caller silently substitutes capacity for
+; the length, or expects a non-null slice from an optional result.
+(= (retained:slice-link $cc $base)
+   (let* (($header "#include \"cesta.h\"\ntypedef struct { const unsigned char *data; size_t len, cap; } Slice;\nSlice spelling(const CeTokens *in);\n")
+          ($field "(record Slice (field data (borrow read nullable) (count len)))")
+          ($result "(returns-record ((data) (borrow 0 data)))")
+          ($code (str:concat $header "Slice spelling(const CeTokens *in){ (void)in; Slice z={0,0,1}; return z; }\n"))
+          ($rules (str:join "" ($field "(function spelling " $result ")")))
+          ($provider (retained:compile $cc (retained:source "slice" $code $rules) (str:concat $base "-slice")))
+          ($use (str:concat $header "size_t use(const CeTokens *in){ Slice v=spelling(in); return v.len; }\n"))
+          ($api (str:join "" ($field "(foreign spelling " $result " (obligation \"Borrows an optional spelling.\"))")))
+          ($caller (retained:compile $cc (retained:source "client" $use $api) (str:concat $base "-client")))
+          ($_agree (reader:contains (link:check ($provider $caller) 0) ("1 cross-unit calls meet checked definitions") ()))
+          ($cases (("nonnull" "(borrow read nullable)" "(borrow read)" "whole-viewed 1 read nullable")
+                   ("capacity" "(count len)" "(count cap)" "(count "))))
+     (foldl-atom $cases true $_ ($name $old $new $why)
+       (let* (($bad (retained:source $name $use (ct:replace-once $api $old $new)))
+              ($wrong (retained:compile $cc $bad (str:join "-" ($base "slice" $name)))))
+         (reader:contains (link:check ($provider $wrong) nonzero) ("ownership contract" $why) ())))))
 (= (retained:positive $cc $name $body $rules)
    (let* (($src (retained:source $name $body $rules))
           ($base (ct:file (str:join "-" ($cc $name))))
@@ -94,6 +114,7 @@
           ($_compare (app:compare $cc (append (app:flags) (retained:includes)) $export
                                   (retained:path (str:concat $name ".c"))))
           ($_runtime (retained:host $cc $name $export))
+          ($_slices (if (== $name "lexer") (retained:slice-link $cc $base) true))
           ($_link (if (== $name "program") (retained:link $cc $base $record (retained:read "program.contracts"))
                        (retained:token-link $cc $base $record))))
      1))
@@ -133,7 +154,25 @@
     ("output_skip" code "return ce_lex" "if (source.len == 0) return 0; return ce_lex" "must be written before every return")
     ("uninitialized" code "return ce_lex" "if (out->len) return 0; return ce_lex" "before complete initialization")
     ("stack_spelling" code "return ce_lex(grammar,source"
-       "unsigned char c=65; CeText local={&c,1}; return ce_lex(grammar,local" "escapes its declared retained borrow origins")))
+       "unsigned char c=65; CeText local={&c,1}; return ce_lex(grammar,local" "escapes its declared retained borrow origins")
+    ("empty_element" code "if (value.data) expect_byte" "expect_byte" "element argument requires a non-null")
+    ("empty_index" code "if (value.len) result" "result" "non-null branch")
+    ("empty_deref" code "if (value.len) result = value.data[0]" "result = *value.data" "non-null branch")
+    ("whole_null" code "return *original;" "CeText none={0}; return none;" "whole buffer result must be non-null")
+    ("unguarded_handoff" code "if (value.data) {" "{" "must exist")
+    ("invented_length" code "CeText empty = {0};" "CeText empty = {.data=0,.len=1};" "known zero when null")
+    ("uncoupled_return" code "return empty;" "empty.len=1; return empty;" "known zero when null")
+    ("stale_bound" code "if (value.len) result" "value.len=1; if (value.len) result" "non-null branch")
+    ("aliased_bound" code "if (value.len) result" "size_t *alias=&value.len; *alias=1; if (value.len) result" "non-null branch")
+    ("copied_bound" code "if (value.len) result = value.data[0]"
+       "value.len=1; CeText copy=value; if(copy.len)result=copy.data[0]" "non-null branch")
+    ("wrong_bound" code "if (value.len) result" "if (input.len) result" "non-null branch")
+    ("loop_bound" code "if (value.len) result = value.data[0];"
+       "for(int i=0;i<2;++i){ if(value.len)result=value.data[0]; value.len=1; }" "non-null branch")
+    ("stale_short_circuit" code "if (value.len) result"
+       "if(value.len && ((value=first_spelling(&rows)),1)) result" "non-null branch")
+    ("rebound_slice" code "if (value.data) expect_byte(value.data);"
+       "if(value.data){value=first_spelling(&rows);expect_byte(value.data);}" "element argument requires a non-null")))
 
 (= (retained:program-errors)
    (("temporary_key" code "compile(key,space)" "compile(source,space)" "escapes its declared retained borrow origins")
@@ -208,7 +247,7 @@
                 (+ $n (retained:reject $name (str:concat "#include \"program.h\"\n" $body)
                      (str:concat $api $contract) $why))))
           ($counts ($passed $a $b $c))
-          ($_all (ct:require (== $counts (if $quick (2 3 8 9) (4 13 27 9))) (RetainedCoverage $counts))))
+          ($_all (ct:require (== $counts (if $quick (2 3 8 9) (4 27 27 9))) (RetainedCoverage $counts))))
      (Passed (format-args "Retained owners passed {} sanitized clients, {} ownership refusals and {} cross-unit signature checks."
-                        ($passed (+ $a (+ $b $c)) (* 4 (size-atom $compilers)))))))
+                        ($passed (+ $a (+ $b $c)) (* 7 (size-atom $compilers)))))))
 !(ct:check (collapse (retained:suite)))

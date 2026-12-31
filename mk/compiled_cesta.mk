@@ -5,7 +5,7 @@ WORD_DIR := runtime/words
 WORD_MACHINE := native/tcalc/tisa
 WORD_CC = $(CESTA_BOOTSTRAP_CC)
 WORD_CFLAGS = -std=c11 -O2 -g -Wall -Wextra -Wpedantic -Werror -ffunction-sections -fdata-sections \
-	-I$(WORD_MACHINE) -I$(WORD_MACHINE)/text -Inative/tcalc -Inative/tcalc/words -Isrc -I$(CESTA_SOURCE)/src \
+	$(TISA_INCLUDES) -Inative/tcalc -Inative/tcalc/words -Isrc -I$(CESTA_SOURCE)/src \
 	-Iexperiments/gslt2parse_foundation/native -Inative/gslt/lexical -I$(WORD_DIR)
 WORD_RUN = $(abspath $(WORD_HOST)) --quiet --no-results --lang petta
 WORD_KERNEL = $(WORD_DIR)/Kernel.parser
@@ -13,31 +13,48 @@ WORD_LOWER = $(WORD_DIR)/lower-words
 LEX_DIR = native/gslt/lexical
 LEX_MACHINE = experiments/gslt2parse_foundation/native/regular_span_dfa_v1.c
 LEX_SOURCES = $(LEX_DIR)/plan.c $(LEX_DIR)/run.c $(LEX_DIR)/parallel.c $(LEX_DIR)/bank.c \
-	$(LEX_DIR)/choices.c $(LEX_MACHINE) $(WORD_MACHINE)/tisa_ref.c
-LEX_OBJ = $(patsubst %.c,$(WORD_DIR)/%.o,$(LEX_SOURCES)) $(WORD_DIR)/scan.o $(WORD_DIR)/choices.o
+	$(LEX_DIR)/choices.c $(LEX_MACHINE)
+LEX_OBJ = $(patsubst %.c,$(WORD_DIR)/%.o,$(LEX_SOURCES)) $(WORD_DIR)/scan.o $(WORD_DIR)/choices.o $(TISA_BUILD)/tisa_ref.o
 LEX_ADAPTER = $(WORD_DIR)/$(LEX_DIR)/cesta.o
 LEX_LIBRARY = $(WORD_DIR)/libgslt_lexical.a
 
 $(WORD_DIR):
 	@mkdir -p $@
 
-$(WORD_KERNEL): langdef/tcalc/RegionWords.module tools/compile_grammar.metta lib/checker_session.metta $(WORD_HOST) | $(WORD_DIR)
-	$(WORD_RUN) tools/compile_grammar.metta $@.new tcalc/RegionWords.module Program Kernel
-	sh tools/generated_artifact.sh publish $@.new $@
+# A host relink can leave every reader byte unchanged. Fingerprint the
+# shared front end once, then compare the small per-program inputs and
+# the stored output. A modified artifact must not survive the next make.
+WORD_FRONTEND = $(WORD_DIR)/frontend.identity
+$(WORD_FRONTEND): $(WORD_HOST) lib/checker_session.metta lib/lib_module.metta lib/tcalc_texts.metta \
+		$(GSLT_COMPILER_INPUTS) mk/compiled_cesta.mk FORCE | $(WORD_DIR)
+	@sh tools/generated_artifact.sh record $@ -- $(filter-out FORCE,$^)
+
+define word_generate
+	@set -e; inputs="$(filter-out FORCE,$^)"; \
+	if sh tools/generated_artifact.sh current $@.identity $@ -- $$inputs $@; then exit 0; fi; \
+	$(WORD_RUN) $(1); \
+	sh tools/generated_artifact.sh publish $@.new $@; \
+	sh tools/generated_artifact.sh record $@.identity -- $$inputs $@
+endef
+
+$(WORD_KERNEL) $(WORD_DIR)/Kernel.reader: langdef/tcalc/RegionWords.module
+$(WORD_DIR)/Example.reader: tests/tcalc/words/Example.module
+$(WORD_KERNEL) $(WORD_DIR)/Kernel.reader: private WORD_GRAMMAR = tcalc/RegionWords.module Program Kernel
+$(WORD_DIR)/Example.reader: private WORD_GRAMMAR = $(abspath tests/tcalc/words/Example.module) Syntax Phrase
+$(WORD_KERNEL) $(WORD_DIR)/Kernel.reader $(WORD_DIR)/Example.reader: tools/compile_grammar.metta $(WORD_FRONTEND) FORCE
+	$(call word_generate,tools/compile_grammar.metta --reader $(if $(filter %.reader,$@),transform,parser) $@.new $(WORD_GRAMMAR))
 
 $(WORD_DIR)/scan.tcalc: $(LEX_DIR)/scan.words
 $(WORD_DIR)/choices.tcalc: $(LEX_DIR)/choices.words
 $(WORD_DIR)/double.tcalc: tests/tcalc/words/double.words
 $(addprefix $(WORD_DIR)/,scan.tcalc choices.tcalc double.tcalc): tools/compile_words.metta \
-		native/tcalc/words/source.metta $(WORD_KERNEL) $(WORD_HOST)
-	$(WORD_RUN) tools/compile_words.metta $(WORD_KERNEL) $(filter %.words,$^) $@.new
-	sh tools/generated_artifact.sh publish $@.new $@
+		native/tcalc/words/source.metta $(WORD_KERNEL) $(WORD_FRONTEND) FORCE
+	$(call word_generate,tools/compile_words.metta $(WORD_KERNEL) $(filter %.words,$^) $@.new)
 
 $(WORD_LOWER): native/tcalc/words/emit.c native/tcalc/words/lower.c native/tcalc/words/lower.h \
-		$(TISA_REFERENCE_TEST_DEPS) $(call tcalc_small,plain) mk/compiled_cesta.mk | $(WORD_DIR)
+		$(TISA_HEADERS) $(call tcalc_small,plain) $(TISA_LIBRARY) mk/compiled_cesta.mk | $(WORD_DIR)
 	$(WORD_CC) $(WORD_CFLAGS) -pthread -D_POSIX_C_SOURCE=200809L \
-		$(filter native/tcalc/words/%.c %.o,$^) $(WORD_MACHINE)/tisa_ref.c \
-		$(WORD_MACHINE)/tisa_x86.c $(WORD_MACHINE)/tisa_print.c -Wl,--gc-sections -o $@
+		$(filter %.c %.o %.a,$^) -Wl,--gc-sections -o $@
 
 $(WORD_DIR)/%.h $(WORD_DIR)/%.S $(WORD_DIR)/%.tisa &: $(WORD_DIR)/%.tcalc $(WORD_LOWER)
 	@set -e; dir=$$(mktemp -d $(WORD_DIR)/emit.XXXXXXXX); trap 'rm -rf "$$dir"' EXIT; \
@@ -110,20 +127,17 @@ $(WORD_DIR)/test-lexical $(WORD_DIR)/observe: $(WORD_CHECK_OBJECTS) $(WORD_DIR)/
 	$(WORD_CC) $(WORD_CFLAGS) -pthread -DTISA_DEV_REFERENCE=1 $(filter %.c %.S %.o,$^) \
 		$(WORD_CHECK_FLAGS) -Wl,--gc-sections -o $@
 
-$(WORD_DIR)/Kernel.reader: langdef/tcalc/RegionWords.module lib/gslt/compilation/texts.metta \
-		tools/compile_grammar.metta lib/checker_session.metta $(WORD_HOST) | $(WORD_DIR)
-	$(WORD_RUN) tools/compile_grammar.metta --reader transform $@.new tcalc/RegionWords.module Program Kernel
-	sh tools/generated_artifact.sh publish $@.new $@
-
-$(WORD_DIR)/Example.reader: tests/tcalc/words/Example.module lib/gslt/compilation/texts.metta \
-		tools/compile_grammar.metta lib/checker_session.metta $(WORD_HOST) | $(WORD_DIR)
-	$(WORD_RUN) tools/compile_grammar.metta --reader transform $@.new $(abspath $<) Syntax Phrase
-	sh tools/generated_artifact.sh publish $@.new $@
+# Link the very same owner-transfer client used by the standalone suite
+# against the generated adapter, with no bootstrap lexer in this image.
+$(WORD_DIR)/retained-client: $(addprefix $(CESTA_SOURCE)/tests/ownership/retained/,lexer.c lexer-host.c) \
+		$(CESTA_SOURCE)/src/base.c $(CESTA_SOURCE)/src/grammar.c $(CESTA_SOURCE)/src/cesta.h \
+		$(LEX_ADAPTER) $(LEX_LIBRARY)
+	$(WORD_CC) $(WORD_CFLAGS) -pthread -DCE_EXTERNAL_LEXER -UNDEBUG $(filter %.c %.o %.a,$^) -Wl,--gc-sections -o $@
 
 .PHONY: test-cesta-lexical test-cesta-compiled test-cesta-self-parse bench-cesta-compiled
 test-cesta-lexical: $(WORD_DIR)/test-lexical $(WORD_DIR)/scan.tisa $(WORD_DIR)/choices.tisa $(WORD_DIR)/observe $(WORD_DIR)/Example.reader
-	$< $(WORD_DIR)/scan.tisa $(CESTA_SOURCE)/grammar/TheoryModule.cf $(CESTA_SOURCE)/grammar/*.module
-test-cesta-compiled: cesta-compiled test-cesta-lexical test-tisa-funded $(WORD_DIR)/Kernel.reader
+	$< $(WORD_DIR)/scan.tisa $(WORD_DIR)/choices.tisa $(CESTA_SOURCE)/grammar/TheoryModule.cf $(CESTA_SOURCE)/grammar/*.module
+test-cesta-compiled: cesta-compiled test-cesta-lexical test-tisa-funded $(WORD_DIR)/Kernel.reader $(WORD_DIR)/retained-client
 	$(WORD_RUN) cesta/tests/compiled_lexer.metta $(abspath $(CESTA_SOURCE))/build/compiled/cesta $(abspath $(WORD_HOST))
 
 test-cesta-self-parse: cesta-compiled

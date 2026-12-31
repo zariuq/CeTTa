@@ -4,16 +4,15 @@
 #define TCALC_WORDS_LOWER_H
 
 #include "tcalc_core.h"
-#include "tisa.h"
+#include "tisa_builder.h"
 
-typedef struct TcWordChunk TcWordChunk;
 typedef struct {
     TcIsaProgram program;
     /* Each region index in a source program counts elements of this width.
        Names borrow the Transform term arena. */
     TcTerm names[TISA_MAX_REGIONS];
     unsigned widths[TISA_MAX_REGIONS];
-    TcWordChunk *chunks;
+    TcIsaArena arena;
 } TcWordImage;
 
 /* Lower one closed (Kernel REGIONS BODY) normal form of a Transform program.

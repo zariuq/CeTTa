@@ -6,7 +6,7 @@
 read byte input;
 read word edges;
 read word columns[256];
-read u32 starts[258];
+read u32 starts[266];
 read word delimiter;
 read word spellings;
 write word state[11];
@@ -35,6 +35,12 @@ def resolve(pos, cursor, row, last, best, phase) {
                 phase = 5;
             } else {}
         } else {}
+        -- Request the slot here, at the end of the paid transition.
+        -- Growth then resumes at the next step without paying twice.
+        if state[7] == (size output >> 2) {
+            save(pos, cursor, row, last, best, phase);
+            return 3;
+        } else {}
     }
 }
 
@@ -52,8 +58,10 @@ def advance(pos, cursor, row, last, best, phase) {
                 last = cursor;
                 state[9] = row;
             } else {
-                local key = (cursor - 1) * starts[257] + (tag - 2147483648);
-                if failed[key] { resolve(pos, cursor, row, last, best, phase); } else {}
+                tag = (cursor - 1) * starts[257] + (tag - 2147483648);
+                local mask = starts[258 + (tag & 7)];
+                tag = tag >> 3;
+                if failed[tag] & mask { resolve(pos, cursor, row, last, best, phase); } else {}
             }
         } else {}
     }
@@ -65,7 +73,10 @@ def remember(cursor, row, phase) {
     local edge = edges[row + columns[input[cursor]]];
     local tag = edge >> 32;
     if 2147483648 <= tag {
-        failed[cursor * starts[257] + (tag - 2147483648)] = 1;
+        tag = cursor * starts[257] + (tag - 2147483648);
+        local mask = starts[258 + (tag & 7)];
+        tag = tag >> 3;
+        failed[tag] = failed[tag] | mask;
     } else {}
     row = edge & 4294967295;
     cursor = cursor + 1;
@@ -160,16 +171,11 @@ def publish(pos, cursor, last, best, phase) {
 -- The previous symbol is the result of the spelling cascade, before
 -- contextual substitution. Only rows with applicable pairs have a list.
 def select(pos, cursor, row, last, best, phase) {
-    if state[7] == (size output >> 2) {
-        save(pos, cursor, row, last, best, phase);
-        return 3;
-    } else {
-        row = spellings[state[6]] >> 32;
-        best = spellings[best] & 4294967295;
-        state[6] = best;
-        if row == 0 { publish(pos, cursor, last, best, phase); }
-        else { phase = 7; }
-    }
+    row = spellings[state[6]] >> 32;
+    best = spellings[best] & 4294967295;
+    state[6] = best;
+    if row == 0 { publish(pos, cursor, last, best, phase); }
+    else { phase = 7; }
 }
 
 def pair(pos, cursor, row, last, best, phase) {

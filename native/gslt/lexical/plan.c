@@ -101,26 +101,28 @@ static bool determinize(CeArena *a, const CeLexicon *lex, RSDFAV1Program *dfa, C
  * Index just those targets. Removing them leaves paths of bounded length.
  * A failed suffix records all such visits, each keyed by its input position.
  * No table is needed when all overrun paths are bounded. */
-static uint32_t mark_cycles(const RSDFAV1Program *p, uint32_t *label) {
+static void decorate(GsltByteMachine *m, uint64_t *edges) {
     typedef struct { uint32_t row, next; } Visit;
     CeArena tmp={0};
-    Visit *path=ce_alloc(&tmp,p->state_len*sizeof(*path));
-    uint8_t *color=ce_alloc(&tmp,p->state_len);
+    Visit *path=ce_alloc(&tmp,m->rows*sizeof(*path));
+    uint8_t *color=ce_alloc(&tmp,m->rows);
+    uint32_t *label=ce_alloc(&tmp,m->rows*sizeof(*label));
     uint32_t cols=0;
-    for (uint32_t root=0;root<p->state_len;++root) {
-        if (!p->states[root].accept_len) continue;
+    for (uint32_t root=1;root<m->rows;++root) {
+        if (m->offsets[root]==m->offsets[root+1]) continue;
+        label[root]=m->tags[m->offsets[root]]+1;
         size_t depth=1;
         path[0]=(Visit){root,0};
         while (depth) {
             Visit *v=path+depth-1;
-            const RSDFAV1ProgramState *s=p->states+v->row;
-            if (v->next==s->transition_len) {
+            if (v->next==m->classes) {
                 color[v->row]=2;
                 --depth;
                 continue;
             }
-            uint32_t next=p->transitions[s->transition_begin+v->next++].target;
-            if (p->states[next].accept_len) continue;
+            size_t column=v->next++;
+            uint32_t next=(uint32_t)edges[column*m->rows+v->row];
+            if (!next || m->offsets[next]!=m->offsets[next+1]) continue;
             if (color[next]==0) {
                 color[next]=1;
                 path[depth++]=(Visit){next,0};
@@ -129,14 +131,16 @@ static uint32_t mark_cycles(const RSDFAV1Program *p, uint32_t *label) {
             }
         }
     }
+    for (size_t j=0;j<(size_t)m->classes*m->rows;++j)
+        edges[j]|=(uint64_t)label[(uint32_t)edges[j]]<<32;
     ce_arena_free(&tmp);
-    return cols;
+    m->memo_columns=cols;
 }
 
 /* Two bytes share a column exactly when they have the same transitions
  * in all states. A column address includes its stride so no product of
  * a state number and a dynamic alphabet size is needed on the hot path. */
-static void pack_columns(CeArena *arena, const uint64_t *dense, GsltByteMachine *m) {
+static void pack_columns(CeArena *arena, const uint32_t *dense, GsltByteMachine *m) {
     uint64_t *columns=ce_alloc(arena,256*sizeof(*columns));
     uint64_t hash[256]={0};
     uint32_t rep[256], slot[512]={0};
@@ -161,6 +165,7 @@ static void pack_columns(CeArena *arena, const uint64_t *dense, GsltByteMachine 
             edges[(size_t)c*m->rows+q]=dense[(size_t)q*256+rep[c]];
     m->edges=edges;
     m->columns=columns;
+    decorate(m,edges);
 }
 
 bool gslt_byte_machine(CeArena *arena, const RSDFAV1Program *p,
@@ -183,39 +188,131 @@ bool gslt_byte_machine(CeArena *arena, const RSDFAV1Program *p,
     GsltByteMachine m={.start=p->start_state+1,.rows=p->state_len+1,
                        .kinds=p->tag_len,.tag_count=p->accept_tag_len};
     CeArena tmp={0};
-    uint64_t *edges=ce_alloc(&tmp,(size_t)m.rows*256*sizeof(*m.edges));
+    uint32_t *edges=ce_alloc(&tmp,(size_t)m.rows*256*sizeof(*edges));
     uint32_t *offsets=ce_alloc(arena,((size_t)m.rows+1)*sizeof(*m.offsets));
     uint32_t *tags=ce_alloc(arena,m.tag_count*sizeof(*m.tags));
     if (m.tag_count) memcpy(tags,p->accept_tags,m.tag_count*sizeof(*m.tags));
-    uint32_t *label=ce_alloc(&tmp,p->state_len*sizeof(*label));
     for (uint32_t i=0;i<p->state_len;++i) {
         const RSDFAV1ProgramState *s=p->states+i;
         offsets[i+1]=s->accept_begin;
-        if (s->accept_len) label[i]=p->accept_tags[s->accept_begin]+1;
-    }
-    offsets[m.rows]=m.tag_count;
-    m.memo_columns=mark_cycles(p,label);
-    for (uint32_t i=0;i<p->state_len;++i) {
-        const RSDFAV1ProgramState *s=p->states+i;
-        uint64_t *row=edges+((size_t)i+1)*256;
+        uint32_t *row=edges+((size_t)i+1)*256;
         for (uint32_t k=0;k<s->transition_len;++k) {
             RSDFAV1ProgramTransition t=p->transitions[s->transition_begin+k];
-            uint64_t edge=((uint64_t)label[t.target]<<32) | (t.target+1);
-            for (unsigned b=t.low;b<=t.high;++b) row[b]=edge;
+            for (unsigned b=t.low;b<=t.high;++b) row[b]=t.target+1;
         }
     }
-    pack_columns(arena,edges,&m);
-    ce_arena_free(&tmp);
+    offsets[m.rows]=m.tag_count;
     m.offsets=offsets;
     m.tags=tags;
+    pack_columns(arena,edges,&m);
+    ce_arena_free(&tmp);
     *out=m;
+    return true;
+}
+
+/* Distinguish a missing edge from a live row with no tags. Rollback
+ * columns are assigned again after quotienting, so their identities
+ * cannot distinguish otherwise equivalent residual languages. */
+static uint32_t project(uint64_t edge, const uint32_t *cls) {
+    return cls[(uint32_t)edge];
+}
+
+static bool same_row(const GsltByteMachine *m, uint32_t a, uint32_t b, const uint32_t *cls) {
+    if (cls[a]!=cls[b]) return false;
+    uint32_t x=m->offsets[a], y=m->offsets[b], n=m->offsets[a+1]-x;
+    if (n!=m->offsets[b+1]-y || (n && memcmp(m->tags+x,m->tags+y,n*sizeof(*m->tags)))) return false;
+    for (unsigned c=0;c<m->classes;++c)
+        if (project(m->edges[(size_t)c*m->rows+a],cls)!=project(m->edges[(size_t)c*m->rows+b],cls))
+            return false;
+    return true;
+}
+
+/* Number classes by first encounter. A hash never establishes equality. */
+static uint32_t quotient(CeArena *a, const GsltByteMachine *m, uint32_t **map, uint32_t **representative) {
+    size_t slots=4;
+    while (slots<2*(size_t)m->rows) slots*=2;
+    uint32_t *table=ce_alloc(a,slots*sizeof(*table));
+    uint32_t *cls=ce_alloc(a,m->rows*sizeof(*cls));
+    uint32_t *next=ce_alloc(a,m->rows*sizeof(*next));
+    uint32_t *rep=ce_alloc(a,m->rows*sizeof(*rep));
+    /* A state with no reaching prefix cannot separate two letters. */
+    uint32_t tail=1;
+    rep[0]=m->start;
+    cls[m->start]=1;
+    for (uint32_t k=0;k<tail;++k)
+        for (unsigned c=0;c<m->classes;++c) {
+            uint32_t q=(uint32_t)m->edges[(size_t)c*m->rows+rep[k]];
+            if (q && !cls[q]) {
+                cls[q]=1;
+                rep[tail++]=q;
+            }
+        }
+    rep[0]=0;
+    uint32_t count=2;
+    for (;;) {
+        memset(table,0,slots*sizeof(*table));
+        uint32_t n=1;
+        for (uint32_t i=1;i<m->rows;++i) {
+            if (!cls[i]) continue;
+            uint64_t h=cls[i];
+            for (uint32_t j=m->offsets[i];j<m->offsets[i+1];++j)
+                h=(h^m->tags[j])*UINT64_C(1099511628211);
+            for (unsigned c=0;c<m->classes;++c)
+                h=(h^project(m->edges[(size_t)c*m->rows+i],cls))*UINT64_C(1099511628211);
+            size_t k=(size_t)(h^(h>>32)) & (slots-1);
+            while (table[k] && !same_row(m,i,table[k],cls)) k=(k+1)&(slots-1);
+            if (!table[k]) { table[k]=i; rep[n]=i; next[i]=n++; }
+            else next[i]=next[table[k]];
+        }
+        uint32_t *tmp=cls; cls=next; next=tmp;
+        if (n==count) break;
+        count=n;
+    }
+    for (uint32_t i=0;i<m->rows;++i)
+        if (cls[i] && !same_row(m,i,rep[cls[i]],cls)) return 0;
+    *map=cls;
+    *representative=rep;
+    return count;
+}
+
+bool gslt_minimize_bytes(CeArena *arena, const GsltByteMachine *m,
+                         GsltByteMachine *out, CeError *error) {
+    if (!m || !m->edges || !m->offsets || !m->start || m->start>=m->rows ||
+        !m->classes || m->classes>256 || !m->columns || (m->tag_count && !m->tags))
+        return ce_error(error,0,"expected a prepared byte machine");
+    CeArena tmp={0};
+    uint32_t *cls, *rep;
+    uint32_t n=quotient(&tmp,m,&cls,&rep);
+    if (!n) {
+        ce_arena_free(&tmp);
+        return ce_error(error,0,"inconsistent lexical residual classes");
+    }
+    GsltByteMachine result={.start=cls[m->start],.rows=n,.kinds=m->kinds};
+    uint32_t *offsets=ce_alloc(arena,((size_t)n+1)*sizeof(*offsets));
+    for (uint32_t i=1;i<n;++i)
+        offsets[i+1]=offsets[i]+(m->offsets[rep[i]+1]-m->offsets[rep[i]]);
+    uint32_t *tags=ce_alloc(arena,offsets[n]*sizeof(*tags));
+    uint32_t *dense=ce_alloc(&tmp,(size_t)n*256*sizeof(*dense));
+    for (uint32_t i=1;i<n;++i) {
+        size_t len=offsets[i+1]-offsets[i];
+        if (len) memcpy(tags+offsets[i],m->tags+m->offsets[rep[i]],len*sizeof(*tags));
+        for (unsigned b=0;b<256;++b)
+            dense[(size_t)i*256+b]=project(gslt_byte_edge(m,rep[i],b),cls);
+    }
+    result.tag_count=offsets[n];
+    result.offsets=offsets;
+    result.tags=tags;
+    /* Distinct bytes may now lead to the same residual in every row. */
+    pack_columns(arena,dense,&result);
+    ce_arena_free(&tmp);
+    *out=result;
     return true;
 }
 
 /* First-byte dispatch retains authored opener order. The prefix function
  * tells a matcher how much of a block closer survives a mismatch. */
 static bool trivia(CeLexPlan *plan, const CeGrammar *g, CeError *error) {
-    if (g->ncomments>(UINT32_MAX-258)/4) return ce_error(error,0,"too many comment declarations");
+    if (g->ncomments>(UINT32_MAX-CE_LEX_COMMENTS)/4) return ce_error(error,0,"too many comment declarations");
     for (size_t i=0;i<g->ncomments;++i) {
         CeComment c=g->comments[i];
         if (c.open.len>UINT32_MAX-plan->ndelimiter ||
@@ -223,16 +320,17 @@ static bool trivia(CeLexPlan *plan, const CeGrammar *g, CeError *error) {
             return ce_error(error,0,"comment delimiter index overflow");
         plan->ndelimiter+=c.open.len+c.close.len;
     }
-    plan->nstarts=258+4*g->ncomments;
+    plan->nstarts=CE_LEX_COMMENTS+4*g->ncomments;
     uint32_t *table=plan->starts=ce_alloc(&plan->storage,plan->nstarts*sizeof(*table));
     uint64_t *text=plan->delimiter=ce_alloc(&plan->storage,plan->ndelimiter*sizeof(*text));
     table[256]=plan->machine.start;
     table[257]=plan->machine.memo_columns;
+    for (unsigned j=0;j<8;++j) table[CE_LEX_MASKS+j]=1u<<j;
     uint32_t at=0;
     for (size_t i=g->ncomments;i>0;--i) {
         CeComment c=g->comments[i-1];
         if (!c.open.len) continue;
-        uint32_t row=(uint32_t)(258+4*(i-1));
+        uint32_t row=(uint32_t)(CE_LEX_COMMENTS+4*(i-1));
         uint8_t b=c.open.data[0];
         table[row+3]=table[b];
         table[b]=row;

@@ -8,6 +8,43 @@ CeTokens transfer_tokens(CeTokens in) {
     return in;
 }
 
+void expect_byte(const unsigned char *p);
+
+CeText relay_slice(const CeText *original) {
+    return *original;
+}
+
+CeText first_spelling(const CeTokens *in) {
+    if (in->data && in->len) {
+        CeText first = in->data[0].text;
+        return first;
+    }
+    CeText empty = {0};
+    return empty;
+}
+
+int inspect_slice(const CeGrammar *grammar, int blank) {
+    unsigned char space[1] = {32};
+    if (!blank) space[0] = 65;
+    CeText input = {space,1};
+    CeError error = {{0},0};
+    CeTokens rows;
+    if (!ce_lex(grammar,input,&rows,&error)) {
+        ce_tokens_free(&rows);
+        return -1;
+    }
+    CeText value = first_spelling(&rows);
+    if (value.data) expect_byte(value.data);
+    if (value.data) {
+        CeText seen = relay_slice(&value);
+        expect_byte(seen.data);
+    }
+    int result = 0;
+    if (value.len) result = value.data[0];
+    ce_tokens_free(&rows);
+    return result;
+}
+
 int inspect(const CeGrammar *grammar, const CeDFA *dfa, int invalid) {
     unsigned char bytes[3] = {65,32,66};
     if (invalid) bytes[2] = 63;

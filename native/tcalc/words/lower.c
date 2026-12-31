@@ -7,14 +7,7 @@
 #include "tisa_shapes.h"
 
 #include <inttypes.h>
-#include <stdlib.h>
 #include <string.h>
-
-struct TcWordChunk {
-    TcWordChunk *older;
-    size_t count;
-    TcIsaStmt statements[64];
-};
 
 typedef struct {
     TcTerms *terms;
@@ -33,31 +26,9 @@ static void refuse(Lower *c, const char *why) {
     c->failed=true;
 }
 
-static TcIsaStmt *statement(Lower *c, TcIsaCtrlKind kind) {
-    if (c->failed) return NULL;
-    TcWordChunk *b=c->out->chunks;
-    if (!b || b->count == sizeof b->statements/sizeof b->statements[0]) {
-        b=calloc(1,sizeof *b);
-        if (!b) { refuse(c,"cannot allocate a word program"); return NULL; }
-        b->older=c->out->chunks;
-        c->out->chunks=b;
-    }
-    TcIsaStmt *s=b->statements+b->count++;
-    s->kind=kind;
-    return s;
-}
-
-static TcIsaStmt *seq(Lower *c, TcIsaStmt *left, TcIsaStmt *right) {
-    if (!left) return right;
-    if (!right) return left;
-    TcIsaStmt *s=statement(c,TISA_CTRL_SEQ);
-    if (s) { s->u.seq.first=left; s->u.seq.second=right; }
-    return s;
-}
-
-static void emit(Lower *c, TcIsaStmt **chain, TcIsaInstr i) {
-    TcIsaStmt *s=statement(c,TISA_CTRL_INSTR);
-    if (s) { s->u.instr=i; *chain=seq(c,*chain,s); }
+static void emit(Lower *c, const TcIsaStmt **chain, TcIsaInstr i) {
+    TcIsaArena *a=&c->out->arena;
+    *chain=tisa_stmt_seq(a,*chain,tisa_stmt_instr(a,i));
 }
 
 static TcTerm field(Lower *c, TcTerm term, uint32_t i) {
@@ -127,16 +98,16 @@ static uint8_t region(Lower *c, TcTerm t) {
 
 static uint8_t scale(unsigned width) { return width==1 ? 0 : width==4 ? 2 : 3; }
 
-static void expression(Lower *, TcIsaStmt **, TcTerm, uint8_t);
+static void expression(Lower *, const TcIsaStmt **, TcTerm, uint8_t);
 
-static uint8_t operand(Lower *c, TcIsaStmt **code, TcTerm t) {
+static uint8_t operand(Lower *c, const TcIsaStmt **code, TcTerm t) {
     if (tc_binder_tag(c->terms,t)==TC_BINDER_INDEX) return place(c,t);
     uint8_t dest=allocate(c);
     if (dest) expression(c,code,t,dest);
     return dest;
 }
 
-static void memory_op(Lower *c, TcIsaStmt **code, TcTerm term, uint8_t value, bool write) {
+static void memory_op(Lower *c, const TcIsaStmt **code, TcTerm term, uint8_t value, bool write) {
     uint8_t r=region(c,field(c,term,1));
     TcTerm index=field(c,term,2);
     if (c->failed) return;
@@ -170,7 +141,7 @@ static const Binary *binary(Lower *c, TcTerm t) {
     return NULL;
 }
 
-static void expression(Lower *c, TcIsaStmt **code, TcTerm t, uint8_t d) {
+static void expression(Lower *c, const TcIsaStmt **code, TcTerm t, uint8_t d) {
     if (c->failed) return;
     unsigned outer=c->used;
     uint64_t n;
@@ -227,14 +198,15 @@ static void expression(Lower *c, TcIsaStmt **code, TcTerm t, uint8_t d) {
     c->used=outer;
 }
 
-static TcIsaStmt *commands(Lower *c, TcTerm term) {
-    if (c->failed) return NULL;
-    TcIsaStmt *code=NULL;
+static const TcIsaStmt *commands(Lower *c, TcTerm term) {
+    TcIsaArena *a=&c->out->arena;
+    if (c->failed || a->failed) return NULL;
+    const TcIsaStmt *code=NULL;
     unsigned outer=c->used;
     if (form(c,term,"Skip",0)) return NULL;
     if (form(c,term,"Seq",2)) {
-        TcIsaStmt *first=commands(c,field(c,term,1));
-        return seq(c,first,commands(c,field(c,term,2)));
+        const TcIsaStmt *first=commands(c,field(c,term,1));
+        return tisa_stmt_seq(a,first,commands(c,field(c,term,2)));
     }
     if (form(c,term,"Local",2)) {
         TcTerm abs=field(c,term,2);
@@ -246,7 +218,7 @@ static TcIsaStmt *commands(Lower *c, TcTerm term) {
         if (!r) return NULL;
         expression(c,&code,field(c,term,1),r);
         c->places[c->depth++]=r;
-        code=seq(c,code,commands(c,field(c,abs,1)));
+        code=tisa_stmt_seq(a,code,commands(c,field(c,abs,1)));
         --c->depth;
     } else if (form(c,term,"Set",2)) {
         uint8_t r=place(c,field(c,term,1));
@@ -263,43 +235,33 @@ static TcIsaStmt *commands(Lower *c, TcTerm term) {
             emit(c,&code,(TcIsaInstr){.op=TISA_OP_CMP,.src1=r,.ty=TISA_TYPE_U64,
                 .dst=r,.bit_width=1,.subop=TISA_CMP_NE,.imm64=0});
         c->used=outer;
-        TcIsaStmt *branch=statement(c,TISA_CTRL_IF);
-        if (!branch) return NULL;
-        branch->u.if_cond.cond_reg=r;
-        branch->u.if_cond.then_branch=commands(c,field(c,term,2));
-        branch->u.if_cond.else_branch=commands(c,field(c,term,3));
-        code=seq(c,code,branch);
+        const TcIsaStmt *yes=commands(c,field(c,term,2));
+        const TcIsaStmt *no=commands(c,field(c,term,3));
+        code=tisa_stmt_seq(a,code,tisa_stmt_if(a,r,yes,no));
     } else if (form(c,term,"Paid",3)) {
         uint64_t cost;
         if (!number(c,field(c,term,1),&cost) || !cost || cost>UINT32_MAX) {
             refuse(c,"loop price must be a positive 32-bit word");
             return NULL;
         }
-        code=statement(c,TISA_CTRL_FUNDED_LOOP);
-        if (!code) return NULL;
-        code->u.funded_loop.units=(uint32_t)cost;
-        code->u.funded_loop.body=commands(c,field(c,term,2));
-        code->u.funded_loop.pause=commands(c,field(c,term,3));
+        TcIsaStmt *loop=tisa_stmt_new(a,TISA_CTRL_FUNDED_LOOP);
+        if (!loop) return NULL;
+        loop->u.funded_loop.units=(uint32_t)cost;
+        loop->u.funded_loop.body=commands(c,field(c,term,2));
+        loop->u.funded_loop.pause=commands(c,field(c,term,3));
+        code=loop;
     } else if (form(c,term,"Leave",0)) {
-        code=statement(c,TISA_CTRL_LEAVE);
+        code=tisa_stmt_new(a,TISA_CTRL_LEAVE);
     } else if (form(c,term,"Return",1)) {
         uint8_t r=operand(c,&code,field(c,term,1));
-        TcIsaStmt *end=statement(c,TISA_CTRL_RETURN);
-        if (!end) return NULL;
-        end->u.ret.outcome=TISA_OUTCOME_FIRED;
-        end->u.ret.ret_reg=r;
-        code=seq(c,code,end);
+        code=tisa_stmt_seq(a,code,tisa_stmt_return(a,TISA_OUTCOME_FIRED,r));
     } else refuse(c,"unknown command or unspecialized call");
     c->used=outer;
     return code;
 }
 
 void tc_words_free(TcWordImage *out) {
-    while (out->chunks) {
-        TcWordChunk *old=out->chunks;
-        out->chunks=old->older;
-        free(old);
-    }
+    tisa_arena_free(&out->arena);
     *out=(TcWordImage){0};
 }
 
@@ -339,6 +301,7 @@ bool tc_words_lower(TcTerms *terms, TcTerm kernel, TcWordImage *out, char *error
         ++out->program.nregions;
     }
     out->program.root=commands(&c,field(&c,kernel,2));
+    if (out->arena.failed) refuse(&c,"cannot allocate a word program");
     if (c.failed || !tisa_admit(&out->program,NULL,error,capacity)) {
         tc_words_free(out);
         return false;

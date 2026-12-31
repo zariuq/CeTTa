@@ -2,3 +2,7 @@
   (stores-record 2 ((data) (owns tokens (retains (borrow 1 data))))))
 (function transfer_tokens (returns-record ((data) (owns tokens (retains (inherits 0 data))))))
 (function inspect (opaque 0) (opaque 1))
+(function first_spelling (returns-record ((data) (borrow 0 data))))
+(function relay_slice (returns-record ((data) (borrow 0 data))))
+(function inspect_slice (opaque 0))
+(foreign expect_byte (element 0) (obligation "Requires a non-null selected byte."))

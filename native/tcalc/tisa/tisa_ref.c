@@ -128,20 +128,28 @@ static bool equal_typing(const Typing *x, const Typing *y) {
 
 static uint16_t bit(uint8_t r) { return (uint16_t)(1u << r); }
 
-#ifdef TISA_REF_CHECK_TYPES
-/* Tests only: the typing admission found before each instruction, so that a
- * run can confirm every typed register holds a value of its type there. */
-#define CHECKED_SLOTS 8192
-static struct { const TcIsaStmt *at; Typing typing; } checked[CHECKED_SLOTS];
-static size_t checked_slot(const TcIsaStmt *s) {
-    size_t h = ((uintptr_t)s >> 4) % CHECKED_SLOTS;
-    while (checked[h].at && checked[h].at != s) h = (h + 1) % CHECKED_SLOTS;
-    return h;
+#if TISA_DEV_REFERENCE && defined(TISA_REF_CHECK_TYPES)
+/* One annotation per occurrence, even if a statement is reused under
+ * different typings. A loop's final invariant pass updates the same sites.
+ * Keep this tree private to a single instrumented reference run. */
+typedef struct TypeSite {
+    struct TypeSite *child[2];
+    const TcIsaStmt *stmt;
+    Typing before;
+} TypeSite;
+
+static void free_sites(TypeSite *site) {
+    if (!site) return;
+    free_sites(site->child[0]);
+    free_sites(site->child[1]);
+    free(site);
 }
-static void record_typing(const TcIsaStmt *s, const Typing *t) {
-    size_t h = checked_slot(s);
-    checked[h].at = s; checked[h].typing = *t;
-}
+
+#define WITH_TYPES(arg) , arg
+#define CHILD_SITE(k) WITH_TYPES(site ? &site->child[k] : NULL)
+#else
+#define WITH_TYPES(arg)
+#define CHILD_SITE(k)
 #endif
 
 static bool admit_instr(Admit *a, const TcIsaInstr *i, Typing *t, uint16_t locked) {
@@ -252,14 +260,14 @@ static bool admit_instr(Admit *a, const TcIsaInstr *i, Typing *t, uint16_t locke
 }
 
 static bool admit_stmt(Admit *a, const TcIsaStmt *s, const Typing *in, uint16_t locked,
-                       LoopExit *exit, Flow *f);
+                       LoopExit *exit, Flow *f WITH_TYPES(TypeSite **where));
 
 /* The typing at every entry to a loop body: the least typing above the
  * loop's entry typing that the body preserves. Each round can only widen a
  * register's type, at most three times (BOOL, U32Z, U64, none), so this ends
  * within 3 * TISA_NUM_VREGS + 1 rounds. */
 static bool loop_invariant(Admit *a, const TcIsaStmt *body, Typing *invariant, uint16_t locked,
-                           LoopExit *exit) {
+                           LoopExit *exit WITH_TYPES(TypeSite **where)) {
     uint32_t before = a->out->fund_points;
     for (unsigned round = 0; round <= 3 * TISA_NUM_VREGS; ++round) {
         Flow f;
@@ -267,7 +275,7 @@ static bool loop_invariant(Admit *a, const TcIsaStmt *body, Typing *invariant, u
          * final pass has the invariant needed for a sound exit typing. */
         a->out->fund_points = before;
         if (exit) exit->reachable = false;
-        if (!admit_stmt(a, body, invariant, locked, exit, &f)) return false;
+        if (!admit_stmt(a, body, invariant, locked, exit, &f WITH_TYPES(where))) return false;
         if (f.stops) return true;          /* the body never comes back to the header */
         Typing next = join(invariant, &f.after);
         if (equal_typing(&next, invariant)) return true;
@@ -277,26 +285,33 @@ static bool loop_invariant(Admit *a, const TcIsaStmt *body, Typing *invariant, u
 }
 
 static bool admit_stmt(Admit *a, const TcIsaStmt *s, const Typing *in, uint16_t locked,
-                       LoopExit *exit, Flow *f) {
+                       LoopExit *exit, Flow *f WITH_TYPES(TypeSite **where)) {
     f->stops = false;
     f->after = *in;
     if (!s) return true;
     NEED((unsigned)s->kind < TISA_LEN(tisa_controls), "unknown statement kind %d", (int)s->kind);
     if (tisa_controls[s->kind].charge != TISA_CHARGE_NONE) ++a->out->fund_points;
+#if TISA_DEV_REFERENCE && defined(TISA_REF_CHECK_TYPES)
+    TypeSite *site = NULL;
+    if (where) {
+        if (!*where) *where = calloc(1, sizeof **where);
+        NEED(*where, "cannot allocate reference typing");
+        site = *where;
+        site->stmt = s;
+        if (s->kind == TISA_CTRL_INSTR) site->before = *in;
+    }
+#endif
     switch (s->kind) {
     case TISA_CTRL_INSTR:
-#ifdef TISA_REF_CHECK_TYPES
-        record_typing(s, in);   /* the last pass over a loop body is under its invariant */
-#endif
         return admit_instr(a, &s->u.instr, &f->after, locked);
     case TISA_CTRL_SEQ: {
         Flow first;
-        if (!admit_stmt(a, s->u.seq.first, in, locked, NULL, &first)) return false;
+        if (!admit_stmt(a, s->u.seq.first, in, locked, NULL, &first CHILD_SITE(0))) return false;
         /* A statement after one that always returns is unreachable; it is
            still checked, under the typing the first one ended with. */
         LoopExit unreachable = {0};
         LoopExit *tail = first.stops && exit ? &unreachable : exit;
-        if (!admit_stmt(a, s->u.seq.second, &first.after, locked, tail, f)) return false;
+        if (!admit_stmt(a, s->u.seq.second, &first.after, locked, tail, f CHILD_SITE(1))) return false;
         f->stops = first.stops || f->stops;
         return true;
     }
@@ -305,8 +320,8 @@ static bool admit_stmt(Admit *a, const TcIsaStmt *s, const Typing *in, uint16_t 
         NEED(typed(in, c) && in->type[c] == TISA_TYPE_BOOL, "IF condition v%u is not BOOL", (unsigned)c);
         if (a->out) a->out->read_regs |= bit(c);
         Flow yes, no;
-        if (!admit_stmt(a, s->u.if_cond.then_branch, in, locked, exit, &yes) ||
-            !admit_stmt(a, s->u.if_cond.else_branch, in, locked, exit, &no)) return false;
+        if (!admit_stmt(a, s->u.if_cond.then_branch, in, locked, exit, &yes CHILD_SITE(0)) ||
+            !admit_stmt(a, s->u.if_cond.else_branch, in, locked, exit, &no CHILD_SITE(1))) return false;
         f->stops = yes.stops && no.stops;
         f->after = yes.stops ? no.after : no.stops ? yes.after : join(&yes.after, &no.after);
         return true;
@@ -333,7 +348,7 @@ static bool admit_stmt(Admit *a, const TcIsaStmt *s, const Typing *in, uint16_t 
             NEED(typed(in, k) && in->type[k] == TISA_TYPE_BOOL, "loop continuation v%u is not BOOL", (unsigned)k);
             if (a->out) a->out->read_regs |= bit(k);
         }
-        if (!loop_invariant(a, body, &invariant, inner, NULL)) return false;
+        if (!loop_invariant(a, body, &invariant, inner, NULL CHILD_SITE(0))) return false;
         if (early) {
             uint8_t k = s->u.early_exit_loop.cont_reg;
             NEED(invariant.type[k] == TISA_TYPE_BOOL, "loop continuation v%u loses its BOOL type in the body", (unsigned)k);
@@ -356,8 +371,8 @@ static bool admit_stmt(Admit *a, const TcIsaStmt *s, const Typing *in, uint16_t 
         NEED(s->u.funded_loop.units, "funded loop entry has zero price");
         Typing header = *in;
         LoopExit left = {0};
-        if (!loop_invariant(a, s->u.funded_loop.body, &header, locked, &left)) return false;
-        if (!admit_stmt(a, s->u.funded_loop.pause, &header, locked, NULL, f)) return false;
+        if (!loop_invariant(a, s->u.funded_loop.body, &header, locked, &left CHILD_SITE(0))) return false;
+        if (!admit_stmt(a, s->u.funded_loop.pause, &header, locked, NULL, f CHILD_SITE(1))) return false;
         if (left.reachable) {
             f->after = f->stops ? left.at : join(&left.at, &f->after);
             f->stops = false;
@@ -400,12 +415,10 @@ static bool max_receipt(const TcIsaStmt *s, uint64_t *out) {
     }
 }
 
-bool tisa_admit(const TcIsaProgram *prog, TcIsaAdmission *out, char *err, size_t cap) {
+static bool admit_program(const TcIsaProgram *prog, TcIsaAdmission *out, char *err, size_t cap
+                          WITH_TYPES(TypeSite **sites)) {
     TcIsaAdmission local;
     Admit state = {.prog = prog, .out = out ? out : &local, .err = err, .cap = cap}, *a = &state;
-#ifdef TISA_REF_CHECK_TYPES
-    memset(checked, 0, sizeof checked);
-#endif
     memset(a->out, 0, sizeof *a->out);
     if (err && cap) err[0] = 0;
     NEED(prog && prog->root, "no program");
@@ -431,12 +444,16 @@ bool tisa_admit(const TcIsaProgram *prog, TcIsaAdmission *out, char *err, size_t
     entry.type[TISA_V0] = TISA_TYPE_UNINIT;
     entry.region[TISA_V0] = 0;
     Flow f;
-    if (!admit_stmt(a, prog->root, &entry, bit(TISA_V0), NULL, &f)) return false;
+    if (!admit_stmt(a, prog->root, &entry, bit(TISA_V0), NULL, &f WITH_TYPES(sites))) return false;
     NEED(f.stops, "a path ends without RETURN");
     uint64_t bound;
     a->out->max_receipt_fits = max_receipt(prog->root, &bound);
     a->out->max_receipt = a->out->max_receipt_fits ? bound : UINT64_MAX;
     return true;
+}
+
+bool tisa_admit(const TcIsaProgram *prog, TcIsaAdmission *out, char *err, size_t cap) {
+    return admit_program(prog, out, err, cap WITH_TYPES(NULL));
 }
 
 /* The executable reference semantics is a development-only oracle. */
@@ -608,16 +625,15 @@ static bool debit(TcIsaRuntimeFrame *f, uint32_t units) {
 }
 
 /* Sections 3, 7 and 8. False on a terminal result or transfer out of a body. */
-static bool statement(Run *r, const TcIsaStmt *s) {
+static bool statement(Run *r, const TcIsaStmt *s WITH_TYPES(const TypeSite *site)) {
     uint64_t *v = r->v;
     if (!s) return true;
     switch (s->kind) {
     case TISA_CTRL_INSTR:
 #ifdef TISA_REF_CHECK_TYPES
         {
-            size_t h = checked_slot(s);
-            const Typing *t = &checked[h].typing;
-            if (checked[h].at != s) { fprintf(stderr, "type check: instruction never admitted\n"); abort(); }
+            if (!site || site->stmt != s) { fprintf(stderr, "type check: instruction never admitted\n"); abort(); }
+            const Typing *t = &site->before;
             for (unsigned q = 1; q < TISA_NUM_VREGS; ++q) {
                 TcIsaValType ty = t->type[q];
                 bool ok = ty == TISA_TYPE_UNINIT || (ty == TISA_TYPE_PTR ?
@@ -630,16 +646,17 @@ static bool statement(Run *r, const TcIsaStmt *s) {
 #endif
         return instruction(r, &s->u.instr);
     case TISA_CTRL_SEQ:
-        return statement(r, s->u.seq.first) && statement(r, s->u.seq.second);
+        return statement(r, s->u.seq.first WITH_TYPES(site->child[0])) && statement(r, s->u.seq.second WITH_TYPES(site->child[1]));
     case TISA_CTRL_IF:
         CHECK_BOOL(r, v[s->u.if_cond.cond_reg]);
-        return statement(r, v[s->u.if_cond.cond_reg] ? s->u.if_cond.then_branch : s->u.if_cond.else_branch);
+        if (v[s->u.if_cond.cond_reg]) return statement(r, s->u.if_cond.then_branch WITH_TYPES(site->child[0]));
+        return statement(r, s->u.if_cond.else_branch WITH_TYPES(site->child[1]));
     case TISA_CTRL_COUNT_LOOP: {
         uint8_t x = s->u.count_loop.idx_reg;
         uint64_t n = v[s->u.count_loop.bound_reg];
         if (n > s->u.count_loop.max_iters) return fail(r, TISA_OUTCOME_UNSUPPORTED);
         for (v[x] = 0; v[x] < n; ++v[x])
-            if (!statement(r, s->u.count_loop.body)) return false;
+            if (!statement(r, s->u.count_loop.body WITH_TYPES(site->child[0]))) return false;
         return true;
     }
     case TISA_CTRL_EARLY_EXIT_LOOP: {
@@ -649,7 +666,7 @@ static bool statement(Run *r, const TcIsaStmt *s) {
         for (v[x] = 0; v[x] < n; ++v[x]) {
             CHECK_BOOL(r, v[k]);
             if (!v[k]) break;
-            if (!statement(r, s->u.early_exit_loop.body)) return false;
+            if (!statement(r, s->u.early_exit_loop.body WITH_TYPES(site->child[0]))) return false;
             CHECK_BOOL(r, v[k]);
             if (!v[k]) break;
         }
@@ -664,12 +681,12 @@ static bool statement(Run *r, const TcIsaStmt *s) {
         return debit(r->frame, s->u.fund.units) || fail(r, TISA_OUTCOME_EXHAUSTED);
     case TISA_CTRL_FUNDED_LOOP:
         while (debit(r->frame, s->u.funded_loop.units)) {
-            if (statement(r, s->u.funded_loop.body)) continue;
+            if (statement(r, s->u.funded_loop.body WITH_TYPES(site->child[0]))) continue;
             if (!r->leaving) return false;
             r->leaving = false;
             return true;
         }
-        return statement(r, s->u.funded_loop.pause);
+        return statement(r, s->u.funded_loop.pause WITH_TYPES(site->child[1]));
     case TISA_CTRL_LEAVE:
         r->leaving = true;
         return false;
@@ -722,9 +739,15 @@ bool tisa_entry_valid(const TcIsaProgram *p, const TcIsaRuntimeFrame *f, const u
 TcIsaOutcome tisa_run(const TcIsaProgram *prog, TcIsaRuntimeFrame *frame, uint64_t regs[TISA_NUM_VREGS]) {
     Run r = {.prog = prog, .frame = frame, .v = regs, .outcome = TISA_OUTCOME_UNSUPPORTED};
     if (!frame) return TISA_OUTCOME_INVALID_INPUT;
-    if (!tisa_admit(prog, NULL, NULL, 0)) { fail(&r, TISA_OUTCOME_UNSUPPORTED); return r.outcome; }
-    if (!tisa_entry_valid(prog, frame, regs)) { fail(&r, TISA_OUTCOME_INVALID_INPUT); return r.outcome; }
-    if (statement(&r, prog->root)) fail(&r, TISA_OUTCOME_UNSUPPORTED);   /* admitted programs always return */
+#ifdef TISA_REF_CHECK_TYPES
+    TypeSite *sites = NULL;
+#endif
+    if (!admit_program(prog, NULL, NULL, 0 WITH_TYPES(&sites))) fail(&r, TISA_OUTCOME_UNSUPPORTED);
+    else if (!tisa_entry_valid(prog, frame, regs)) fail(&r, TISA_OUTCOME_INVALID_INPUT);
+    else if (statement(&r, prog->root WITH_TYPES(sites))) fail(&r, TISA_OUTCOME_UNSUPPORTED);
+#ifdef TISA_REF_CHECK_TYPES
+    free_sites(sites);
+#endif
     return r.outcome;
 }
 

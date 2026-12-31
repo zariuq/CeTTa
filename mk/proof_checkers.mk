@@ -83,8 +83,7 @@ PROOF_CHECKER_mm0 := langdef/mm0/MM0Logic.module MM0 --inferences
 
 PROOF_CHECKER_PROGRAMS := $(PROOF_CHECKERS:%=$(PROOF_CHECKER_DIR)/%.tcalc)
 DEDUKTI_PROFILE_PROGRAMS := $(DEDUKTI_PROFILES:%=$(PROOF_CHECKER_DIR)/%.tcalc)
-PROOF_CHECKER_COMPILER := tools/compile_module.metta lib/lib_ast.metta langdef/parsers/module_v1.cf \
-	$(wildcard lib/tcalc_gslt*.metta lib/gslt/*/*.metta lib/gslt/*/*/*.metta)
+PROOF_CHECKER_COMPILER := tools/compile_module.metta $(GSLT_COMPILER_INPUTS)
 
 # A module imports only modules of its own directory.
 define proof_checker_rule

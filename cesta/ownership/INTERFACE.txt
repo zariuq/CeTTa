@@ -191,12 +191,12 @@ A function that reaches a counted field through a record it does not take,
 or that has a buffer parameter, receives the buffer as a whole input, as for
 a view. Its elements are reached natively, as those of an inline array: a
 dynamic subscript, a member of an element and an offset pointer each borrow
-the whole buffer. Native ownership does not discharge the numeric bounds: the
-program retains its explicit guards against the count. A buffer is null only
-while its count is zero, so the guard that bounds an index is also its null
-test, and an element access needs no other; a buffer known to be null is
-refused. A borrowed result that points into a counted buffer borrows the
-whole buffer (whole-viewed) and is never null.
+the whole buffer. Native ownership does not discharge numeric bounds. The
+program retains its explicit guards against the count. A buffer can be
+null only while its count is zero. An ordinary borrowed result that points
+into a counted buffer borrows the whole buffer (whole-viewed) and must be
+non-null. A checked provider cannot return a null field under that promise,
+even when the record type permits an empty representation.
 
 (element INDEX) is the boundary for a function that receives one selected
 element rather than the complete buffer:
@@ -231,6 +231,28 @@ input must be counted or be a view, and its shape is whole-viewed:
 
 An uncounted pointer field cannot hold a whole buffer, since a reader of the
 record could not tell how many elements it reaches.
+
+A nullable slice of a retained row has a different guarantee. Its lifetime
+comes from the array, but even a live array can yield an empty slice.
+For example, the following function can return a token's spelling or
+a zero-initialized CeText when no token exists (see FROZEN ARRAYS below).
+
+  (function first_spelling (returns-record ((data) (borrow 0 data))))
+
+An element call, a dereference or a non-null whole-buffer handoff requires
+a guard on the returned pointer. A nonzero count in that same record can
+also establish presence if the checker still knows the pairing. A complete
+copy preserves the pairing. An independent write to the pointer or count,
+including through a mutable alias, discards it. A guard on a different
+record gives no such evidence. Check the pointer again after rebinding.
+The portable signature distinguishes an optional projection and records
+the offset, width and scale of its count. A checked provider must establish
+zero count for a null slice. A foreign provider owes the same guarantee.
+Static and owning results keep their declared nullability on direct use.
+When forwarding an optional static buffer inside a record to an ordinary
+whole-buffer parameter, guard it explicitly. The ordinary parameter
+assumes a whole input and the checker can miss an absent static buffer
+at that boundary.
 
 (grows INDEX) names a pointer-to-pointer parameter that receives the address
 of a counted field; the callee may move the buffer to a larger allocation of

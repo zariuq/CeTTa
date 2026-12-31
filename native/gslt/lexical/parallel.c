@@ -41,7 +41,7 @@ static bool spells(const uint64_t *letters, size_t n, CeText source, size_t i) {
 static size_t partition(const CeLexPlan *p, CeText source, size_t *cuts, size_t wanted) {
     CeByteSet blocked[256]={0};
     if (!pairs(&p->machine,blocked)) return 1;
-    size_t count=(p->nstarts-258)/4;
+    size_t count=(p->nstarts-CE_LEX_COMMENTS)/4;
     size_t *active=count ? calloc(count,sizeof(*active)) : NULL;
     if (count && !active) return 1;
     size_t n=1, open=0, stop=0, width=source.len/wanted;
@@ -51,7 +51,7 @@ static size_t partition(const CeLexPlan *p, CeText source, size_t *cuts, size_t 
             !(blocked[source.data[i-1]].word[b/64] & (UINT64_C(1)<<(b%64))))
             cuts[n++]=i;
         for (size_t j=0;j<count;++j) {
-            const uint32_t *d=p->starts+258+j*4;
+            const uint32_t *d=p->starts+CE_LEX_COMMENTS+j*4;
             if (d[0]==d[1]) continue;
             if (spells(p->delimiter+d[0],d[1]-d[0],source,i)) {
                 if (!active[j]) ++open;

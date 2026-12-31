@@ -10,8 +10,9 @@
 
 static CeText input;
 static size_t questions, grants, splits;
+static size_t ranked;
 static size_t parallel_parts;
-static TisaProgram reference;
+static TisaProgram reference, choices_reference;
 static void check(bool result, const char *why, int line) {
     if (result) return;
     fprintf(stderr,"lexical.c:%d: %s (%zu bytes)",line,why,input.len);
@@ -216,6 +217,39 @@ static void spelling(void) {
     release(&f);
 }
 
+/* A regular-span program can also come from another syntax front end.
+ * A loop before the first acceptance cannot cause repeated rollback.
+ * One additional edge makes the same loop reachable after a winner. */
+static void byte_profile(void) {
+    RSDFAV1ProgramTransition edges[]={{0,254,0},{255,255,1},{0,0,0}};
+    RSDFAV1ProgramState rows[]={{.transition_len=2},
+        {.transition_begin=2,.accept_len=1,.eof_accept_len=1}};
+    uint32_t ordinary=0, eof=0;
+    RSDFAV1Program p={.states=rows,.state_len=2,.transitions=edges,.transition_len=2,
+        .accept_tags=&ordinary,.eof_accept_tags=&eof,.accept_tag_len=1,
+        .eof_accept_tag_len=1,.tag_len=2};
+    GsltByteMachine m={0};
+    CeArena a={0};
+    CeError err={{0},0};
+    OK(gslt_byte_machine(&a,&p,&m,&err));
+    REQUIRE(!m.memo_columns);
+    REQUIRE(gslt_byte_edge(&m,m.start,0)==m.start);
+    REQUIRE(gslt_byte_edge(&m,m.start,255)==(UINT64_C(1)<<32 | 2));
+    rows[1].transition_len=1;
+    p.transition_len=3;
+    OK(gslt_byte_machine(&a,&p,&m,&err));
+    REQUIRE(m.memo_columns==1);
+    eof=1;
+    REQUIRE(!gslt_byte_machine(&a,&p,&m,&err) && strstr(err.message,"EOF-sensitive"));
+    eof=0;
+    edges[1].high=256;
+    REQUIRE(!gslt_byte_machine(&a,&p,&m,&err) && strstr(err.message,"byte alphabet"));
+    edges[1].high=255;
+    p.start_state=1;
+    REQUIRE(!gslt_byte_machine(&a,&p,&m,&err) && strstr(err.message,"positive token lengths"));
+    ce_arena_free(&a);
+}
+
 static void alternatives(void) {
     Fixture f={0};
     prepare(&f,text("If . S ::= \"if\"; I . S ::= Id; J . S ::= Name; "
@@ -240,6 +274,85 @@ static void alternatives(void) {
     REQUIRE(choices[2].tag==0 && choices[2].end==3 && choices[2].successor);
     gslt_choices_end(&run);
     release(&f);
+}
+
+/* Compare the incremental ordering with independent matches of the
+ * declaration regexes. Equal endpoints retain declaration order, even
+ * when two rules have identical languages. */
+static void check_choices(Fixture *f, const CeLexicon *lex, CeText source, size_t start) {
+    input=source;
+    GsltCandidate *want=calloc(lex->count,sizeof(*want));
+    REQUIRE(want);
+    size_t count=0;
+    for (size_t j=0;j<lex->count;++j) {
+        CeLexRule rule=lex->rules[j];
+        size_t length=0;
+        if (f->g.symbols[rule.symbol].kind==CE_LITERAL) {
+            if (rule.name.len<=input.len-start &&
+                !memcmp(rule.name.data,input.data+start,rule.name.len)) length=rule.name.len;
+        } else if (!ce_regex_match(&f->g,rule.start,rule.end,input,start,&length)) continue;
+        if (!length) continue;
+        size_t at=count++;
+        while (at && want[at-1].end<start+length) {
+            want[at]=want[at-1];
+            --at;
+        }
+        want[at]=(GsltCandidate){j,start+length,0};
+    }
+    CeError err={{0},0};
+    GsltChoices r={0}, ref={0};
+    const GsltCandidate *got=NULL, *other=NULL;
+    size_t n=0, m=0;
+    OK(gslt_choices_begin(&r,&f->plan.machine,input,start,&err));
+    OK(gslt_choices_begin(&ref,&f->plan.machine,input,start,&err));
+    ref.reference=&choices_reference.prog;
+    for (size_t step=0;!r.complete;++step) {
+        REQUIRE(step<=(input.len-start+2)*(lex->count+2));
+        OK(gslt_choices_resume(&r,step!=0,&got,&n,&err));
+        OK(gslt_choices_resume(&ref,step!=0,&other,&m,&err));
+        REQUIRE(r.complete==ref.complete && r.work==step && ref.work==step);
+        REQUIRE(!memcmp(r.saved,ref.saved,sizeof r.saved));
+        REQUIRE(!memcmp(r.links,ref.links,3*(lex->count+1)*sizeof(*r.links)));
+        REQUIRE(n==m && (r.complete ? step!=0 : (!got && !other && !n)));
+    }
+    REQUIRE(n==count);
+    if (n) REQUIRE(!memcmp(got,other,n*sizeof(*got)));
+    for (size_t j=0;j<n;++j) {
+        REQUIRE(got[j].tag==want[j].tag && got[j].end==want[j].end);
+        REQUIRE(got[j].successor==(!j || got[j-1].end!=got[j].end));
+    }
+    ++ranked;
+    gslt_choices_end(&ref);
+    gslt_choices_end(&r);
+    free(want);
+}
+
+static void lexical_modes(void) {
+    Fixture words={0}, digits={0};
+    prepare(&words,text("A . S ::= \"a\"; AB . S ::= \"ab\"; N . S ::= Name; "
+                        "token Name letter+; token Tail letter* 'a'; token Twin letter+;"));
+    prepare(&digits,text("D . S ::= Number; token Number digit+; token Pair '1' '1';"));
+    CeArena a={0};
+    CeError err={{0},0};
+    CeLexicon first, second;
+    OK(ce_lexicon(&a,&words.g,&first,&err));
+    OK(ce_lexicon(&a,&digits.g,&second,&err));
+    unsigned char data[6];
+    for (unsigned i=0;i<729;++i) {
+        unsigned value=i;
+        for (size_t j=0;j<sizeof data;++j) {
+            data[j]=(unsigned char)"ab1"[value%3];
+            value/=3;
+        }
+        CeText sample={data,sizeof data};
+        for (size_t j=0;j<=sample.len;++j) {
+            check_choices(&words,&first,sample,j);
+            check_choices(&digits,&second,sample,j);
+        }
+    }
+    ce_arena_free(&a);
+    release(&words);
+    release(&digits);
 }
 
 /* A keyword belongs to the language but is unavailable at the root.
@@ -352,6 +465,7 @@ static void long_suffix(void) {
     prepare(&f,text("One . S ::= \"a\"; Many . S ::= Long; token Long 'a'+ 'b';"));
     REQUIRE(f.plan.machine.memo_columns>0);
     probe(&f,text("aaaaaaaaa"),true);
+    probe(&f,text("aaa aaaab"),true);
     probe(&f,text("aaaaaaaaab"),true);
     for (size_t n=1024;n<=65536;n*=8) {
         unsigned char *bytes=malloc(n);
@@ -361,15 +475,34 @@ static void long_suffix(void) {
         CeError err={{0},0};
         CeTokens out={0};
         OK(ce_lex_begin(&r,&f.plan,input,&err));
+        REQUIRE(!r.failed && !r.memo_bytes);
         REQUIRE(ce_lex_resume(&r,n,true,16*n,&out,&err)==CE_LEX_COMPLETE);
+        REQUIRE(r.memo_bytes==(n*f.plan.machine.memo_columns+7)/8);
         REQUIRE(out.len==n);
         for (size_t i=0;i<n;++i)
             REQUIRE(out.data[i].text.len==1 && out.data[i].offset==i);
-        printf("suffix %zu bytes, %" PRIu64 " units\n",n,r.work);
+        printf("suffix %zu bytes, %" PRIu64 " units, %zu rollback bytes\n",n,r.work,r.memo_bytes);
+        uint64_t full=r.work;
+        ce_lex_end(&r);
+        ce_tokens_free(&out);
+        OK(ce_lex_begin(&r,&f.plan,input,&err));
+        REQUIRE(ce_lex_resume(&r,n,true,0,&out,&err)==CE_LEX_PAUSED);
+        REQUIRE(!r.failed && !r.pending && !r.work);
+        REQUIRE(ce_lex_resume(&r,n,true,1,&out,&err)==CE_LEX_PAUSED);
+        REQUIRE(r.memo_bytes==(f.plan.machine.memo_columns+7)/8 && r.capacity<n);
+        REQUIRE(ce_lex_resume(&r,n,true,full-1,&out,&err)==CE_LEX_COMPLETE);
+        REQUIRE(out.len==n && r.work==full);
         ce_lex_end(&r);
         ce_tokens_free(&out);
         free(bytes);
     }
+    release(&f);
+    prepare(&f,text("X . S ::= One; token One letter; "
+                    "token A 'a'+ '!'; token B 'b'+ '!'; token C 'c'+ '!'; "
+                    "token D 'd'+ '!'; token E 'e'+ '!'; token F 'f'+ '!'; "
+                    "token G 'g'+ '!'; token H 'h'+ '!'; token I 'i'+ '!';"));
+    REQUIRE(f.plan.machine.memo_columns>=9);
+    probe(&f,text("aaabbbcccdddeeefffggghhhiii aaaa! ccc! iii!"),true);
     release(&f);
 }
 
@@ -382,38 +515,204 @@ static void program(void) {
     REQUIRE(f.status==1 && f.ret_val==42 && in==40 && out==42);
 }
 
-/* Explore from the paired starts, independently of the builder's
- * partition. Every byte must preserve the state map, complete acceptance
- * slices and rollback label. Renumbering states is harmless. */
-static void congruent(const GsltByteMachine *a, const GsltByteMachine *b) {
-    REQUIRE(a->kinds==b->kinds && a->memo_columns==b->memo_columns);
+/* Missing is observable even when both tag slices are empty. The winner
+ * on an edge must agree with the first tag of its target. A rollback
+ * slot is a local implementation choice and has no observable identity. */
+static bool same_output(const GsltByteMachine *a, uint32_t q, const GsltByteMachine *b, uint32_t w) {
+    if (!q || !w) return q==w;
+    uint32_t n=a->offsets[q+1]-a->offsets[q];
+    return n==b->offsets[w+1]-b->offsets[w] &&
+        (!n || !memcmp(a->tags+a->offsets[q],b->tags+b->offsets[w],n*sizeof(uint32_t)));
+}
+
+static uint32_t target(const GsltByteMachine *m, uint32_t q, unsigned byte) {
+    uint64_t edge=gslt_byte_edge(m,q,byte);
+    uint32_t to=(uint32_t)edge, label=(uint32_t)(edge>>32);
+    REQUIRE(to<m->rows);
+    if (!to) REQUIRE(!label);
+    else if (m->offsets[to]!=m->offsets[to+1]) REQUIRE(label==1+m->tags[m->offsets[to]]);
+    else REQUIRE(!label || ((label>>31) && (label&INT32_MAX)<m->memo_columns));
+    return to;
+}
+
+/* Return one actual byte per physical column. */
+static void representatives(const GsltByteMachine *m, unsigned char rep[256]) {
+    REQUIRE(m->rows>1 && m->start && m->start<m->rows && m->classes && m->classes<=256);
+    REQUIRE(!m->offsets[0] && !m->offsets[1] && m->offsets[m->rows]==m->tag_count);
+    for (uint32_t q=1;q<m->rows;++q) REQUIRE(m->offsets[q]<=m->offsets[q+1]);
+    for (uint32_t j=0;j<m->tag_count;++j) REQUIRE(m->tags[j]<m->kinds);
+    bool used[256]={0};
+    for (unsigned byte=0;byte<256;++byte) {
+        uint64_t offset=m->columns[byte], column=offset/m->rows;
+        REQUIRE(!(offset%m->rows) && column<m->classes);
+        if (!used[column]) rep[column]=(unsigned char)byte;
+        used[column]=true;
+    }
+    for (unsigned c=0;c<m->classes;++c) REQUIRE(used[c]);
+}
+
+typedef struct { size_t parent; unsigned char byte; } Link;
+
+/* Check all 256 successors of every reachable input state independently
+ * of the partition. Record an access word for every output state. */
+static size_t congruent(const GsltByteMachine *a, const GsltByteMachine *b, Link *prefix) {
+    REQUIRE(a->kinds==b->kinds);
     uint32_t *map=calloc(a->rows,sizeof(*map));
     uint32_t *pending=calloc(a->rows,sizeof(*pending));
     REQUIRE(map && pending);
     map[a->start]=b->start;
+    prefix[b->start].parent=b->start;
     pending[0]=a->start;
     size_t tail=1;
     for (size_t j=0;j<tail;++j) {
         uint32_t q=pending[j], w=map[q];
-        REQUIRE(w && w<b->rows);
-        size_t n=a->offsets[q+1]-a->offsets[q];
-        REQUIRE(n==b->offsets[w+1]-b->offsets[w]);
-        REQUIRE(!memcmp(a->tags+a->offsets[q],b->tags+b->offsets[w],n*sizeof(uint32_t)));
-        for (size_t k=0;k<256;++k) {
-            uint64_t x=gslt_byte_edge(a,q,(unsigned)k), y=gslt_byte_edge(b,w,(unsigned)k);
-            REQUIRE((x>>32)==(y>>32));
+        REQUIRE(same_output(a,q,b,w));
+        for (unsigned byte=0;byte<256;++byte) {
+            uint32_t x=target(a,q,byte), y=target(b,w,byte);
             if (!x || !y) { REQUIRE(x==y); continue; }
-            REQUIRE((uint32_t)x<a->rows && (uint32_t)y<b->rows);
-            if (!map[(uint32_t)x]) {
-                map[(uint32_t)x]=(uint32_t)y;
-                pending[tail++]=(uint32_t)x;
+            if (!map[x]) {
+                map[x]=y;
+                pending[tail++]=x;
             }
-            REQUIRE(map[(uint32_t)x]==(uint32_t)y);
+            REQUIRE(map[x]==y);
+            if (!prefix[y].parent) prefix[y]=(Link){w,(unsigned char)byte};
         }
     }
-    REQUIRE(tail+1==a->rows);
+    for (uint32_t w=1;w<b->rows;++w) REQUIRE(prefix[w].parent);
     free(pending);
     free(map);
+    return tail;
+}
+
+/* Access words and distinguishing suffixes both use predecessor trees.
+ * A root points to itself. Zero denotes an unvisited vertex. */
+static size_t recover(const Link *tree, size_t at, unsigned char *word) {
+    size_t n=0;
+    for (size_t k=at;tree[k].parent!=k;k=tree[k].parent) ++n;
+    for (size_t j=n;j;--j) {
+        word[j-1]=tree[at].byte;
+        at=tree[at].parent;
+    }
+    return n;
+}
+
+/* Search the product of two residuals until their observations differ.
+ * Equal successor numbers can never separate. A visited pair is expanded
+ * once, so a cycle with no distinguishing word gives an honest refusal. */
+static size_t suffix(const GsltByteMachine *m, const unsigned char *rep,
+                     uint32_t q, uint32_t w, Link *seen, size_t *queue, unsigned char *word) {
+    if (q==w) return SIZE_MAX;
+    size_t n=m->rows, answer=SIZE_MAX, tail=1;
+    queue[0]=q*n+w;
+    seen[queue[0]].parent=queue[0];
+    for (size_t j=0;j<tail;++j) {
+        size_t pair=queue[j];
+        uint32_t left=(uint32_t)(pair/n), right=(uint32_t)(pair%n);
+        if (!same_output(m,left,m,right)) {
+            answer=recover(seen,pair,word);
+            break;
+        }
+        for (unsigned k=0;k<m->classes;++k) {
+            unsigned char byte=rep[k];
+            uint32_t x=target(m,left,byte), y=target(m,right,byte);
+            size_t next=x*n+y;
+            if (x==y || seen[next].parent) continue;
+            seen[next]=(Link){pair,byte};
+            queue[tail++]=next;
+        }
+    }
+    for (size_t j=0;j<tail;++j) seen[queue[j]].parent=0;
+    return answer;
+}
+
+static uint32_t replay(const GsltByteMachine *m, const unsigned char *word, size_t len) {
+    uint32_t q=m->start;
+    for (size_t i=0;i<len && q;++i) q=target(m,q,word[i]);
+    return q;
+}
+
+/* For every pair of columns produce p,a,s and p,b,s, then replay both
+ * words from the start on both machines. Different pointer values alone
+ * would not establish a lower bound on the alphabet. */
+static size_t class_pairs, nonempty_prefix, nonempty_suffix, longest_word;
+static size_t separators(const GsltByteMachine *a, const GsltByteMachine *b, bool count) {
+    unsigned char rep[256];
+    representatives(a,rep);
+    representatives(b,rep);
+    size_t n=b->rows;
+    REQUIRE(n<=(SIZE_MAX-n)/n);
+    Link *prefix=calloc(n,sizeof(*prefix)), *seen=calloc(n*n,sizeof(*seen));
+    size_t *queue=calloc(n*n,sizeof(*queue));
+    unsigned char *word=malloc(n*n+n);
+    REQUIRE(prefix && seen && queue && word);
+    size_t reachable=congruent(a,b,prefix);
+    for (unsigned i=0;i<b->classes;++i) for (unsigned j=0;j<i;++j) {
+        bool separated=false;
+        for (uint32_t q=1;q<b->rows && !separated;++q) {
+            uint32_t x=target(b,q,rep[i]), y=target(b,q,rep[j]);
+            if (x==y) continue;
+            size_t p=recover(prefix,q,word);
+            size_t s=suffix(b,rep,x,y,seen,queue,word+p+1);
+            if (s==SIZE_MAX) continue;
+            size_t len=p+1+s;
+            word[p]=rep[i];
+            uint32_t ax=replay(a,word,len), bx=replay(b,word,len);
+            word[p]=rep[j];
+            uint32_t ay=replay(a,word,len), by=replay(b,word,len);
+            REQUIRE(!same_output(a,ax,a,ay) && !same_output(b,bx,b,by));
+            REQUIRE(same_output(a,ax,b,bx) && same_output(a,ay,b,by));
+            if (count) {
+                ++class_pairs;
+                nonempty_prefix+=p!=0;
+                nonempty_suffix+=s!=0;
+                if (len>longest_word) longest_word=len;
+            }
+            separated=true;
+        }
+        if (!separated) fprintf(stderr,"indistinguishable byte classes %02x and %02x\n",rep[i],rep[j]);
+        REQUIRE(separated);
+    }
+    free(word);
+    free(queue);
+    free(seen);
+    free(prefix);
+    return reachable;
+}
+
+/* After x the a and b loops have different rollback labels but no
+ * distinguishing suffix. The c loop differs only in the second tag of
+ * the following e. The question mark edge has an unreachable source. */
+static void quotient_controls(void) {
+    RSDFAV1ProgramTransition edges[]={
+        {'x','x',1},{'a','a',2},{'b','b',3},{'c','c',4},
+        {'d','d',2},{'e','e',5},{'d','d',3},{'e','e',5},{'d','d',4},{'e','e',6},
+        {'?','?',6}};
+    RSDFAV1ProgramState rows[]={
+        {0,1,0,0,0,0},{1,3,0,1,0,1},{4,2,1,0,1,0},{6,2,1,0,1,0},
+        {8,2,1,0,1,0},{10,0,1,1,1,1},{10,0,2,2,2,2},{10,1,4,0,4,0}};
+    uint32_t tags[]={0,1,1,2};
+    RSDFAV1Program dfa={.states=rows,.state_len=8,.transitions=edges,.transition_len=11,
+        .accept_tags=tags,.eof_accept_tags=tags,.accept_tag_len=4,.eof_accept_tag_len=4,.tag_len=3};
+    CeArena arena={0};
+    CeError err={{0},0};
+    GsltByteMachine raw={0}, small={0};
+    OK(gslt_byte_machine(&arena,&dfa,&raw,&err));
+    REQUIRE(raw.rows==9 && raw.classes==8 && raw.memo_columns==3);
+    unsigned char rep[256], word[81];
+    Link seen[81]={0};
+    size_t queue[81];
+    representatives(&raw,rep);
+    uint32_t start=target(&raw,raw.start,'x');
+    uint32_t left=target(&raw,start,'a'), right=target(&raw,start,'b'), other=target(&raw,start,'c');
+    REQUIRE(left!=right && (gslt_byte_edge(&raw,start,'a')>>32)!=(gslt_byte_edge(&raw,start,'b')>>32));
+    REQUIRE(suffix(&raw,rep,left,right,seen,queue,word)==SIZE_MAX);
+    REQUIRE(suffix(&raw,rep,left,other,seen,queue,word)==1 && word[0]=='e');
+    OK(gslt_minimize_bytes(&arena,&raw,&small,&err));
+    REQUIRE(small.rows==7 && small.classes==6);
+    REQUIRE(small.columns['a']==small.columns['b'] && small.columns['a']!=small.columns['c']);
+    REQUIRE(small.columns['?']==small.columns[0]);
+    REQUIRE(separators(&raw,&small,false)==7);
+    ce_arena_free(&arena);
 }
 
 static void frozen(const char *grammar, const char *profile) {
@@ -429,7 +728,7 @@ static void frozen(const char *grammar, const char *profile) {
     OK(ce_lex_plan(&g,&fresh,&err));
     OK(ce_lex_compiled(&g,&old,&err));
     REQUIRE(old.frozen && !fresh.frozen);
-    congruent(&fresh.machine,&old.machine);
+    REQUIRE(separators(&fresh.machine,&old.machine,true)+1==fresh.machine.rows);
     ce_lex_plan_free(&old);
     ce_lex_plan_free(&fresh);
     if (!profile && g.nlex>1) {
@@ -472,39 +771,50 @@ static void frozen(const char *grammar, const char *profile) {
     ce_arena_free(&a);
 }
 
-int main(int argc, char **argv) {
-    REQUIRE(argc>=2);
+static void load_reference(const char *file, TisaProgram *program) {
     TisaTextError parse={0};
     TcIsaTextStyle style;
     char why[256];
-    if (!tisa_load_file(argv[1],&reference,&style,&parse)) {
-        fprintf(stderr,"%u:%u: %s\n",parse.line,parse.column,parse.message);
-        return 1;
+    if (!tisa_load_file(file,program,&style,&parse)) {
+        fprintf(stderr,"%s:%u:%u: %s\n",file,parse.line,parse.column,parse.message);
+        exit(1);
     }
-    check(tisa_admit(&reference.prog,NULL,why,sizeof why),why,__LINE__);
+    check(tisa_admit(&program->prog,NULL,why,sizeof why),why,__LINE__);
+}
+
+int main(int argc, char **argv) {
+    REQUIRE(argc>=3);
+    load_reference(argv[1],&reference);
+    load_reference(argv[2],&choices_reference);
     program();
     examples();
     spelling();
     boundaries();
+    byte_profile();
+    quotient_controls();
     alternatives();
+    lexical_modes();
     alternative_trees();
     streaming();
     long_suffix();
-    if (argc>2) {
-        frozen(argv[2],NULL);
+    if (argc>3) {
+        frozen(argv[3],NULL);
         frozen("cesta/build/C11.cf",NULL);
         frozen("cesta/build/CPPGNU.cf",NULL);
         frozen("cesta/build/CGNU.cf","cesta/grammar/CGNU.profile");
         frozen("cesta/build/CGNU.cf","cesta/grammar/CGNUC11.profile");
         frozen("cesta/build/CGNU.cf","cesta/grammar/CClang.profile");
         frozen("cesta/build/CGNU.cf","cesta/grammar/CClangC11.profile");
+        printf("replayed %zu byte class pairs across seven profiles, %zu nonempty prefixes, "
+               "%zu nonempty suffixes, longest word %zu bytes\n",
+               class_pairs,nonempty_prefix,nonempty_suffix,longest_word);
         Fixture f={0};
         CeArena arena={0};
         CeError err={{0},0};
         CeText syntax, source;
-        OK(ce_read_file(&arena,argv[2],&syntax,&err));
+        OK(ce_read_file(&arena,argv[3],&syntax,&err));
         prepare(&f,syntax);
-        for (int j=3;j<argc;++j) {
+        for (int j=4;j<argc;++j) {
             OK(ce_read_file(&arena,argv[j],&source,&err));
             probe(&f,source,false);
             pieces(&f,source,4);
@@ -512,8 +822,9 @@ int main(int argc, char **argv) {
         release(&f);
         ce_arena_free(&arena);
     }
+    tisa_program_free(&choices_reference);
     tisa_program_free(&reference);
-    printf("PASS %zu lexical questions, %zu budget pauses, %zu open prefixes, %zu batch parts\n",
-           questions,grants,splits,parallel_parts);
+    printf("PASS %zu lexical questions, %zu ordered choices, %zu budget pauses, %zu open prefixes, %zu batch parts\n",
+           questions,ranked,grants,splits,parallel_parts);
     return 0;
 }

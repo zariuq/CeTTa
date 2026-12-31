@@ -91,6 +91,7 @@ typedef struct StoredField {
     FieldSpec *spec;
     Variable value;
     bool active;
+    bool count_separate;   /* data or its count was written independently */
     int part;   /* the function's interface part this cell is, or -1 */
     struct StoredField *next;
 } StoredField;
@@ -301,6 +302,12 @@ static inline bool field_posted(const Function *f, size_t part) {
     for (size_t i = 0; i < f->nposts; ++i)
         if (f->posts[i].part == part) return true;
     return false;
+}
+/* A whole buffer result is the loan itself. A projection borrowed
+   from its rows only shares that lifetime and can be empty. */
+static inline bool projected_field(const Function *f, const FieldPost *post) {
+    int declared = (int)f->entity->type->nparameters;
+    return post->source >= declared && f->fields[post->source-declared].field->retained_rows;
 }
 static inline bool initializes_record(const Function *f, size_t i) {
     return f->initializes[i] && f->record_posts && f->record_posts[i];

@@ -1,5 +1,7 @@
 # The grammar and the syntax tree are shared by independent native tools
 # and by the module compiler in the host.
+GSLT_COMPILER_INPUTS := lib/lib_ast.metta langdef/parsers/module_v1.cf \
+	$(wildcard lib/tcalc_gslt*.metta lib/gslt/*/*.metta lib/gslt/*/*/*.metta)
 GSLT_MODULE_DIR = runtime/gslt-build/$(BUILD_OBJ_TAG)
 GSLT_CESTA = $(addprefix $(CESTA_SOURCE)/src/,base.c digest.c atom.c grammar.c dfa.c forest.c lr.c scope.c tree.c)
 GSLT_MODULE_SOURCES = native/gslt/parse.c native/gslt/module.c native/gslt/gslt.c native/gslt/token.c \

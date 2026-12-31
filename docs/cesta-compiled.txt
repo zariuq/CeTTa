@@ -27,11 +27,19 @@ order. Results and the first diagnostic for the input remain in source order.
 The first target compares the three regenerated grammars and their combined
 language data. It also checks the Fire protocol, the two ownership examples,
 and the executable lexical laws. It then asks the new compiler to read the
-two programs that define lexical selection. Three readers must agree on each
-tree. Recompiling the Cesta tree must reproduce the Transform program, t-ISA
+two programs that define lexical selection. It links the retained-token
+client against the generated scanner, exercises transfer, source reuse,
+empty results and failure, and requires a trace from the linked image.
+Three readers must agree on each tree. Recompiling the Cesta tree must
+reproduce the Transform program, t-ISA
 term, assembly and entry contract byte for byte. The second target compares
 the trees of all C sources in the compiler input list. The benchmark driver
-is benchmarks/cesta/lexical.metta.
+in benchmarks/cesta/lexical.metta measures tokenization, reading both
+scanner programs and regenerating the GNU C grammar. For each program it
+opens the stored SyntaxGSLT parser and the Transform reader separately.
+It checks the trees before reporting preparation, first read and the median
+of three further reads. The token measurements include allocation and, on
+hosts with access to hardware counters, instructions per input byte.
 
 Stages
 
@@ -53,7 +61,9 @@ Stages
                                         Cesta driver
 
 langdef/tcalc/RegionWords.module is an ordinary grammar. The standard
-compile_grammar tool prepares its parser. The reference route through
+compile_grammar tool prepares its parser. A build records the shared
+compiler inputs once and compares the sources and stored bytes for each
+reader or Transform program before reusing it. The reference route through
 gslt:compile-texts derives the trees from characters. In a session with
 these rules, (tcalc:read-words SESSION TEXT) asks for just the words.
 A successful answer lists (Word SPELLING FIRST END) and (Token NAME FIRST
@@ -77,6 +87,16 @@ first new candidate at an endpoint requests that successor. This can
 preserve a name and a shorter keyword even when the ordinary parser would
 reject the single winning token. This contract follows the lexical
 selection of PraTTaIL in F1R3FLY-io/mettail-rust, revision dd3bc6cb93.
+
+The alternative scanner keeps a list of winners with one entry per
+definition. When a new endpoint accepts several tags, it moves them to
+the front in reverse order. Thus an earlier match of the same tag is
+replaced and ties remain in declaration order. The list and private output
+use 48 bytes per definition plus a 24-byte sentinel on the current target,
+independently of the remaining input length. A pause can interrupt a group
+of tied tags or the final traversal. Only a finished traversal exposes
+results. The lexical tests compare each continuation with the interpreted
+t-ISA program and the final ordering with the individual regular expressions.
 
 Region programs
 
@@ -115,7 +135,9 @@ pending comment or rollback, contextual symbol and output cursor.
 
 The instruction tables in native/tcalc/tisa/Instructions.data declare
 operation and operand shapes, control fields, register demands, costs and
-hardware alternatives. To update the checked-in C projection, run
+hardware alternatives. The region compiler constructs statements in the
+shared t-ISA arena and links the same library as the standalone image tool.
+To update the checked-in C projection, run
 
     cesta/build/cesta tables header native/tcalc/tisa/Instructions.data -o native/tcalc/tisa/tisa_rows.h
     make test-tisa-funded
@@ -153,20 +175,41 @@ Reuse requires exact structural agreement. Symbol IDs, trivia, spellings
 and contextual rules are supplied by the current grammar. When a new
 language needs new tables the same generated kernel consumes them.
 
-Preparation partitions bytes with identical transitions. Frozen tables
-also identify states whose complete ordered observations and successor
-classes agree. An independent test walks each fresh and frozen machine
-in lockstep for all 256 possible input bytes. A renamed or renumbered
-state can preserve a table. Changing an edge or the order of distinguishable
-token definitions invalidates it.
+Preparation partitions bytes with identical transitions. Before freezing,
+gslt_minimize_bytes drops unreachable rows and identifies states whose
+ordered acceptance lists agree after every possible continuation. A missing
+transition differs from reaching a live row with no tags. Rollback marks
+are private, so the compiler assigns them again on the reduced graph.
+It then groups bytes by their transitions into the new classes. The
+result is a single static byte map for the entire recognizer.
+
+The test walks the fresh and frozen machines in lockstep for all 256
+bytes from each reachable row. It also checks necessity. For each pair
+of distinct columns, it finds a prefix reaching a distinguishing row
+and a suffix separating the two successors. It replays both complete
+words on both machines. Any smaller static byte map must collapse two
+such words. This minimum concerns the missing transition and ordered tags.
+It does not constrain a map chosen afresh per state, a reader interested
+only in the first tag, the layout of a table or its instruction count.
+Whitespace, comments and spelling still consult the original input.
 
 During rollback, a match can fail beyond a previously accepted endpoint.
 Scanning a long suffix again for every candidate token can take quadratic
 work. The machine records failed state-position pairs only on the suffix
 strictly after the last acceptance. It needs columns only for states meeting
 cycles in the nonaccepting graph reachable after acceptance. Between such
-states a failed path has bounded length for a fixed grammar. A bounded
-overrun grammar needs no failure table.
+states a failed path has bounded length for a fixed grammar. A cycle that
+can only occur before the first acceptance needs no column. Its bytes
+either belong to a winner or occur on the final refusal.
+
+Each watched row uses one bit per reachable byte. A complete call with
+N bytes and W watched rows reserves ceil(N * W / 8) bytes. With no
+watched rows it allocates nothing for rollback. On incremental calls the
+table grows geometrically and preserves the partial byte at its end. Each
+byte crossed needs a paid step, so the first grant limits initial storage
+even if the caller exposes a much larger input. Requesting a token slot
+finishes the current paid step. Growing the array cannot charge that
+step again. Work counts are relative to the prepared machine.
 
 A run borrows its lexical plan and source. ce_lex_begin takes the storage
 capacity. Expose successive immutable prefixes with ce_lex_resume. The
@@ -191,7 +234,14 @@ Mathematical background
 
 MeTTapedia's Computability.RegularLanguages.Lexical modules cover marked
 automata, ordered and per-definition selection, memoization, chunking,
-safe cuts and observable quotients. The connection to generated grammar
+safe cuts and observable quotients. LexicalFusion treats the ordered
+update of the winners. LexicalMinimum proves that every static alphabet
+preserving all observations must distinguish the attained columns. Its
+quotient attains that bound. With Q states including the missing state,
+distinguishing contexts need fewer than Q prefix bytes and fewer than
+Q squared suffix bytes. LexicalSparseMemo relates the restricted table
+to the full table and bounds expansions using a decreasing rank between
+watched rows. The connection to generated grammar
 inferences is GSLT.Compilation.Correctness.ReadingTexts.FiniteReading.
 Machines.TIsa.RegionWordsCorrectness and RegionWordsOptimizations cover
 scoped compilation, memory effects and paid prefixes. Machines.CMemory's

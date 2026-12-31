@@ -1091,6 +1091,19 @@ static void write_rows(Ownership *o, FILE *out, const FieldSpec *field) {
     fputc(')',out);
 }
 
+/* Whole-viewed specifies the extent of the loan. A caller in another
+   unit also needs to know whether the pointer field can be null. */
+static void write_whole_field(FILE *out, const Function *f, const FieldPost *post, bool portable) {
+    fprintf(out,"whole-viewed %d %s",plan_source(f,post->source),post->field->write ? "write" : "read");
+    if (portable && post->field->counted && post->field->nullable && projected_field(f,post))
+        fputs(" nullable",out);
+}
+
+static void write_result_count(FILE *out, const FieldPost *post, bool portable) {
+    if (portable && post->field->nullable && post->field->count_width && !post->field->retained_rows)
+        write_count(out,post->field);
+}
+
 bool ce_own_write_signature_as(Ownership *o, FILE *destination, Function *f, bool portable) {
     CeType *ft = f->entity->type;
     fputs(" (signature (parameters",destination);
@@ -1202,11 +1215,12 @@ bool ce_own_write_signature_as(Ownership *o, FILE *destination, Function *f, boo
         else if (post->source == -4) fputs("static nullable",destination);
         else if (post->source == -2) fprintf(destination,"static %s",post->field->nullable ? "nullable" : "nonnull");
         else if (ce_own_view(o,post->field->type) || ce_own_whole_source(o,f,post->source))
-            fprintf(destination,"whole-viewed %d %s",plan_source(f,post->source),post->field->write ? "write" : "read");
+            write_whole_field(destination,f,post,portable);
         else fprintf(destination,"borrowed %d 0 %llu %s %s",plan_source(f,post->source),
             ce_type_size(o->sema,post->source < (int)ft->nparameters ? ft->parameters[post->source]->base :
                          f->fields[post->source-ft->nparameters].field->type->base),
             post->field->write ? "write" : "read",post->field->nullable ? "nullable" : "nonnull");
+        write_result_count(destination,post,portable);
         fputs("))",destination);
     }
     fputc(')',destination);
@@ -1224,7 +1238,9 @@ bool ce_own_write_signature_as(Ownership *o, FILE *destination, Function *f, boo
             fprintf(destination," (field %zu (owned ",
                 ce_own_plan_index(f,f->entity->type->nparameters+post->part));
             family_out(o,destination,post->field->family,portable);
-            fprintf(destination," %s))",optional_share(o,post->field->type,post->field->nullable,portable) ? "nullable" : "nonnull");
+            fprintf(destination," %s",optional_share(o,post->field->type,post->field->nullable,portable) ? "nullable" : "nonnull");
+            write_result_count(destination,post,portable);
+            fputs("))",destination);
         }
         for (size_t i = 0; i < f->nresults; ++i) {
             FieldPost *post = &f->results[i];
@@ -1235,11 +1251,12 @@ bool ce_own_write_signature_as(Ownership *o, FILE *destination, Function *f, boo
             }
             else if (post->source == -2) fprintf(destination,"static %s",post->field->nullable ? "nullable" : "nonnull");
             else if (ce_own_view(o,post->field->type) || ce_own_whole_source(o,f,post->source))
-                fprintf(destination,"whole-viewed %d %s",plan_source(f,post->source),post->field->write ? "write" : "read");
+                write_whole_field(destination,f,post,portable);
             else fprintf(destination,"borrowed %d 0 %llu %s %s",plan_source(f,post->source),
                 ce_type_size(o->sema,post->source < (int)ft->nparameters ? ft->parameters[post->source]->base :
                              f->fields[post->source-ft->nparameters].field->type->base),
                 post->field->write ? "write" : "read",post->field->nullable ? "nullable" : "nonnull");
+            write_result_count(destination,post,portable);
             fputs("))",destination);
         }
         fputc(')',destination);

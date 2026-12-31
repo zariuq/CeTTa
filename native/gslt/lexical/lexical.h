@@ -32,6 +32,9 @@ typedef struct {
     GsltByteMachine machine;
 } CeFrozenLexicon;
 
+/* The byte dispatch table is followed by the initial row, number of
+ * watched rows, bit masks for packed failures, and the comment records. */
+enum { CE_LEX_MASKS=258, CE_LEX_COMMENTS=CE_LEX_MASKS+8 };
 typedef struct CeLexPlan {
     CeArena storage;
     GsltByteMachine machine;
@@ -46,6 +49,11 @@ typedef struct CeLexPlan {
  * observation and are refused by this profile. Tables live in the arena. */
 bool gslt_byte_machine(CeArena *arena, const RSDFAV1Program *dfa,
                        GsltByteMachine *out, CeError *error);
+/* Specialize a prepared byte machine for reuse. Observe the missing
+ * transition and the ordered acceptance tags. Scratch marks are private.
+ * The result belongs to arena and borrows nothing from the input. */
+bool gslt_minimize_bytes(CeArena *arena, const GsltByteMachine *source,
+                         GsltByteMachine *out, CeError *error);
 bool gslt_ordered_lexicon(CeArena *arena, const CeGrammar *grammar,
                           CeLexicon *out, CeError *error);
 /* At one cursor the caller supplies the machine of its active mode.
@@ -56,10 +64,12 @@ typedef struct {
     const GsltByteMachine *machine;
     CeText source;
     uint64_t saved[7], work;
-    uint32_t *path;
-    uint8_t *seen;
+    uint64_t *links;
     GsltCandidate *pending;
     bool complete;
+#if TISA_DEV_REFERENCE
+    const TcIsaProgram *reference;
+#endif
 } GsltChoices;
 bool gslt_choices_begin(GsltChoices *run, const GsltByteMachine *machine,
                         CeText source, size_t start, CeError *error);
